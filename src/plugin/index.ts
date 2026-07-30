@@ -25,10 +25,14 @@ const exists = async (p: string): Promise<boolean> => {
   try { await access(p); return true; } catch { return false; }
 };
 
-/** Minimal structural views of the host shapes ISC actually touches (§8.1). */
-interface HostPart { type?: string; synthetic?: boolean; [k: string]: unknown }
-interface HostInfo { role?: string; sessionID?: string; agent?: string; [k: string]: unknown }
-interface HostMessage { info: HostInfo; parts: HostPart[] }
+/**
+ * Minimal structural views of the host shapes ISC actually touches (§8.1).
+ * Exported so tests assert against THESE definitions rather than redeclaring them —
+ * a second copy would drift from the host contract without anything detecting it.
+ */
+export interface HostPart { type?: string; synthetic?: boolean; [k: string]: unknown }
+export interface HostInfo { role?: string; sessionID?: string; agent?: string; [k: string]: unknown }
+export interface HostMessage { info: HostInfo; parts: HostPart[] }
 interface PluginInputLike { directory: string; worktree?: string; project?: unknown }
 
 const log = (m: string): void => void process.stderr.write(`${m}\n`);

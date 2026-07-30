@@ -25,8 +25,9 @@ const L = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`;
 /** The host's ascending message-ID grammar (§8.1 item 2). */
 const MSG_ID = /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
 
-interface HostPart { type?: string; synthetic?: boolean; text?: string }
-interface HostMessage { info: Record<string, unknown>; parts: HostPart[] }
+// Imported, never redeclared: a local copy of the host shapes would drift from the
+// §8.1 contract silently.
+import type { HostMessage } from "../../src/plugin/index.js";
 
 /** The minimal shape the pinned conversion path actually reads: role, id, text. */
 const userMsg = (sessionID: string, text: string, agent?: string): HostMessage => ({
@@ -75,6 +76,63 @@ afterEach(async () => {
   else process.env.XDG_CONFIG_HOME = prevXdg;
   await rm(root, { recursive: true, force: true });
   await rm(xdg, { recursive: true, force: true });
+});
+
+describe("§8.5 policy functions, tested directly", () => {
+  // These were exported with no consumer at all — not even a test. They are the
+  // load-bearing seams: a wrong `info.agent` corrupts SAMS's resolveAgentName, which
+  // can durably write sessions.primary_agent. Covering them only through the whole
+  // transform left the policy itself unasserted.
+  test("agentField copies the agent from the latest NON-synthetic user message", async () => {
+    const { agentField } = await import("../../src/plugin/index.js");
+    expect(agentField([userMsg("s", "older", "principal-opus")])).toEqual({ agent: "principal-opus" });
+    // The LATEST qualifying base wins.
+    expect(agentField([userMsg("s", "a", "first"), userMsg("s", "b", "second")])).toEqual({ agent: "second" });
+    // A synthetic message is not a base, so it cannot shadow the real one.
+    expect(agentField([userMsg("s", "a", "real"), syntheticMsg("s", "<reminder/>")])).toEqual({ agent: "real" });
+  });
+
+  test("agentField OMITS the field rather than emitting a falsy or invented identity", async () => {
+    const { agentField } = await import("../../src/plugin/index.js");
+    for (const input of [[], [syntheticMsg("s", "x")], [userMsg("s", "no agent")]]) {
+      const r = agentField(input);
+      expect("agent" in r).toBe(false);
+      expect(JSON.stringify(r)).toBe("{}"); // never undefined, null, or "isc"
+    }
+  });
+
+  test("a message with a mix of synthetic and non-synthetic parts still qualifies as a base", async () => {
+    const { agentField } = await import("../../src/plugin/index.js");
+    const mixed: HostMessage = {
+      info: { id: "m", role: "user", sessionID: "s", agent: "mixed" },
+      parts: [{ type: "text", text: "a", synthetic: true }, { type: "text", text: "b" }],
+    };
+    expect(agentField([mixed])).toEqual({ agent: "mixed" });
+  });
+
+  test("only user-role messages are eligible bases", async () => {
+    const { agentField } = await import("../../src/plugin/index.js");
+    const assistant: HostMessage = { info: { id: "m", role: "assistant", sessionID: "s", agent: "nope" }, parts: [{ type: "text", text: "x" }] };
+    expect(agentField([assistant])).toEqual({});
+  });
+
+  test("resolveSessionId requires one consistent session across every record", async () => {
+    const { resolveSessionId } = await import("../../src/plugin/index.js");
+    expect(resolveSessionId([userMsg("ses_a", "x"), syntheticMsg("ses_a", "y")])).toBe("ses_a");
+    expect(resolveSessionId([])).toBeNull();
+    expect(resolveSessionId([userMsg("ses_a", "x"), userMsg("ses_b", "y")])).toBeNull();
+    expect(resolveSessionId([{ info: { id: "m", role: "user" }, parts: [] }])).toBeNull();
+  });
+
+  test("noticeMessageId matches the host grammar, is unique, and ascends", async () => {
+    const { noticeMessageId } = await import("../../src/plugin/index.js");
+    const ids = Array.from({ length: 200 }, () => noticeMessageId());
+    for (const id of ids) expect(MSG_ID.test(id)).toBe(true);
+    expect(new Set(ids).size).toBe(200);
+    // The 12-hex prefix is the host's ascending component.
+    const prefixes = ids.map((i) => i.slice(4, 16));
+    expect([...prefixes]).toEqual([...prefixes].sort());
+  });
 });
 
 describe("plugin surface (§8)", () => {

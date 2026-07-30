@@ -644,8 +644,23 @@ async function cmdWatch(p: Parsed, resolver: Resolver): Promise<void> {
   let seen = state.events.length;
   for (;;) {
     await new Promise((r) => setTimeout(r, 300));
-    try { await stat(eventsPath); } catch {
-      throw fail("NOT_FOUND", `job ${addr.canonical} is no longer live`, { job: addr.canonical });
+    try {
+      await stat(eventsPath);
+    } catch {
+      // The job went away mid-follow. Overwhelmingly the cause is archival, so say
+      // where it went rather than only that it is gone: the operator's next action is
+      // to inspect or restore that archive, and a bare not-found leaves them hunting.
+      // (Rare by construction — a job must be terminal AND dormant for
+      // archive.minDormantDays, default 10, before automatic archival selects it.)
+      const archived = archivePathOf(addr.dir);
+      const exists = await pathExists(archived);
+      throw fail(
+        "NOT_FOUND",
+        exists
+          ? `job ${addr.canonical} was archived to ${archived} and can no longer be streamed`
+          : `job ${addr.canonical} is no longer live`,
+        exists ? { job: addr.canonical, archive: archived } : { job: addr.canonical },
+      );
     }
     const next = replay(await readFile(eventsPath, "utf8"));
     for (let i = seen; i < next.events.length; i++) show(next.events[i] as IscEvent);
