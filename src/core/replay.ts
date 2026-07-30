@@ -72,13 +72,35 @@ export function isTerminal(state: JobState): boolean {
   return state.participants.every((p) => !p.active || unreadFor(state, p).length === 0);
 }
 
-/** Split into complete newline-terminated lines; an unterminated remainder is never parsed (§7.3). */
-function splitComplete(raw: string): { lines: string[]; unterminated: boolean } {
-  const lines: string[] = [];
+/**
+ * Split into complete newline-terminated lines; an unterminated remainder is never
+ * parsed (§7.3).
+ *
+ * Bytes are split on the 0x0A boundary and each line is decoded with a FATAL UTF-8
+ * decoder. §5.1 requires records to be UTF-8, and a replacement-decoding read would
+ * silently rewrite an invalid byte to U+FFFD and then accept the altered record —
+ * exactly the corruption tolerant reading exists to expose. A line that is not valid
+ * UTF-8 is surfaced as undecodable and skipped like any other malformed line.
+ */
+const LF_BYTE = 0x0a;
+const FATAL = new TextDecoder("utf-8", { fatal: true });
+
+function splitComplete(raw: string | Buffer): { lines: (string | null)[]; unterminated: boolean } {
+  const lines: (string | null)[] = [];
+  if (typeof raw === "string") {
+    let start = 0;
+    for (let i = 0; i < raw.length; i++) {
+      if (raw[i] === "\n") { lines.push(raw.slice(start, i)); start = i + 1; }
+    }
+    return { lines, unterminated: start < raw.length };
+  }
   let start = 0;
   for (let i = 0; i < raw.length; i++) {
-    if (raw[i] === "\n") {
-      lines.push(raw.slice(start, i));
+    if (raw[i] === LF_BYTE) {
+      const slice = raw.subarray(start, i);
+      let text: string | null;
+      try { text = FATAL.decode(slice); } catch { text = null; }
+      lines.push(text);
       start = i + 1;
     }
   }
@@ -98,7 +120,7 @@ function parseObject(text: string): Record<string, unknown> | null {
  * Deterministic replay of a raw log (§5.2). Total over arbitrary input: never throws,
  * and a damaged region never prevents intact records elsewhere from being read.
  */
-export function replay(raw: string): JobState {
+export function replay(raw: string | Buffer): JobState {
   const { lines, unterminated } = splitComplete(raw);
   const st: JobState = {
     events: [], messages: [], participants: [], bySession: new Map(),
@@ -111,7 +133,12 @@ export function replay(raw: string): JobState {
     const lineNo = i + 1;
     const warn = (seq: number | null, message: string) => st.warnings.push({ line: lineNo, seq, message });
 
-    const obj = parseObject(lines[i] as string);
+    const text = lines[i];
+    if (text == null) {
+      warn(null, "skipped: line is not valid UTF-8");
+      continue;
+    }
+    const obj = parseObject(text);
     if (!obj) {
       warn(null, "skipped: not a parseable JSON object");
       continue;
@@ -143,6 +170,16 @@ export function replay(raw: string): JobState {
 
     if (shape.unknown.length > 0) warn(e.seq, `unknown field(s) ignored: ${shape.unknown.join(", ")}`);
     apply(st, e);
+  }
+
+  // §7.3: an unterminated final line is skipped with ONE stderr warning. It is never
+  // parsed and reserves nothing, but readers must still be told it is there.
+  if (unterminated) {
+    st.warnings.push({
+      line: lines.length + 1,
+      seq: null,
+      message: "skipped: final line is not newline-terminated and is therefore incomplete",
+    });
   }
 
   return st;
@@ -244,9 +281,11 @@ function apply(st: JobState, e: IscEvent): void {
  * never aborts solely because of an interrupted final append (§7.3).
  */
 export async function replayFile(path: string): Promise<JobState> {
-  let raw = "";
+  let raw: Buffer;
   try {
-    raw = await readFile(path, "utf8");
+    // Read BYTES so the fatal UTF-8 decode in splitComplete applies; a replacement
+    // decode here would silently launder invalid bytes into accepted records.
+    raw = await readFile(path);
   } catch {
     return replay("");
   }

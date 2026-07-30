@@ -16,7 +16,13 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { archiveJob, evaluateEligibility } from "../core/archive.js";
 import { configPath, type IscConfig, loadConfig, renderConfigFile } from "../core/config.js";
-import { checkLiveJob, deriveGitRoots, enumerateJobDirs } from "../core/paths.js";
+import { IscError } from "../core/errors.js";
+import { tsToInstant } from "../core/model.js";
+import { archivePathOf, checkLiveJob, deriveGitRoots, enumerateJobDirs } from "../core/paths.js";
+
+const exists = async (p: string): Promise<boolean> => {
+  try { await access(p); return true; } catch { return false; }
+};
 
 /** Minimal structural views of the host shapes ISC actually touches (§8.1). */
 interface HostPart { type?: string; synthetic?: boolean; [k: string]: unknown }
@@ -175,18 +181,35 @@ async function initializationArchivePass(cfg: IscConfig): Promise<void> {
     return; // an absent root is an empty successful no-op that creates nothing
   }
   try {
+    // §10.4: "The factory uses exactly the CLI transition and batch-failure rules."
+    // That includes selecting the whole finite batch FIRST and processing it oldest
+    // activity first, then canonical address — not raw enumeration order.
     const refs = await enumerateJobDirs(cfg.root, log);
+    const candidates: { canonical: string; dir: string; ts: string }[] = [];
     for (const ref of refs) {
       const live = await checkLiveJob(ref.dir);
       if (!live.ok) { log(`isc: skipping invalid job directory ${ref.dir}: ${live.reason}`); continue; }
       if (!evaluateEligibility(live.state, cfg.archive.minDormantDays).eligible) continue;
+      candidates.push({ canonical: `${ref.project}/${ref.id}`, dir: ref.dir, ts: live.state.lastActivityTs ?? "" });
+    }
+    candidates.sort((a, b) => {
+      const d = tsToInstant(a.ts) - tsToInstant(b.ts);
+      return d !== 0 ? d : a.canonical.localeCompare(b.canonical);
+    });
+
+    for (const c of candidates) {
       try {
-        log(`isc: archived ${await archiveJob(ref.dir, cfg.archive.minDormantDays, log)}`);
+        log(`isc: archived ${await archiveJob(c.dir, cfg.archive.minDormantDays, log)}`);
       } catch (err) {
-        // A concurrent initializer may have completed the transition first; that is a
-        // successful skip, not an error (§10.2). Any other failure aborts the batch
-        // without disturbing the host.
-        log(`isc: archive pass stopped at ${ref.dir}: ${(err as Error).message}`);
+        // Two initializations may race. Once one transition completes, the other
+        // observes the job is no longer live and skips it as a SUCCESSFUL no-op
+        // (§10.2) — confirmed by the final archive actually being present. Any other
+        // failure aborts the batch without disturbing the host.
+        if (err instanceof IscError && err.code === "NOT_FOUND" && (await exists(archivePathOf(c.dir)))) {
+          log(`isc: skipping ${c.canonical}: already archived by a concurrent pass`);
+          continue;
+        }
+        log(`isc: archive pass stopped at ${c.dir}: ${(err as Error).message}`);
         return;
       }
     }

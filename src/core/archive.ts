@@ -170,6 +170,44 @@ async function listArchive(archivePath: string): Promise<Listing> {
  * absolute, drive-absolute, `..`-bearing and `./`-prefixed members all appear verbatim
  * in the listing, so validating the listing is a sound pre-extraction gate.
  */
+/**
+ * §10.3 link safety. `tar -tzf` reports member NAMES only, so a symlink or hardlink
+ * member passes name validation while its TARGET can still point outside the reserved
+ * tree — and a later member can then be written through it. The verbose listing
+ * carries the type flag and the target, so link targets are resolved against the
+ * link's own directory and held to the same single-tree rule as any other member.
+ *
+ * In-tree links are preserved rather than rejected outright: a job may legitimately
+ * contain one, and refusing them would make such a job archivable but never
+ * restorable.
+ */
+async function unsafeLinks(archivePath: string, id: string): Promise<string | null> {
+  const r = await run(TAR, ["-tvzf", archivePath]);
+  if (r.missing || r.code !== 0) return null; // listArchive already gated tool and archive validity
+  for (const raw of r.stdout.split("\n")) {
+    const line = raw.replace(/\r$/, "");
+    if (line.length === 0) continue;
+    const type = line[0];
+    if (type !== "l" && type !== "h") continue;
+    const m = /^(.*?) (?:-> |link to )(.*)$/.exec(line.slice(line.indexOf(id)));
+    if (!m) return `link member could not be parsed for target validation: '${line}'`;
+    const [, from, target] = m as unknown as [string, string, string];
+    if (target.startsWith("/") || target.startsWith("\\") || /^[A-Za-z]:/.test(target)) {
+      return `link member '${from}' targets an absolute path '${target}'`;
+    }
+    // Resolve the target against the link's own directory, then re-apply the tree rule.
+    const base = from.split(/[/\\]/).slice(0, -1);
+    const resolved: string[] = [...base];
+    for (const seg of target.split(/[/\\]/)) {
+      if (seg === "." || seg.length === 0) continue;
+      if (seg === "..") { if (resolved.pop() === undefined) return `link member '${from}' escapes the '${id}/' tree via '${target}'`; }
+      else resolved.push(seg);
+    }
+    if (resolved[0] !== id) return `link member '${from}' targets '${target}', which lies outside the '${id}/' tree`;
+  }
+  return null;
+}
+
 function unsafeMember(member: string, id: string): string | null {
   const m = member.replace(/[/\\]+$/, ""); // directory members carry a trailing separator
   if (m.length === 0) return `empty member path '${member}'`;
@@ -334,6 +372,10 @@ export async function restoreJob(jobDir: string, _warn: Warn): Promise<string> {
     // top-level name as well as a wholly foreign tree, so no separate count is needed.
     if (bad) throw fail("VALIDATION", `${archivePath} is unsafe to extract: ${bad}`, { archive: archivePath, member });
   }
+  // Member NAMES alone cannot prove the tree safe: a link's target is not a member
+  // name, and a later member can be written through an escaping link (§10.3).
+  const badLink = await unsafeLinks(archivePath, id);
+  if (badLink) throw fail("VALIDATION", `${archivePath} is unsafe to extract: ${badLink}`, { archive: archivePath });
 
   // --- 2. Refuse an existing destination, then reserve it exclusively ---------
   const dest = join(namespace, id);

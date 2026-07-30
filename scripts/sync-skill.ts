@@ -12,8 +12,14 @@
  *
  *   bun run scripts/sync-skill.ts           # write the template from the SPEC
  *   bun run scripts/sync-skill.ts --check   # verify without writing (exit 1 on drift)
+ *   bun run scripts/sync-skill.ts --install # copy the template to the deployed skills dir
+ *
+ * Installation copies ONLY the SKILL.md template (§13.1, AC31). The deployed skill is
+ * an installation output, not a third authoring surface, so it is always overwritten
+ * from the template rather than edited in place.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -54,7 +60,13 @@ const specText = await readFile(SPEC, "utf8");
 const body = extractAppendixB(specText);
 const physicalLines = body.split("\n").length - 1;
 
-if (process.argv.includes("--check")) {
+if (process.argv.includes("--install")) {
+  const xdg = process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config");
+  const dest = join(xdg, "opencode", "skills", "sub-intersession-coordination", "SKILL.md");
+  await mkdir(dirname(dest), { recursive: true });
+  await writeFile(dest, body, "utf8");
+  console.log(`isc: installed ${dest} (${physicalLines} physical lines)`);
+} else if (process.argv.includes("--check")) {
   let current: string;
   try {
     current = await readFile(TEMPLATE, "utf8");

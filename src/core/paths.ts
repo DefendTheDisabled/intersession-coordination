@@ -9,7 +9,7 @@
  */
 import { readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { fail } from "./errors.js";
+import { fail, internal } from "./errors.js";
 import { run } from "./exec.js";
 import { isValidJobId, isValidProject } from "./model.js";
 import { type JobState, replayFile } from "./replay.js";
@@ -179,8 +179,14 @@ export async function enumerateJobDirs(root: string, log: (m: string) => void): 
   let projects;
   try {
     projects = await readdir(root, { withFileTypes: true });
-  } catch {
-    return out;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    // ONLY absence is the specified empty successful no-op. A regular file in the
+    // root's place is an unsuitable path kind, and any other failure is a real
+    // filesystem error — neither may masquerade as an empty root (§6.5).
+    if (code === "ENOENT") return out;
+    if (code === "ENOTDIR") throw fail("VALIDATION", `ISC root is not a directory: ${root}`, { root });
+    throw internal(`reading ISC root ${root}`, err);
   }
   for (const pe of projects) {
     if (!pe.isDirectory()) continue;
@@ -192,7 +198,10 @@ export async function enumerateJobDirs(root: string, log: (m: string) => void): 
     let jobs;
     try {
       jobs = await readdir(pdir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      // Warn rather than silently swallow: an unreadable namespace hides live jobs,
+      // and §6.3.8 requires excluded namespaces to be reported.
+      log(`isc: skipping '${pdir}': ${(err as Error).message}`);
       continue;
     }
     for (const je of jobs) {

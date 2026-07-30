@@ -10,7 +10,7 @@
  * structured records, and arbitrating who wrote what and when. It does NOT
  * reimplement read, write, or edit; the harness already provides those.
  */
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { archiveJob, evaluateEligibility, restoreJob } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
@@ -84,6 +84,9 @@ const out: string[] = [];
 const emit = (s: string): void => void out.push(`${s}\n`);
 const warn = (s: string): void => void process.stderr.write(`${s}\n`);
 
+/** Set once the command is known: whether failures render as the §6.5 JSON object. */
+let jsonErrors = false;
+
 // ---------------------------------------------------------------------------
 // Argument parsing
 // ---------------------------------------------------------------------------
@@ -121,6 +124,12 @@ function parseArgs(argv: string[]): Parsed {
     }
   }
   if (command === null) throw fail("USAGE", "no command supplied; run 'isc --help'");
+  // A structurally malformed invocation is USAGE (§6.5). Only `write` takes a
+  // positional; silently ignoring stray tokens elsewhere would let a mistyped
+  // invocation succeed and create real state.
+  if (!COMMANDS[command]!.positional && positionals.length > 0) {
+    throw fail("USAGE", `${command} takes no positional argument, but received '${positionals[0]}'`);
+  }
   return { command, flags, positionals };
 }
 
@@ -206,6 +215,10 @@ async function liveJob(resolver: Resolver, p: Parsed): Promise<{ addr: JobAddres
   }
   emitReplayWarnings(check.state);
   return { addr, state: check.state };
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try { await stat(path); return true; } catch { return false; }
 }
 
 const activeOthers = (state: JobState, sessionId: string) =>
@@ -368,7 +381,13 @@ async function cmdList(p: Parsed, resolver: Resolver): Promise<void> {
   if (since !== null && !isValidTs(since)) throw fail("VALIDATION", "--since must use the event timestamp grammar YYYY-MM-DDTHH:mm:ss.sss±HH:MM", { since });
 
   let events = has(p, "--unread") ? unreadFor(state, me.participant) : state.events;
-  if (group !== null) events = events.filter((e) => e.kind === "message" && e.group === group);
+  if (group !== null) {
+    events = events.filter((e) => e.kind === "message" && e.group === group);
+    // A departed participant's group-selective retrieval is bounded by its latest-join
+    // groups (§5.4); selecting an unsubscribed group returns nothing rather than
+    // bypassing the departed-access boundary.
+    if (!me.participant.active) events = events.filter((e) => me.participant.groups.includes(e.group as string));
+  }
   if (tag !== null) { const t = tag.toUpperCase(); events = events.filter((e) => e.kind === "message" && e.tag === t); }
   if (from !== null) events = events.filter((e) => e.by.includes(from));
   if (since !== null) { const cut = tsToInstant(since); events = events.filter((e) => tsToInstant(e.ts) >= cut); }
@@ -546,8 +565,10 @@ async function cmdStatus(p: Parsed, resolver: Resolver): Promise<void> {
     if (!check.ok) { warn(`isc: excluding ${ref.dir}: ${check.reason}`); continue; }
     jobs.push(jobSummary({ dir: ref.dir, project: ref.project, id: ref.id, canonical: `${ref.project}/${ref.id}` }, check.state));
   }
+  // §5.4 defines Last activity as the INSTANT represented by `ts`. Timestamps carry
+  // explicit offsets, so lexical order is not chronological order.
   jobs.sort((a, b) => {
-    const d = String(b.lastActivity).localeCompare(String(a.lastActivity));
+    const d = tsToInstant(String(b.lastActivity)) - tsToInstant(String(a.lastActivity));
     return d !== 0 ? d : String(a.id).localeCompare(String(b.id));
   });
   if (json) { emit(JSON.stringify({ command: "status", scope: "root", root, jobs, jobCount: jobs.length })); return; }
@@ -561,16 +582,29 @@ async function cmdView(p: Parsed, resolver: Resolver): Promise<void> {
   const outPath = opt(p, "--out");
   const plan = await readFile(join(addr.dir, "plan.md"), "utf8");
   const lines = [`# ISC job ${addr.canonical}`, "", "## Plan", "", plan.length > 0 ? plan.trimEnd() : "_(empty)_", "", "## Events", ""];
-  for (const e of state.events) lines.push(`- ${row(e)}`);
+  // §6.3.9 leaves layout unspecified but requires FULL MESSAGE CONTENT to be preserved,
+  // so messages render with their bodies rather than the one-line list row.
+  for (const e of state.events) {
+    if (e.kind === "message") { for (const l of messageBlock(e)) lines.push(l); lines.push(""); }
+    else lines.push(`- ${row(e)}`);
+  }
   const doc = `${lines.join("\n")}\n`;
 
   if (outPath === null) { out.push(doc); return; }
   const parent = dirname(outPath);
   try { if (!(await stat(parent)).isDirectory()) throw new Error("not a directory"); }
   catch { throw fail("NOT_FOUND", `--out parent directory does not exist: ${parent}`, { out: outPath }); }
-  try { await stat(outPath); throw fail("VALIDATION", `--out file already exists: ${outPath}`, { out: outPath }); }
-  catch (err) { if (err instanceof IscError) throw err; }
-  await writeFile(outPath, doc, "utf8");
+  // Exclusive create, not check-then-write: a plain write would overwrite a file
+  // created between the check and the write, and §6.3.9 says it never overwrites.
+  try {
+    const fh = await open(outPath, "wx");
+    try { await fh.writeFile(doc, "utf8"); } finally { await fh.close(); }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+      throw fail("VALIDATION", `--out file already exists: ${outPath}`, { out: outPath });
+    }
+    throw fail("INTERNAL", `could not write ${outPath}: ${(err as Error).message}`, { out: outPath });
+  }
   emit(`wrote ${outPath}`);
 }
 
@@ -602,13 +636,25 @@ async function cmdWatch(p: Parsed, resolver: Resolver): Promise<void> {
 async function scanClaims(jobDir: string): Promise<{ rel: string; editor: string }[]> {
   const claims: { rel: string; editor: string }[] = [];
   let entries: string[];
-  try { entries = await readdir(jobDir, { recursive: true }); } catch { return claims; }
+  try {
+    entries = await readdir(jobDir, { recursive: true });
+  } catch (err) {
+    // Never report "no claims" because the scan itself failed — `close` would then
+    // proceed without having established that nothing is claimed (§6.3.11).
+    throw fail("INTERNAL", `could not scan ${jobDir} for outstanding claims: ${(err as Error).message}`, { job: jobDir });
+  }
   for (const relRaw of entries) {
     const parts = String(relRaw).split(sep);
     if (!isEligibleName(parts)) continue;
     const abs = join(jobDir, String(relRaw));
     let s;
-    try { s = await stat(abs); } catch { continue; }
+    try {
+      // lstat, not stat: the shared predicate excludes symlinks, and following one
+      // here would let an outside target be treated as an eligible protocol file.
+      s = await lstat(abs);
+    } catch (err) {
+      throw fail("INTERNAL", `could not inspect ${parts.join("/")} during the claim scan: ${(err as Error).message}`, { file: parts.join("/") });
+    }
     if (!s.isFile()) continue;
     const block = parseBlock(await readFile(abs));
     if (block.kind === "editing") claims.push({ rel: parts.join("/"), editor: block.editor });
@@ -638,8 +684,11 @@ async function cmdClose(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
         return;
       }
       if (head === "present") { emit(`already closed at seq ${closeSeq}; git already-committed`); return; }
-      await commitBoundary(addr.dir, `ISC close: ${addr.canonical}`, [`ISC-UUID: ${me.by}`], warn);
-      emit(`already closed at seq ${closeSeq}; git committed-recovery`);
+      // Report the outcome the commit ACTUALLY produced: Git or <job>/.git can become
+      // unavailable between inspection and commit, and claiming a snapshot that was
+      // never created would misreport recovery state.
+      const outcome = await commitBoundary(addr.dir, `ISC close: ${addr.canonical}`, [`ISC-UUID: ${me.by}`], warn);
+      emit(`already closed at seq ${closeSeq}; git ${outcome === "committed" ? "committed-recovery" : "unavailable"}`);
       return;
     }
 
@@ -692,7 +741,11 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
     if (verdict.eligible) candidates.push({ canonical: `${ref.project}/${ref.id}`, dir: ref.dir, ts: live.state.lastActivityTs ?? "" });
   }
   if (check) return;
-  candidates.sort((a, b) => (a.ts === b.ts ? a.canonical.localeCompare(b.canonical) : a.ts.localeCompare(b.ts)));
+  // Oldest activity first, then canonical address (§6.3.12) — by instant, not text.
+  candidates.sort((a, b) => {
+    const d = tsToInstant(a.ts) - tsToInstant(b.ts);
+    return d !== 0 ? d : a.canonical.localeCompare(b.canonical);
+  });
 
   const done: string[] = [];
   for (const c of candidates) {
@@ -702,7 +755,10 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
       // A concurrent initialization-time archiver may have completed this
       // transition first. Once it has, the job is no longer live, and §10.2 makes
       // that a SUCCESSFUL SKIP rather than an error that aborts the batch.
-      if (err instanceof IscError && err.code === "NOT_FOUND") {
+      // Treat NOT_FOUND as §10.2's successful skip only when the final archive is
+      // actually present. A source that vanished WITHOUT a completed transition is a
+      // real failure and must not be reported as a successful skip.
+      if (err instanceof IscError && err.code === "NOT_FOUND" && (await pathExists(archivePathOf(c.dir)))) {
         warn(`isc: skipping ${c.canonical}: already archived by a concurrent pass`);
         continue;
       }
@@ -730,6 +786,13 @@ async function cmdEdit(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promis
   await withJobLock(addr.dir, warn, async (job) => {
     if (job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed; no new claim is permitted`, { job: addr.canonical });
     const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+    // §6.3.14 requires rechecking that the TARGET is unchanged under the lock, not
+    // just re-reading its bytes: it may have been replaced since validation, including
+    // by a symlink the predicate would have rejected.
+    const locked = await resolveProtocolFile(addr.dir, need(p, "--file"));
+    if (locked.abs !== target.abs) {
+      throw fail("VALIDATION", `edit target changed between validation and lock acquisition: ${locked.rel}`, { file: locked.rel });
+    }
     const prior = await readFile(target.abs);
     const block = parseBlock(prior);
 
@@ -778,6 +841,11 @@ async function cmdEditDone(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pr
   await withJobLock(addr.dir, warn, async (job) => {
     if (job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed; no release is permitted`, { job: addr.canonical });
     const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+    // Recheck the target under the lock (§6.3.15), for the same reason as `edit`.
+    const locked = await resolveProtocolFile(addr.dir, need(p, "--file"));
+    if (locked.abs !== target.abs) {
+      throw fail("VALIDATION", `edit target changed between validation and lock acquisition: ${locked.rel}`, { file: locked.rel });
+    }
     const prior = await readFile(target.abs);
     const block = parseBlock(prior);
     if (block.kind !== "editing") {
@@ -825,11 +893,18 @@ async function main(argv: string[]): Promise<number> {
   // loading, root/job resolution, identity lookup, and every filesystem access, and
   // other operational arguments supplied alongside it are neither validated nor run.
   if (argv.includes("--help")) {
-    printHelp(argv.find((a) => !a.startsWith("--") && a in COMMANDS) ?? null);
+    const token = argv.find((a) => !a.startsWith("--"));
+    // §6.3 exempts operational arguments only for a RECOGNIZED command's help form.
+    // An unknown command is still an unknown command.
+    if (token !== undefined && !(token in COMMANDS)) throw fail("USAGE", `unknown command '${token}'`);
+    printHelp(token ?? null);
     return 0;
   }
 
   const p = parseArgs(argv);
+  // The JSON error form is used only when the command genuinely accepts --json;
+  // otherwise `--json` is an unknown flag and its failure is an ordinary human error.
+  jsonErrors = "--json" in COMMANDS[p.command]!.flags && has(p, "--json");
   const cfg = await loadConfig(warn);
   const resolver = createResolver({
     cwd: process.cwd(),
@@ -849,7 +924,7 @@ try {
 } catch (err) {
   const e = err instanceof IscError ? err : fail("INTERNAL", err instanceof Error ? err.message : String(err));
   const symbol: ExitSymbol = e.code;
-  if (argv.includes("--json")) {
+  if (jsonErrors) {
     process.stderr.write(`${JSON.stringify({ ok: false, error: { code: symbol, message: e.message, ...(e.details ? { details: e.details } : {}) } })}\n`);
   } else {
     process.stderr.write(`isc: ${symbol}: ${e.message}\n`);

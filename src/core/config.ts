@@ -74,6 +74,10 @@ export function stripJsonc(src: string): string {
     if (c === "/" && src[i + 1] === "*") {
       i += 2;
       while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      // An unterminated block comment is a SYNTAX error, not a comment that happens to
+      // reach EOF. Silently accepting it would strip the remainder of the file and can
+      // yield parseable JSON, which is exactly the fail-open §9.2 forbids.
+      if (i >= src.length) throw new Error("unterminated block comment");
       i += 2;
       continue;
     }
@@ -156,7 +160,13 @@ export async function loadConfig(warn: (m: string) => void, path = configPath())
   let text: string;
   try {
     text = await readFile(path, "utf8");
-  } catch {
+  } catch (err) {
+    // ONLY absence means "use computed defaults". A permission error, a directory in
+    // the config's place, or any other I/O failure is a real configuration failure and
+    // must fail closed rather than silently becoming defaults (§9.2).
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw fail("VALIDATION", `isc.jsonc could not be read: ${(err as Error).message}`, { path });
+    }
     return { values: { notice: { ...DEFAULT_VALUES.notice }, message: { ...DEFAULT_VALUES.message }, archive: { ...DEFAULT_VALUES.archive } }, explicitRoot: null, present: false };
   }
   let parsed: unknown;

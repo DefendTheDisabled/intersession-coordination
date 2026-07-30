@@ -91,17 +91,30 @@ async function acquire(lockPath: string, warn: Warn): Promise<void> {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw internal("append-lock acquisition", err);
     }
 
-    let ageMs = 0;
+    let mtimeMs = 0;
     try {
-      ageMs = Date.now() - (await stat(lockPath)).mtimeMs;
+      mtimeMs = (await stat(lockPath)).mtimeMs;
     } catch {
       continue; // the lock vanished between attempts; retry immediately
     }
     lastOwner = await readOwner(lockPath);
 
-    if (ageMs > STALE_AGE_MS) {
+    if (Date.now() - mtimeMs > STALE_AGE_MS) {
       if (lastOwner === "unparseable") throw lockedError(lockPath, "unparseable");
       if (!isPositivelyDead(Number(lastOwner))) throw lockedError(lockPath, lastOwner);
+
+      // Re-confirm the SAME dead owner immediately before removing it. A concurrent
+      // breaker may already have removed this lock and created its own replacement;
+      // an unconditional remove would displace that live owner, which is the failure
+      // §7.1 rules out when it requires concurrent breakers to still serialize.
+      let stillStale = false;
+      try {
+        stillStale = (await stat(lockPath)).mtimeMs === mtimeMs && (await readOwner(lockPath)) === lastOwner;
+      } catch {
+        stillStale = false;
+      }
+      if (!stillStale) continue; // someone else won the break; re-enter as ordinary contention
+
       warn(`isc: breaking append lock ${lockPath}; owner pid ${lastOwner} does not exist`);
       await rm(lockPath, { force: true });
       continue; // restart with exclusive-create so concurrent breakers still serialize
@@ -171,9 +184,10 @@ function isParseableJson(text: string): boolean {
   }
 }
 
-function countLines(raw: string): number {
+/** Count complete lines by LF BYTE, so multi-byte records cannot skew the count. */
+function countLines(raw: Buffer): number {
   let n = 0;
-  for (let i = 0; i < raw.length; i++) if (raw[i] === "\n") n++;
+  for (let i = 0; i < raw.length; i++) if (raw[i] === LF) n++;
   return n;
 }
 
@@ -188,8 +202,14 @@ export async function withJobLock<T>(jobDir: string, warn: Warn, fn: (job: Locke
   const eventsPath = join(jobDir, "events.jsonl");
   await acquire(lockPath, warn);
   try {
+    // Confirm ownership BEFORE tail repair. Repair truncates bytes, so a process that
+    // was displaced between acquisition and this point must never perform it (§7.2
+    // scopes repair to "under the owned append lock").
+    if (!(await stillMine(lockPath))) {
+      throw fail("LOCKED", `append lock ${lockPath} no longer names this process`, { lock: lockPath });
+    }
     await repairTail(eventsPath, warn);
-    let raw = await readFile(eventsPath, "utf8");
+    let raw = await readFile(eventsPath);
     let lineCount = countLines(raw);
 
     const job: LockedJob = {
@@ -234,7 +254,7 @@ export async function withJobLock<T>(jobDir: string, warn: Warn, fn: (job: Locke
           await fh.close();
         }
 
-        raw = await readFile(eventsPath, "utf8");
+        raw = await readFile(eventsPath);
         lineCount = countLines(raw);
         job.state = replay(raw);
         return results;

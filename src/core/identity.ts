@@ -23,7 +23,9 @@ export interface Identity {
  * supplies only a session ID and cannot infer agent name or originating project (§6.2).
  */
 export function requireFullUuid(supplied: string | null | undefined, command: string): string {
-  if (supplied == null || supplied.length === 0) {
+  // An ABSENT flag is USAGE; a PRESENT but empty value is a semantically invalid value
+  // and is therefore VALIDATION (§6.5). Conflating them hides a real input error.
+  if (supplied == null) {
     throw fail("USAGE", `${command} requires --uuid <agent-name@project-name:session-id>`);
   }
   if (!isValidUuid(supplied)) {
@@ -42,7 +44,13 @@ export function resolveParticipant(
   envSession: string | null | undefined,
   requireActive: boolean,
 ): Identity {
-  const raw = supplied != null && supplied.length > 0 ? supplied : envSession;
+  // Explicit --uuid takes precedence over ISC_SESSION whenever it is PRESENT — including
+  // when it is empty. Falling through to the environment on an empty explicit value
+  // would let a broken invocation silently succeed as a different participant.
+  if (supplied != null && supplied.length === 0) {
+    throw fail("VALIDATION", "--uuid was supplied with an empty value", { uuid: supplied });
+  }
+  const raw = supplied != null ? supplied : envSession;
   if (raw == null || raw.length === 0) {
     throw fail("USAGE", "no participant identity: supply --uuid <uuid|session> or set ISC_SESSION");
   }

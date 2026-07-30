@@ -94,7 +94,11 @@ export function parseBlock(buf: Buffer): BlockParse {
     const since = decode(lines[3] as string, "isc-since");
     const updated = decode(lines[4] as string, "isc-updated");
     if (editor === null || reason === null || since === null || updated === null) return { kind: "malformed" };
-    if (!isValidUuid(editor) || reason.length === 0 || !isValidTs(since) || !isValidTs(updated)) return { kind: "malformed" };
+    // §5.3: the reason is one nonempty line and literal newlines remain prohibited.
+    // `JSON.parse` happily DECODES an escaped \n from a single physical YAML line, so
+    // the constraint must be checked on the decoded value, not the source line.
+    if (reason.length === 0 || /[\r\n\u2028\u2029]/.test(reason)) return { kind: "malformed" };
+    if (!isValidUuid(editor) || !isValidTs(since) || !isValidTs(updated)) return { kind: "malformed" };
     return { kind: "editing", editor, reason, since, updated, spanEnd };
   }
   return bad();
@@ -201,10 +205,12 @@ export async function resolveProtocolFile(jobDir: string, input: string): Promis
   }
 
   const rel = relative(jobReal, real);
-  if (rel.length === 0 || rel.startsWith("..") || isAbsolute(rel)) {
+  const parts = rel.split(sep);
+  // Escape is tested on the first PATH SEGMENT, not a string prefix: `..notes.md` is a
+  // perfectly ordinary file name and a valid strict descendant.
+  if (rel.length === 0 || isAbsolute(rel) || parts[0] === "..") {
     throw fail("VALIDATION", `edit target is outside the job directory: ${real}`, { file: real });
   }
-  const parts = rel.split(sep);
   if (parts.includes(".git")) throw fail("VALIDATION", `edit target is inside .git: ${real}`, { file: real });
   const base = parts[parts.length - 1] as string;
   if (RESERVED_TMP.test(base)) {

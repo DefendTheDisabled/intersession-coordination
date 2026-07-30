@@ -9,7 +9,7 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { NoticeConfig } from "../core/config.js";
-import { agentOf, cpLength, cpSlice, type IscEvent } from "../core/model.js";
+import { agentOf, cpLength, cpSlice, type IscEvent, tsToInstant } from "../core/model.js";
 import { checkLiveJob, enumerateJobDirs } from "../core/paths.js";
 import { isTerminal, type JobState, unreadFor } from "../core/replay.js";
 
@@ -124,8 +124,11 @@ function summarize(m: IscEvent, max: number): string {
  * appended when older unread were omitted.
  */
 export function renderNotice(jobs: JobUnread[], cfg: NoticeConfig): string {
+  // §8.4 orders by most recent Last activity, which §5.4 defines as the INSTANT the
+  // timestamp represents. Stored timestamps carry explicit offsets, so comparing the
+  // text would order two different offsets wrongly.
   const ordered = [...jobs].sort((a, b) => {
-    const d = b.lastActivity.localeCompare(a.lastActivity);
+    const d = tsToInstant(b.lastActivity) - tsToInstant(a.lastActivity);
     return d !== 0 ? d : a.canonical.localeCompare(b.canonical);
   });
 
