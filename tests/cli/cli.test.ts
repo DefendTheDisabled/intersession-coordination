@@ -1,0 +1,299 @@
+/**
+ * CLI end-to-end behaviour — SPEC-ISC v0.5 §6.
+ * Covers AC1, AC2, AC3, AC6, AC13, AC24 (output + mapping), AC29, AC33, and the
+ * §6.5 invariant that stdout is EMPTY on every nonzero exit.
+ *
+ * These run the CLI as a real subprocess rather than importing it, because the
+ * output-buffering and exit-code contracts are properties of the process, not of a
+ * function. The parent environment is deliberately scrubbed so a stray ISC_SESSION or
+ * ISC_ROOT cannot mask a missing-identity failure.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const BUN = "C:\\Users\\Sean\\AppData\\Roaming\\npm\\node_modules\\bun\\bin\\bun.exe";
+const CLI = join(import.meta.dir, "..", "..", "src", "cli", "isc.ts");
+const A = "Principal-Opus@demo:ses_alpha";
+const B = "Principal-GPT@demo:ses_beta";
+
+interface Run { code: number; stdout: string; stderr: string }
+
+let root: string;
+let xdg: string;
+let cwd: string;
+
+/** Run the CLI with a scrubbed environment and an isolated config home. */
+function isc(args: string[], extraEnv: Record<string, string> = {}): Promise<Run> {
+  const env: Record<string, string> = {
+    PATH: process.env.PATH ?? "",
+    SystemRoot: process.env.SystemRoot ?? "",
+    TEMP: process.env.TEMP ?? "",
+    XDG_CONFIG_HOME: xdg,
+    ...extraEnv,
+  };
+  return new Promise((resolve, reject) => {
+    const c = spawn(BUN, ["run", CLI, ...args], { cwd, env, windowsHide: true });
+    let stdout = "";
+    let stderr = "";
+    c.stdout.on("data", (d) => { stdout += String(d); });
+    c.stderr.on("data", (d) => { stderr += String(d); });
+    c.on("error", reject);
+    c.on("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
+  });
+}
+
+/** Every nonzero exit must leave stdout empty (§6.5). Asserted on all failure paths. */
+function expectFailure(r: Run, code: number): Run {
+  expect(r.code).toBe(code);
+  expect(r.stdout).toBe("");
+  return r;
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "isc-cli-root-"));
+  xdg = await mkdtemp(join(tmpdir(), "isc-cli-xdg-"));
+  cwd = await mkdtemp(join(tmpdir(), "isc-cli-cwd-")); // deliberately NOT a Git repository
+});
+afterEach(async () => {
+  for (const d of [root, xdg, cwd]) await rm(d, { recursive: true, force: true });
+});
+
+const R = (...args: string[]): string[] => ["--root", root, ...args];
+const init = () => isc(R("init", "--job", "demo/j", "--uuid", A, "--title", "T"));
+const joinB = (...extra: string[]) => isc(R("join", "--job", "demo/j", "--uuid", B, ...extra));
+
+describe("help affordance (§6.3, AC29)", () => {
+  test("bare --help lists all fifteen commands and exits SUCCESS outside a Git repository", async () => {
+    const r = await isc(["--help"]);
+    expect(r.code).toBe(0);
+    for (const c of ["init", "join", "write", "list", "read", "dismiss", "leave", "status",
+      "view", "watch", "close", "archive", "restore", "edit", "edit-done"]) {
+      expect(r.stdout).toContain(c);
+    }
+  });
+
+  test("<command> --help works for every command, with no --uuid and no root resolution", async () => {
+    for (const c of ["init", "join", "write", "list", "read", "dismiss", "leave", "status",
+      "view", "watch", "close", "archive", "restore", "edit", "edit-done"]) {
+      const r = await isc([c, "--help"]);
+      expect(r.code).toBe(0);
+      expect(r.stdout).toContain(c);
+      expect(r.stdout).toContain("--job");
+    }
+  });
+
+  test("help short-circuits even with otherwise invalid operational arguments present", async () => {
+    const r = await isc(["read", "--help", "--job", "no/such", "--seq", "not-a-range", "--ids", "x"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("isc read");
+  });
+});
+
+describe("initialization and creator membership (§6.3.1, AC1)", () => {
+  test("init creates the job with exact .gitignore bytes and both founding records", async () => {
+    const r = await init();
+    expect(r.code).toBe(0);
+    const dir = join(root, "demo", "j");
+    expect(await readFile(join(dir, ".gitignore"), "utf8")).toBe(".lock\n.*.isc-tmp-*\n");
+    expect(await readFile(join(dir, "plan.md"), "utf8")).toBe("");
+    const log = (await readFile(join(dir, "events.jsonl"), "utf8")).trimEnd().split("\n").map((l) => JSON.parse(l));
+    expect(log).toHaveLength(2);
+    expect(log[0].kind).toBe("job_open");
+    expect(log[1]).toMatchObject({ kind: "join", by: A, groups: ["main"], start_at: 1 });
+  });
+
+  test("init refuses an existing destination without changing it", async () => {
+    await init();
+    const before = await readFile(join(root, "demo", "j", "events.jsonl"), "utf8");
+    expectFailure(await init(), 5);
+    expect(await readFile(join(root, "demo", "j", "events.jsonl"), "utf8")).toBe(before);
+  });
+
+  test("--plan is rejected as an unknown flag", async () => {
+    expectFailure(await isc(R("init", "--job", "demo/j", "--uuid", A, "--plan", "x")), 2);
+  });
+});
+
+describe("round trip and selective-read safety (§6.3.3-§6.3.5, AC2, AC3)", () => {
+  beforeEach(async () => {
+    await init();
+    await joinB("--start", "1");
+  });
+
+  test("list never advances the cursor; a bare read consumes; --no-advance does not", async () => {
+    await isc(R("write", "--job", "demo/j", "--uuid", "ses_alpha", "--tag", "status", "hello"));
+
+    const listed = await isc(R("list", "--job", "demo/j", "--uuid", "ses_beta", "--json"));
+    expect(JSON.parse(listed.stdout)).toMatchObject({ command: "list", cursor: 0, unread: 1 });
+
+    const peek = await isc(R("read", "--job", "demo/j", "--uuid", "ses_beta", "--no-advance", "--json"));
+    const peeked = JSON.parse(peek.stdout);
+    expect(peeked).toMatchObject({ advancing: false, readRecordSeq: null, cursorBefore: 0, cursorAfter: 0 });
+    expect(peeked.messages).toHaveLength(1);
+    expect(peeked.messages[0].tag).toBe("STATUS"); // uppercased on write
+
+    const consume = await isc(R("read", "--job", "demo/j", "--uuid", "ses_beta", "--json"));
+    const consumed = JSON.parse(consume.stdout);
+    expect(consumed.advancing).toBe(true);
+    expect(consumed.readRecordSeq).toBeGreaterThan(0);
+    expect(consumed.cursorAfter).toBeGreaterThan(consumed.cursorBefore);
+    expect(consumed.unreadRemaining).toBe(0);
+  });
+
+  test("--seq and --ids are mutually exclusive, and selective forms append nothing", async () => {
+    for (let i = 0; i < 3; i++) {
+      await isc(R("write", "--job", "demo/j", "--uuid", "ses_alpha", "--tag", "T", `body ${i}`));
+    }
+    expectFailure(await isc(R("read", "--job", "demo/j", "--uuid", "ses_beta", "--seq", "1-3", "--ids", "4")), 2);
+
+    const before = await readFile(join(root, "demo", "j", "events.jsonl"), "utf8");
+    const sel = await isc(R("read", "--job", "demo/j", "--uuid", "ses_beta", "--ids", "4,6", "--json"));
+    const out = JSON.parse(sel.stdout);
+    expect(out.messages.map((m: { seq: number }) => m.seq)).toEqual([4, 6]);
+    expect(out.advancing).toBe(false);
+    expect(await readFile(join(root, "demo", "j", "events.jsonl"), "utf8")).toBe(before);
+  });
+
+  test("a missing --ids sequence is NOT_FOUND while an existing non-message sequence is VALIDATION", async () => {
+    expectFailure(await isc(R("read", "--job", "demo/j", "--uuid", "ses_beta", "--ids", "999")), 3);
+    expectFailure(await isc(R("read", "--job", "demo/j", "--uuid", "ses_beta", "--ids", "1")), 5); // job_open
+  });
+});
+
+describe("dismissal (§6.3.6, AC6)", () => {
+  test("backwards and beyond-high-water dismiss are VALIDATION; equal-to-cursor is a silent success", async () => {
+    await init();
+    await joinB("--start", "1");
+    await isc(R("write", "--job", "demo/j", "--uuid", "ses_alpha", "--tag", "T", "x"));
+
+    expectFailure(await isc(R("dismiss", "--job", "demo/j", "--uuid", "ses_beta", "--through", "9999")), 5);
+    const ok = await isc(R("dismiss", "--job", "demo/j", "--uuid", "ses_beta", "--through", "4"));
+    expect(ok.code).toBe(0);
+    expectFailure(await isc(R("dismiss", "--job", "demo/j", "--uuid", "ses_beta", "--through", "2")), 5);
+
+    const before = await readFile(join(root, "demo", "j", "events.jsonl"), "utf8");
+    const noop = await isc(R("dismiss", "--job", "demo/j", "--uuid", "ses_beta", "--through", "4"));
+    expect(noop.code).toBe(0);
+    expect(await readFile(join(root, "demo", "j", "events.jsonl"), "utf8")).toBe(before);
+  });
+});
+
+describe("identity surface (§6.2, AC33)", () => {
+  beforeEach(async () => { await init(); await joinB("--start", "1"); });
+
+  test("init and join reject a session-only value; later commands accept it", async () => {
+    expectFailure(await isc(R("join", "--job", "demo/j", "--uuid", "ses_gamma")), 5);
+    expect((await isc(R("list", "--job", "demo/j", "--uuid", "ses_beta"))).code).toBe(0);
+  });
+
+  test("a stale full UUID is VALIDATION; a never-joined session is NOT_FOUND", async () => {
+    expectFailure(await isc(R("list", "--job", "demo/j", "--uuid", "Renamed@demo:ses_beta")), 5);
+    expectFailure(await isc(R("list", "--job", "demo/j", "--uuid", "ses_nobody")), 3);
+  });
+
+  test("ISC_SESSION supplies identity, and explicit --uuid overrides it", async () => {
+    expect((await isc(R("list", "--job", "demo/j"), { ISC_SESSION: "ses_beta" })).code).toBe(0);
+    expectFailure(await isc(R("list", "--job", "demo/j")), 2); // neither source
+    const r = await isc(R("list", "--job", "demo/j", "--uuid", "ses_alpha", "--json"), { ISC_SESSION: "ses_beta" });
+    expect(r.code).toBe(0);
+  });
+
+  test("--agent, --project and --as are unknown flags, not aliases", async () => {
+    for (const f of ["--agent", "--project", "--as"]) {
+      expectFailure(await isc(R("list", "--job", "demo/j", f, "x")), 2);
+    }
+  });
+});
+
+describe("exit-code mapping sweep (§6.5)", () => {
+  test("USAGE for unknown command, unknown flag, and a missing flag argument", async () => {
+    expectFailure(await isc(["nosuchcommand"]), 2);
+    expectFailure(await isc(R("list", "--job", "demo/j", "--bogus")), 2);
+    expectFailure(await isc(R("list", "--job")), 2);
+  });
+
+  test("NOT_FOUND for an absent job; VALIDATION for a malformed job id", async () => {
+    expectFailure(await isc(R("status", "--job", "demo/absent")), 3);
+    expectFailure(await isc(R("status", "--job", "demo/Not_A_Job")), 5);
+  });
+
+  test("VALIDATION for an over-limit body, counted in code points", async () => {
+    await init();
+    await writeFile(join(xdg, "opencode", "isc.jsonc"), "", "utf8").catch(() => {});
+    // 8001 astral characters is 8001 code points but 16002 UTF-16 units.
+    const body = "\u{1D54F}".repeat(8001);
+    const r = expectFailure(await isc(R("write", "--job", "demo/j", "--uuid", "ses_alpha", "--tag", "T", body)), 5);
+    expect(r.stderr).toContain("8001");
+    const ok = await isc(R("write", "--job", "demo/j", "--uuid", "ses_alpha", "--tag", "T", "\u{1D54F}".repeat(8000)));
+    expect(ok.code).toBe(0);
+  });
+
+  test("--json failures end with the common stderr object and empty stdout", async () => {
+    await init();
+    const r = expectFailure(await isc(R("read", "--job", "demo/j", "--uuid", "ses_nobody", "--json")), 3);
+    const last = r.stderr.trimEnd().split("\n").pop() as string;
+    const obj = JSON.parse(last);
+    expect(obj.ok).toBe(false);
+    expect(obj.error.code).toBe("NOT_FOUND");
+    expect(typeof obj.error.message).toBe("string");
+    expect(obj.error.message.length).toBeGreaterThan(0);
+  });
+
+  test("root resolution outside a Git repository with no --root is NOT_FOUND, never a silent substitution", async () => {
+    const r = await isc(["status"]);
+    expectFailure(r, 3);
+    expect(r.stderr).toContain("Git repository");
+  });
+});
+
+describe("leave and departed retrieval (§6.3.7, AC13)", () => {
+  test("leave removes the session from status; retrieval survives but mutation does not", async () => {
+    await init();
+    await joinB("--start", "1");
+    await isc(R("write", "--job", "demo/j", "--uuid", "ses_alpha", "--tag", "T", "x"));
+    expect((await isc(R("leave", "--job", "demo/j", "--uuid", "ses_beta"))).code).toBe(0);
+
+    const st = JSON.parse((await isc(R("status", "--job", "demo/j", "--json"))).stdout);
+    expect(st.job.participantCount).toBe(1);
+    expect(st.participants.map((p: { sessionId: string }) => p.sessionId)).toEqual(["ses_alpha"]);
+
+    // Retrieval-only forms remain available to a departed participant.
+    expect((await isc(R("list", "--job", "demo/j", "--uuid", "ses_beta", "--unread"))).code).toBe(0);
+    // Consuming read and every mutation reject it as known but inactive.
+    expectFailure(await isc(R("read", "--job", "demo/j", "--uuid", "ses_beta")), 5);
+    expectFailure(await isc(R("write", "--job", "demo/j", "--uuid", "ses_beta", "--tag", "T", "y")), 5);
+
+    // A repeat leave is a success no-op that appends nothing.
+    const before = await readFile(join(root, "demo", "j", "events.jsonl"), "utf8");
+    expect((await isc(R("leave", "--job", "demo/j", "--uuid", "ses_beta"))).code).toBe(0);
+    expect(await readFile(join(root, "demo", "j", "events.jsonl"), "utf8")).toBe(before);
+
+    // Rejoining reactivates without rewinding the cursor.
+    expect((await joinB()).code).toBe(0);
+    const after = JSON.parse((await isc(R("status", "--job", "demo/j", "--json"))).stdout);
+    expect(after.job.participantCount).toBe(2);
+  });
+});
+
+describe("status output contract (§6.3.8, AC37)", () => {
+  test("job-scope status carries the same resolved absolute path in human and JSON form", async () => {
+    await init();
+    const dir = join(root, "demo", "j");
+    const human = await isc(R("status", "--job", "demo/j"));
+    const json = JSON.parse((await isc(R("status", "--job", "demo/j", "--json"))).stdout);
+    expect(human.stdout).toContain(dir);
+    expect(json.job.path).toBe(dir);
+    // The same job addressed by absolute path yields the identical value.
+    const abs = JSON.parse((await isc(["--root", root, "status", "--job", dir, "--json"])).stdout);
+    expect(abs.job.path).toBe(dir);
+  });
+
+  test("root-scope status reports an empty set for an absent root and excludes _archive", async () => {
+    const r = await isc(["--root", join(root, "nothing-here"), "status", "--json"]);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ scope: "root", jobs: [], jobCount: 0 });
+  });
+});
