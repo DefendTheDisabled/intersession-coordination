@@ -1,0 +1,303 @@
+/**
+ * Job-local Git recovery snapshots — SPEC-ISC v0.5 §10.5.
+ * Covers AC36 and the `close` HEAD-inspection half of AC12.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { IscError } from "../../src/core/errors.js";
+import { commitBoundary, gitAvailable, headHasCloseSeq, initJobRepo } from "../../src/core/git.js";
+
+const A = "Principal-Opus@proj:ses_a";
+const B = "Principal-GPT@proj:ses_b";
+const ts = (i: number): string => `2026-07-28T09:${String(i).padStart(2, "0")}:00.000-06:00`;
+const L = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`;
+
+/** An opened, joined, closed log whose accepted `job_close` is seq 3. */
+const CLOSED_LOG =
+  L({ seq: 1, kind: "job_open", ts: ts(0), by: A, title: "t" }) +
+  L({ seq: 2, kind: "join", ts: ts(1), by: A, groups: ["main"], start_at: 1 }) +
+  L({ seq: 3, kind: "job_close", ts: ts(2), by: A });
+
+const noop = () => {};
+const collect = (out: string[]) => (m: string) => void out.push(m);
+
+const roots: string[] = [];
+afterEach(async () => {
+  for (const d of roots.splice(0)) await rm(d, { recursive: true, force: true });
+});
+
+/** Direct Git, used only to ASSERT on what the module produced. */
+function git(args: string[], cwd?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((res) =>
+    execFile("git", args, { cwd, windowsHide: true, maxBuffer: 1 << 24 }, (err, stdout, stderr) =>
+      res({ code: err ? ((err as unknown as { code?: number }).code ?? 1) : 0, stdout: String(stdout), stderr: String(stderr) }),
+    ),
+  );
+}
+
+async function newJob(log = CLOSED_LOG): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "isc-git-"));
+  roots.push(root);
+  const dir = join(root, "proj", "job-a");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "events.jsonl"), log, "utf8");
+  await writeFile(join(dir, "plan.md"), "# plan\n", "utf8");
+  await writeFile(join(dir, ".gitignore"), ".lock\n.*.isc-tmp-*\n", "utf8");
+  return dir;
+}
+
+const isDir = async (p: string): Promise<boolean> => {
+  try {
+    return (await stat(p)).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Run `fn` with the `git` executable unreachable, which is how §10.5 absence is
+ * simulated: `exec.ts` reports `missing:true` only on a real spawn ENOENT.
+ *
+ * PATH is ASSIGNED back, never deleted. `process.env` is case-insensitive on Windows, so
+ * writing `process.env.Path` and then deleting it removes the one real PATH entry for
+ * the rest of the process.
+ */
+async function withoutGit<T>(fn: () => Promise<T>): Promise<T> {
+  const original = process.env.PATH as string;
+  process.env.PATH = join(tmpdir(), "isc-no-such-directory-for-git");
+  try {
+    return await fn();
+  } finally {
+    process.env.PATH = original;
+  }
+}
+
+/** Run `fn` against a Git that can see no global or system configuration at all. */
+async function withoutGitIdentity<T>(fn: () => Promise<T>): Promise<T> {
+  const nowhere = join(tmpdir(), "isc-no-such-gitconfig");
+  const saved = { g: process.env.GIT_CONFIG_GLOBAL, s: process.env.GIT_CONFIG_SYSTEM };
+  process.env.GIT_CONFIG_GLOBAL = nowhere;
+  process.env.GIT_CONFIG_SYSTEM = nowhere;
+  try {
+    return await fn();
+  } finally {
+    if (saved.g === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = saved.g;
+    if (saved.s === undefined) delete process.env.GIT_CONFIG_SYSTEM;
+    else process.env.GIT_CONFIG_SYSTEM = saved.s;
+  }
+}
+
+describe("boundary commits with Git available (§10.5, AC36)", () => {
+  test("the environment under test actually has Git", async () => {
+    expect(await gitAvailable()).toBe(true);
+  });
+
+  test("init creates the job-local repository and makes no commit", async () => {
+    const dir = await newJob();
+    const warns: string[] = [];
+    expect(await initJobRepo(dir, collect(warns))).toBe(true);
+    expect(warns).toEqual([]);
+    expect(await isDir(join(dir, ".git"))).toBe(true);
+    expect((await git([`--git-dir=${join(dir, ".git")}`, "rev-parse", "HEAD"])).code).not.toBe(0);
+  });
+
+  test("the close commit has the exact §10.5 subject and trailer fields and contains the close event", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    const warns: string[] = [];
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], collect(warns))).toBe("committed");
+    expect(warns).toEqual([]);
+
+    const gd = `--git-dir=${join(dir, ".git")}`;
+    expect((await git([gd, "log", "-1", "--format=%s"])).stdout.trimEnd()).toBe("ISC close: proj/job-a");
+    expect((await git([gd, "log", "-1", "--format=%B"])).stdout.replace(/\n+$/, "")).toBe(
+      `ISC close: proj/job-a\n\nISC-UUID: ${A}`,
+    );
+    // "The close snapshot contains `job_close`" — the commit is made after the append.
+    expect((await git([gd, "show", "HEAD:events.jsonl"])).stdout).toBe(CLOSED_LOG);
+    expect(await headHasCloseSeq(dir, 3)).toBe("present");
+  });
+
+  test("the forced edit-done commit renders all three §10.5 trailers in order", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    await commitBoundary(dir, "ISC edit-done --force: plan.md", [`ISC-UUID: ${B}`, `Claimed-By: ${A}`, "Reason: abandoned claim"], noop);
+    expect((await git([`--git-dir=${join(dir, ".git")}`, "log", "-1", "--format=%B"])).stdout.replace(/\n+$/, "")).toBe(
+      `ISC edit-done --force: plan.md\n\nISC-UUID: ${B}\nClaimed-By: ${A}\nReason: abandoned claim`,
+    );
+  });
+
+  test("a reason keeps its exact bytes, including a leading '#' and trailing whitespace", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    const reason = "Reason: #1 rewrite of \"plan\" with \\ and é   ";
+    await commitBoundary(dir, "ISC edit-done: plan.md", [`ISC-UUID: ${A}`, reason], noop);
+    const body = (await git([`--git-dir=${join(dir, ".git")}`, "log", "-1", "--format=%B"])).stdout;
+    expect(body.startsWith(`ISC edit-done: plan.md\n\nISC-UUID: ${A}\n${reason}\n`)).toBe(true);
+  });
+
+  test("the snapshot excludes .lock and front-matter temporaries and includes concurrent bytes from other participants", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    await writeFile(join(dir, ".lock"), "4321", "utf8");
+    await writeFile(join(dir, ".plan.md.isc-tmp-9"), "partial", "utf8");
+    // A different participant's file, written before this actor's boundary commit.
+    await writeFile(join(dir, "user-notes.txt"), "written by the other session\n", "utf8");
+
+    await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop);
+    const tracked = (await git([`--git-dir=${join(dir, ".git")}`, `--work-tree=${dir}`, "ls-files"])).stdout.trim().split("\n").sort();
+    expect(tracked).toEqual([".gitignore", "events.jsonl", "plan.md", "user-notes.txt"]);
+  });
+
+  test("deterministic -c identity succeeds where a repository with no configured committer otherwise fails", async () => {
+    const dir = await newJob();
+    await withoutGitIdentity(async () => {
+      await initJobRepo(dir, noop);
+      const gd = `--git-dir=${join(dir, ".git")}`;
+
+      // Control: prove the environment is genuinely identity-less, or the assertion below
+      // would pass on ambient configuration rather than on the -c overrides.
+      await git([gd, `--work-tree=${dir}`, "add", "-A"], dir);
+      const bare = await git([gd, `--work-tree=${dir}`, "commit", "-m", "control"], dir);
+      expect(bare.code).not.toBe(0);
+      expect(bare.stderr).toMatch(/unable to auto-detect email address|Author identity unknown/);
+
+      expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+      expect((await git([gd, "log", "-1", "--format=%an|%ae|%cn|%ce"])).stdout.trim()).toBe(
+        "ISC|isc@local.invalid|ISC|isc@local.invalid",
+      );
+    });
+  });
+});
+
+describe("graceful absence of the executable (§10.5, AC36)", () => {
+  test("init warns exactly once, reports absence, and creates no repository", async () => {
+    const dir = await newJob();
+    const warns: string[] = [];
+    const created = await withoutGit(() => initJobRepo(dir, collect(warns)));
+    expect(created).toBe(false);
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toMatch(/git executable not found/);
+    expect(await isDir(join(dir, ".git"))).toBe(false);
+  });
+
+  test("a boundary commit on a repository-bearing job warns once and reports unavailable", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    const warns: string[] = [];
+    const outcome = await withoutGit(() => commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], collect(warns)));
+    expect(outcome).toBe("unavailable");
+    expect(warns).toHaveLength(1);
+  });
+
+  test("each affected invocation warns once — never a marker file, never altered later behavior", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    const first: string[] = [];
+    const second: string[] = [];
+    await withoutGit(async () => {
+      await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], collect(first));
+      await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], collect(second));
+    });
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(1);
+    // The later, Git-available invocation behaves normally: absence left nothing behind.
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+  });
+
+  test("headHasCloseSeq reports unavailable without a job repository", async () => {
+    const dir = await newJob();
+    expect(await headHasCloseSeq(dir, 3)).toBe("unavailable");
+    expect(await withoutGit(() => headHasCloseSeq(dir, 3))).toBe("unavailable");
+  });
+});
+
+describe("a job initialized without Git stays degraded (§10.5, AC36)", () => {
+  test("a boundary commit warns once, skips, and never lazily initializes the repository", async () => {
+    const dir = await newJob();
+    await withoutGit(() => initJobRepo(dir, noop)); // validly initialized while Git was absent
+
+    expect(await gitAvailable()).toBe(true); // Git has since appeared
+    const warns: string[] = [];
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], collect(warns))).toBe("unavailable");
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toMatch(/\.git.*absent/);
+    expect(await isDir(join(dir, ".git"))).toBe(false);
+  });
+
+  test("the containing repository is never staged when the job has no .git", async () => {
+    const dir = await newJob();
+    // A job placed beneath another repository, which §10.5 permits under an explicit root.
+    const outer = join(dir, "..", "..");
+    await git(["init", "-q", outer]);
+    await writeFile(join(outer, "outer-file.txt"), "belongs to the containing repository\n", "utf8");
+
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("unavailable");
+    expect((await git([`--git-dir=${join(outer, ".git")}`, `--work-tree=${outer}`, "ls-files"])).stdout.trim()).toBe("");
+  });
+});
+
+describe("a present Git that fails is not absence (§10.5, AC36)", () => {
+  test("a corrupt job repository fails the add with INTERNAL naming the operation", async () => {
+    const dir = await newJob();
+    await mkdir(join(dir, ".git"), { recursive: true }); // present, but not a repository
+    const warns: string[] = [];
+    const err = await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], collect(warns)).catch((e) => e);
+    expect(err).toBeInstanceOf(IscError);
+    expect((err as IscError).code).toBe("INTERNAL");
+    expect((err as IscError).message).toMatch(/git add -A failed/);
+    expect(warns).toEqual([]); // a failure is reported, not degraded into a warning
+  });
+
+  test("a failing commit is INTERNAL naming the commit operation", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop);
+    // Nothing changed since, so Git refuses the second commit.
+    const err = await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop).catch((e) => e);
+    expect(err).toBeInstanceOf(IscError);
+    expect((err as IscError).code).toBe("INTERNAL");
+    expect((err as IscError).message).toMatch(/git commit failed/);
+  });
+});
+
+describe("HEAD close-sequence inspection (§6.3.11, AC12)", () => {
+  test("an unborn HEAD and a HEAD without the log both read as absent", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    expect(await headHasCloseSeq(dir, 3)).toBe("absent"); // no commit at all
+
+    await git([`--git-dir=${join(dir, ".git")}`, `--work-tree=${dir}`, "add", "plan.md"], dir);
+    await git(
+      ["-c", "user.name=T", "-c", "user.email=t@t.invalid", `--git-dir=${join(dir, ".git")}`, `--work-tree=${dir}`, "commit", "-m", "plan only"],
+      dir,
+    );
+    expect(await headHasCloseSeq(dir, 3)).toBe("absent"); // HEAD lacks events.jsonl
+  });
+
+  test("a HEAD whose committed log predates the close reads as absent, and the recovery snapshot repairs it", async () => {
+    const dir = await newJob(CLOSED_LOG.split("\n").slice(0, 2).join("\n") + "\n"); // open + join only
+    await initJobRepo(dir, noop);
+    await commitBoundary(dir, "ISC edit-done: plan.md", [`ISC-UUID: ${A}`], noop);
+    expect(await headHasCloseSeq(dir, 3)).toBe("absent");
+
+    await writeFile(join(dir, "events.jsonl"), CLOSED_LOG, "utf8"); // the durable close event
+    expect(await headHasCloseSeq(dir, 3)).toBe("absent"); // still uncommitted
+
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+    expect(await headHasCloseSeq(dir, 3)).toBe("present");
+  });
+
+  test("the check uses tolerant replay, so a committed but replay-REJECTED job_close is absent", async () => {
+    // seq 4 is a duplicate close: present in the bytes at HEAD, rejected by replay.
+    const dir = await newJob(CLOSED_LOG + L({ seq: 4, kind: "job_close", ts: ts(3), by: A }));
+    await initJobRepo(dir, noop);
+    await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop);
+    expect(await headHasCloseSeq(dir, 3)).toBe("present");
+    expect(await headHasCloseSeq(dir, 4)).toBe("absent");
+  });
+});

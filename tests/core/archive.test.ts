@@ -1,0 +1,477 @@
+/**
+ * Archive and restore — SPEC-ISC v0.5 §10.1–§10.4. Covers AC16, AC17, and §10.2's
+ * conservative-failure, high-water and concurrency rules.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { execFile, spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { archiveJob, evaluateEligibility, restoreJob } from "../../src/core/archive.js";
+import { IscError } from "../../src/core/errors.js";
+import { commitBoundary, initJobRepo } from "../../src/core/git.js";
+import { nowTs } from "../../src/core/model.js";
+import { archivePathOf } from "../../src/core/paths.js";
+import { replay } from "../../src/core/replay.js";
+import { withJobLock } from "../../src/core/store.js";
+
+const A = "Principal-Opus@proj:ses_a";
+const B = "Principal-GPT@proj:ses_b";
+const L = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`;
+const DAY = 86_400_000;
+const tsDaysAgo = (d: number): string => nowTs(new Date(Date.now() - d * DAY));
+
+const noop = () => {};
+const collect = (out: string[]) => (m: string) => void out.push(m);
+
+const TAR = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+
+function tar(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((res) =>
+    execFile(TAR, args, { windowsHide: true, maxBuffer: 1 << 24 }, (err, stdout, stderr) =>
+      res({ code: err ? ((err as unknown as { code?: number }).code ?? 1) : 0, stdout: String(stdout), stderr: String(stderr) }),
+    ),
+  );
+}
+
+/** Member names as stored, with bsdtar's Windows CRLF stripped. */
+async function listMembers(archivePath: string): Promise<string[]> {
+  const r = await tar(["-tzf", archivePath]);
+  expect(r.code).toBe(0);
+  return r.stdout.split("\n").map((l) => l.replace(/\r$/, "")).filter((l) => l.length > 0);
+}
+
+// ---------------------------------------------------------------------------
+// Log fixtures. Each is a complete, replay-valid log; only the shape under test varies.
+// ---------------------------------------------------------------------------
+
+/** Closed with every active participant's unread drained — terminal (§5.4). */
+function terminalLog(days: number): string {
+  const t = tsDaysAgo(days);
+  return (
+    L({ seq: 1, kind: "job_open", ts: t, by: A, title: "coordination" }) +
+    L({ seq: 2, kind: "join", ts: t, by: A, groups: ["main"], start_at: 1 }) +
+    L({ seq: 3, kind: "join", ts: t, by: B, groups: ["main"], start_at: 3 }) +
+    L({ seq: 4, kind: "message", ts: t, by: A, group: "main", tag: "NOTE", body: "hello" }) +
+    L({ seq: 5, kind: "read", ts: t, by: B, through: 4 }) +
+    L({ seq: 6, kind: "job_close", ts: t, by: A })
+  );
+}
+
+/** Closed, but B never read the message it is owed — NOT terminal. */
+function owedLog(days: number): string {
+  const t = tsDaysAgo(days);
+  return (
+    L({ seq: 1, kind: "job_open", ts: t, by: A, title: "coordination" }) +
+    L({ seq: 2, kind: "join", ts: t, by: A, groups: ["main"], start_at: 1 }) +
+    L({ seq: 3, kind: "join", ts: t, by: B, groups: ["main"], start_at: 3 }) +
+    L({ seq: 4, kind: "message", ts: t, by: A, group: "main", tag: "NOTE", body: "hello" }) +
+    L({ seq: 5, kind: "job_close", ts: t, by: A })
+  );
+}
+
+/** Closed with an owed message but an EMPTY active roster — vacuously terminal. */
+function vacuousLog(days: number): string {
+  const t = tsDaysAgo(days);
+  return (
+    owedLog(days) +
+    L({ seq: 6, kind: "leave", ts: t, by: B }) +
+    L({ seq: 7, kind: "leave", ts: t, by: A })
+  );
+}
+
+/** Still open. */
+function openLog(days: number): string {
+  const t = tsDaysAgo(days);
+  return (
+    L({ seq: 1, kind: "job_open", ts: t, by: A, title: "coordination" }) +
+    L({ seq: 2, kind: "join", ts: t, by: A, groups: ["main"], start_at: 1 })
+  );
+}
+
+const roots: string[] = [];
+async function newRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "isc-arch-"));
+  roots.push(root);
+  return root;
+}
+afterEach(async () => {
+  for (const d of roots.splice(0)) await rm(d, { recursive: true, force: true });
+});
+
+async function makeJob(root: string, log: string, id = "job-a", project = "proj"): Promise<string> {
+  const dir = join(root, project, id);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "events.jsonl"), log, "utf8");
+  await writeFile(join(dir, "plan.md"), "# plan\n", "utf8");
+  return dir;
+}
+
+const exists = async (p: string): Promise<boolean> => {
+  try {
+    await stat(p);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** A PID that certainly no longer exists, so a stale `.lock` is safe to break (§7.1). */
+async function deadPid(): Promise<number> {
+  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  const pid = child.pid as number;
+  await new Promise((r) => child.on("exit", r));
+  await new Promise((r) => setTimeout(r, 150));
+  return pid;
+}
+
+/**
+ * A hand-built gzipped ustar archive. Real `tar` will not readily PRODUCE the hostile
+ * member names §10.3 has to reject, and `tar -tzf` was verified not to normalize them
+ * away, so the safety gate is tested against archives built byte-by-byte here.
+ */
+function tarball(entries: { name: string; content?: string; dir?: true }[]): Buffer {
+  const blocks: Buffer[] = [];
+  for (const e of entries) {
+    const data = Buffer.from(e.content ?? "", "utf8");
+    const h = Buffer.alloc(512);
+    h.write(e.name.slice(0, 100), 0, "utf8");
+    h.write("0000644\0", 100);
+    h.write("0000000\0", 108);
+    h.write("0000000\0", 116);
+    h.write((e.dir ? 0 : data.length).toString(8).padStart(11, "0") + "\0", 124);
+    h.write("00000000000\0", 136);
+    h.write("        ", 148);
+    h.write(e.dir ? "5" : "0", 156);
+    h.write("ustar\0", 257);
+    h.write("00", 263);
+    let sum = 0;
+    for (const byte of h) sum += byte;
+    h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+    blocks.push(h);
+    if (!e.dir) {
+      blocks.push(data);
+      const pad = (512 - (data.length % 512)) % 512;
+      if (pad > 0) blocks.push(Buffer.alloc(pad));
+    }
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
+async function writeArchive(jobDir: string, bytes: Buffer): Promise<string> {
+  const path = archivePathOf(jobDir);
+  await mkdir(join(path, ".."), { recursive: true });
+  await writeFile(path, bytes);
+  return path;
+}
+
+// ===========================================================================
+// AC17 — eligibility
+// ===========================================================================
+
+describe("terminal archive eligibility (§10, AC17)", () => {
+  test("an open job is never eligible, however old", () => {
+    const r = evaluateEligibility(replay(openLog(500)), 10);
+    expect(r.eligible).toBe(false);
+    expect(r.reason).toBe("the job is open");
+  });
+
+  test("a closed job whose active participant is still owed a message is not terminal", () => {
+    const r = evaluateEligibility(replay(owedLog(500)), 1);
+    expect(r.eligible).toBe(false);
+    expect(r.reason).toMatch(/still owed 1 message/);
+  });
+
+  test("a closed job with an empty active roster is vacuously terminal", () => {
+    expect(evaluateEligibility(replay(vacuousLog(5)), 1).eligible).toBe(true);
+  });
+
+  test("self-authored and unsubscribed messages do not prevent terminality", () => {
+    const t = tsDaysAgo(5);
+    const log =
+      L({ seq: 1, kind: "job_open", ts: t, by: A, title: "c" }) +
+      L({ seq: 2, kind: "join", ts: t, by: A, groups: ["main"], start_at: 1 }) +
+      L({ seq: 3, kind: "join", ts: t, by: B, groups: ["main"], start_at: 3 }) +
+      L({ seq: 4, kind: "message", ts: t, by: A, group: "side", tag: "NOTE", body: "unsubscribed" }) +
+      L({ seq: 5, kind: "job_close", ts: t, by: A });
+    expect(evaluateEligibility(replay(log), 1).eligible).toBe(true);
+  });
+
+  test("a same-day terminal job is ineligible and a one-day-old terminal job qualifies at the floor", () => {
+    expect(evaluateEligibility(replay(terminalLog(0)), 1).eligible).toBe(false);
+    expect(evaluateEligibility(replay(terminalLog(0)), 1).reason).toMatch(/dormant for only/);
+    expect(evaluateEligibility(replay(terminalLog(1.001)), 1).eligible).toBe(true);
+    // The same job under the default policy is still far too recent.
+    expect(evaluateEligibility(replay(terminalLog(1.001)), 10).eligible).toBe(false);
+  });
+
+  test("dormancy is measured from the highest-sequence record, including a post-close receipt", () => {
+    // Closed five days ago, but a `leave` receipt landed moments ago (§5.4 Last activity).
+    const log = terminalLog(5) + L({ seq: 7, kind: "leave", ts: tsDaysAgo(0), by: B });
+    expect(evaluateEligibility(replay(log), 1).eligible).toBe(false);
+    expect(evaluateEligibility(replay(terminalLog(5)), 1).eligible).toBe(true);
+  });
+
+  test("an undateable last activity is conservatively ineligible rather than maximally old", () => {
+    const state = replay(terminalLog(500));
+    expect(evaluateEligibility({ ...state, lastActivityTs: null }, 1).eligible).toBe(false);
+    expect(evaluateEligibility({ ...state, lastActivityTs: "2026-02-30T00:00:00.000-06:00" }, 1).eligible).toBe(false);
+  });
+
+  test("a clock-skewed future last activity is ineligible", () => {
+    expect(evaluateEligibility(replay(terminalLog(-3)), 1).eligible).toBe(false);
+  });
+});
+
+// ===========================================================================
+// AC16 — round trip
+// ===========================================================================
+
+describe("archive and restore round trip (§10.1-§10.3, AC16)", () => {
+  const BINARY = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+
+  async function richJob(root: string, log: string): Promise<string> {
+    const dir = await makeJob(root, log);
+    await mkdir(join(dir, "sub", "deep"), { recursive: true });
+    await writeFile(join(dir, "user-notes.txt"), "operator notes\nsecond line\n", "utf8");
+    await writeFile(join(dir, "sub", "nested.md"), "# nested\n", "utf8");
+    await writeFile(join(dir, "sub", "deep", "payload.bin"), BINARY);
+
+    // Recursively placed `.lock` fixtures and orphaned front-matter temporaries (§10.1).
+    await writeFile(join(dir, "sub", ".lock"), "111", "utf8");
+    await writeFile(join(dir, "sub", "deep", ".lock"), "222", "utf8");
+    await writeFile(join(dir, ".plan.md.isc-tmp-1a2b"), "incomplete replacement", "utf8");
+    await writeFile(join(dir, "sub", ".nested.md.isc-tmp-9"), "incomplete replacement", "utf8");
+
+    // Near misses that MUST survive: neither is a `.lock` basename or a dotted temporary.
+    await writeFile(join(dir, "keep.lock.md"), "keep me\n", "utf8");
+    await writeFile(join(dir, "sub", "plan.md.isc-tmp-3"), "keep me too\n", "utf8");
+
+    await writeFile(join(dir, ".gitignore"), ".lock\n.*.isc-tmp-*\n", "utf8");
+    await initJobRepo(dir, noop);
+    await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop);
+
+    // A top-level `.lock` left by a crashed writer: excluded from the archive by pattern,
+    // and broken by the transition's own lock acquisition because its owner is dead.
+    const lock = join(dir, ".lock");
+    await writeFile(lock, `${await deadPid()}\n`, "utf8");
+    const old = new Date(Date.now() - 60_000);
+    await utimes(lock, old, old);
+    return dir;
+  }
+
+  test("archives the whole tree except locks and temporaries, then restores every byte", async () => {
+    const root = await newRoot();
+    const log = terminalLog(5);
+    const dir = await richJob(root, log);
+    const warns: string[] = [];
+
+    const archive = await archiveJob(dir, 1, collect(warns));
+    expect(archive).toBe(archivePathOf(dir));
+    expect(await exists(archive)).toBe(true);
+    expect(await exists(dir)).toBe(false); // the live source is gone
+
+    const members = await listMembers(archive);
+    expect(members).toContain("job-a/user-notes.txt");
+    expect(members).toContain("job-a/sub/deep/payload.bin");
+    expect(members).toContain("job-a/keep.lock.md");
+    expect(members).toContain("job-a/sub/plan.md.isc-tmp-3");
+    expect(members.some((m) => m.startsWith("job-a/.git/"))).toBe(true);
+    expect(members).toContain("job-a/.gitignore");
+
+    const basenames = members.map((m) => m.replace(/\/+$/, "").split("/").pop() as string);
+    expect(basenames.filter((b) => b === ".lock")).toEqual([]);
+    expect(basenames.filter((b) => /^\..*\.isc-tmp-/.test(b))).toEqual([]);
+
+    // ---- restore ----
+    const dest = await restoreJob(dir, noop);
+    expect(dest).toBe(dir);
+    expect(await exists(archive)).toBe(true); // the archive is retained
+    expect(await exists(join(dir, "job-a"))).toBe(false); // no nested <id>/<id>/
+
+    expect(await readFile(join(dir, "user-notes.txt"), "utf8")).toBe("operator notes\nsecond line\n");
+    expect(await readFile(join(dir, "sub", "nested.md"), "utf8")).toBe("# nested\n");
+    expect(await readFile(join(dir, "events.jsonl"), "utf8")).toBe(log);
+    expect(Buffer.compare(await readFile(join(dir, "sub", "deep", "payload.bin")), BINARY)).toBe(0);
+    expect(await exists(join(dir, "sub", ".lock"))).toBe(false);
+    expect(await exists(join(dir, ".plan.md.isc-tmp-1a2b"))).toBe(false);
+
+    const log = await new Promise<string>((res) =>
+      execFile("git", [`--git-dir=${join(dir, ".git")}`, "log", "--format=%s"], { windowsHide: true }, (_e, so) => res(String(so))),
+    );
+    expect(log.trim()).toBe("ISC close: proj/job-a");
+  });
+});
+
+// ===========================================================================
+// §10.3 — restore safety
+// ===========================================================================
+
+describe("restore safety (§10.3, AC16)", () => {
+  const cases: [string, { name: string; content?: string; dir?: true }[], RegExp][] = [
+    ["an absolute member path", [{ name: "job-a/", dir: true }, { name: "/etc/passwd", content: "x" }], /absolute member path/],
+    ["a drive-absolute member path", [{ name: "job-a/", dir: true }, { name: "C:/windows/x", content: "x" }], /drive-absolute/],
+    ["a '..' component", [{ name: "job-a/", dir: true }, { name: "job-a/../evil", content: "x" }], /'\.\.' component/],
+    ["a backslash '..' escape", [{ name: "job-a/", dir: true }, { name: "job-a\\..\\evil", content: "x" }], /'\.\.' component/],
+    ["a second top-level name", [{ name: "job-a/", dir: true }, { name: "other/x", content: "x" }], /outside the single 'job-a\/' tree/],
+    ["a wholly foreign tree", [{ name: "other/x", content: "x" }], /outside the single 'job-a\/' tree/],
+    ["a './'-prefixed tree", [{ name: "./job-a/f", content: "x" }], /outside the single 'job-a\/' tree/],
+  ];
+
+  for (const [label, entries, pattern] of cases) {
+    test(`rejects ${label} before extracting anything`, async () => {
+      const root = await newRoot();
+      const dir = join(root, "proj", "job-a");
+      await writeArchive(dir, tarball(entries));
+
+      const err = await restoreJob(dir, noop).catch((e) => e);
+      expect(err).toBeInstanceOf(IscError);
+      expect((err as IscError).code).toBe("VALIDATION");
+      expect((err as IscError).message).toMatch(pattern);
+      // Nothing was reserved or written: the gate runs before extraction.
+      expect(await exists(dir)).toBe(false);
+      expect(await readdir(join(root, "proj"))).toEqual(["_archive"]);
+    });
+  }
+
+  test("a missing archive is NOT_FOUND and a corrupt one is VALIDATION", async () => {
+    const root = await newRoot();
+    const dir = join(root, "proj", "job-a");
+    await mkdir(join(root, "proj"), { recursive: true });
+
+    const missing = await restoreJob(dir, noop).catch((e) => e);
+    expect((missing as IscError).code).toBe("NOT_FOUND");
+
+    await writeArchive(dir, Buffer.from("this is not a tarball at all", "utf8"));
+    const corrupt = await restoreJob(dir, noop).catch((e) => e);
+    expect((corrupt as IscError).code).toBe("VALIDATION");
+    expect((corrupt as IscError).message).toMatch(/not a valid archive/);
+    expect(await exists(dir)).toBe(false);
+  });
+
+  test("an existing live destination is refused, before and after a successful restore", async () => {
+    const root = await newRoot();
+    const log = terminalLog(5);
+    const dir = await makeJob(root, log);
+    await archiveJob(dir, 1, noop);
+    expect(await restoreJob(dir, noop)).toBe(dir);
+
+    const again = await restoreJob(dir, noop).catch((e) => e);
+    expect((again as IscError).code).toBe("VALIDATION");
+    expect((again as IscError).message).toMatch(/already exists/);
+    // The retained archive and the restored live job both survive the refusal intact.
+    expect(await exists(archivePathOf(dir))).toBe(true);
+    expect(await readFile(join(dir, "events.jsonl"), "utf8")).toBe(log);
+  });
+
+  test("two concurrent restores use exclusive destination creation: one wins, the loser is VALIDATION", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, terminalLog(5));
+    await archiveJob(dir, 1, noop);
+
+    const results = await Promise.allSettled([restoreJob(dir, noop), restoreJob(dir, noop)]);
+    const won = results.filter((r) => r.status === "fulfilled");
+    const lost = results.filter((r) => r.status === "rejected");
+    expect(won).toHaveLength(1);
+    expect(lost).toHaveLength(1);
+    expect(((lost[0] as PromiseRejectedResult).reason as IscError).code).toBe("VALIDATION");
+    expect(await exists(join(dir, "events.jsonl"))).toBe(true);
+  });
+});
+
+// ===========================================================================
+// §10.2 — transition gates and conservative failure
+// ===========================================================================
+
+describe("archive transition gates (§10.2, AC17)", () => {
+  test("a mutating archive of an ineligible job is VALIDATION and touches nothing", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, owedLog(500));
+    const err = await archiveJob(dir, 1, noop).catch((e) => e);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toMatch(/not eligible/);
+    expect(await exists(join(dir, "events.jsonl"))).toBe(true);
+    expect(await exists(join(root, "proj", "_archive"))).toBe(false); // `_archive` is not created
+  });
+
+  test("an invalid job directory is VALIDATION and an absent one is NOT_FOUND", async () => {
+    const root = await newRoot();
+    const partial = await makeJob(root, L({ seq: 1, kind: "job_open", ts: tsDaysAgo(5), by: A, title: "t" }), "job-b");
+    expect(((await archiveJob(partial, 1, noop).catch((e) => e)) as IscError).code).toBe("VALIDATION");
+    expect(((await archiveJob(join(root, "proj", "job-z"), 1, noop).catch((e) => e)) as IscError).code).toBe("NOT_FOUND");
+  });
+
+  test("an existing final name is never overwritten", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, terminalLog(5));
+    const archive = await archiveJob(dir, 1, noop);
+    const before = await readFile(archive);
+    await restoreJob(dir, noop);
+
+    const err = await archiveJob(dir, 1, noop).catch((e) => e);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toMatch(/already exists/);
+    expect(Buffer.compare(await readFile(archive), before)).toBe(0);
+    expect(await exists(join(dir, "events.jsonl"))).toBe(true); // the live source is untouched
+  });
+
+  test("a failure before compression leaves the live source untouched and publishes nothing", async () => {
+    const root = await newRoot();
+    const log = terminalLog(5);
+    const dir = await makeJob(root, log);
+    // `_archive` occupied by a regular file: the destination directory cannot be created.
+    await writeFile(join(root, "proj", "_archive"), "not a directory", "utf8");
+
+    const err = await archiveJob(dir, 1, noop).catch((e) => e);
+    expect((err as IscError).code).toBe("INTERNAL");
+    expect(await readFile(join(dir, "events.jsonl"), "utf8")).toBe(log);
+    expect((await stat(join(root, "proj", "_archive"))).isFile()).toBe(true);
+  });
+
+  test("an event appended after compression fails the under-lock recheck and leaves the source untouched", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, terminalLog(5));
+    const warns: string[] = [];
+    let archived!: Promise<string>;
+
+    // Holding the append lock lets the transition compress and verify, then blocks it at
+    // the §10.2 step-4 boundary — a deterministic injection point for a late append.
+    await withJobLock(dir, noop, async (job) => {
+      archived = archiveJob(dir, 1, collect(warns));
+      await new Promise((r) => setTimeout(r, 400));
+      await job.append((seq) => ({ seq, kind: "leave", ts: nowTs(), by: B }));
+    });
+
+    const err = await archived.catch((e) => e);
+    expect(err).toBeInstanceOf(IscError);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toMatch(/high-water mark moved from 6 to 7/);
+
+    expect(await exists(dir)).toBe(true);
+    expect(await exists(archivePathOf(dir))).toBe(false);
+    // The unpublished temporary was discarded.
+    expect(await readdir(join(root, "proj", "_archive"))).toEqual([]);
+  });
+
+  test("a completed concurrent transition leaves the loser with no live job, which the batch skips", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, terminalLog(5));
+    expect(await archiveJob(dir, 1, noop)).toBe(archivePathOf(dir));
+
+    const err = await archiveJob(dir, 1, noop).catch((e) => e);
+    expect((err as IscError).code).toBe("NOT_FOUND");
+    expect((err as IscError).message).toMatch(/no live job/);
+  });
+
+  test("the transition removes its own .lock along with the live source", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, terminalLog(5));
+    await archiveJob(dir, 1, noop);
+    expect(await exists(dir)).toBe(false);
+    expect(await readdir(join(root, "proj"))).toEqual(["_archive"]);
+    // The archive predates the lock, so the lock never reaches the archived tree.
+    expect((await listMembers(archivePathOf(dir))).some((m) => m.endsWith("/.lock"))).toBe(false);
+  });
+});
