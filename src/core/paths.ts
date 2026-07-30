@@ -85,7 +85,17 @@ export function createResolver(input: ResolverInput): Resolver {
       return resolve(input.rootFlag);
     }
     const env = input.envRoot;
-    if (env != null && env.length > 0 && isAbsolute(env)) return resolve(env);
+    if (env != null && env.length > 0) {
+      // §6.1 step 2 admits a "nonempty ABSOLUTE" ISC_ROOT. A present-but-relative
+      // value is a semantically invalid value, which §6.5 maps to VALIDATION.
+      // Silently ignoring it would be the worst outcome: the operator believes they
+      // redirected ISC's storage and jobs are created somewhere else entirely. The
+      // plugin always exports an absolute value, so a relative one is always hand-set.
+      if (!isAbsolute(env)) {
+        throw fail("VALIDATION", `ISC_ROOT must be an absolute path, but is '${env}'`, { root: env });
+      }
+      return resolve(env);
+    }
     if (input.configRoot != null) return input.configRoot;
     return (await gitRoots()).defaultRoot;
   };

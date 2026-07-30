@@ -249,6 +249,46 @@ describe("exit-code mapping sweep (§6.5)", () => {
   });
 });
 
+describe("resolved SPEC ambiguities (§14)", () => {
+  test("O-5: a present but RELATIVE ISC_ROOT fails loudly rather than being ignored", async () => {
+    // Silently ignoring it is the worst outcome: the operator believes storage was
+    // redirected and jobs are created somewhere else entirely.
+    const r = expectFailure(await isc(["status"], { ISC_ROOT: "relative/not/absolute" }), 5);
+    expect(r.stderr).toContain("absolute");
+    // An absolute value is still honoured.
+    expect((await isc(["status", "--json"], { ISC_ROOT: root })).code).toBe(0);
+  });
+
+  test("O-7: archive --check reports an existing final archive as INELIGIBLE, not eligible", async () => {
+    // A terminal job dormant well past the default window.
+    const jobDir = join(root, "demo", "old");
+    const old = (i: number) => `2026-07-01T09:0${i}:00.000-06:00`;
+    await writeFile(join(root, ".keep"), "", "utf8").catch(() => {});
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(jobDir, { recursive: true });
+    await writeFile(join(jobDir, "plan.md"), "", "utf8");
+    await writeFile(join(jobDir, "events.jsonl"),
+      `${JSON.stringify({ seq: 1, kind: "job_open", ts: old(0), by: A, title: "t" })}\n` +
+      `${JSON.stringify({ seq: 2, kind: "join", ts: old(1), by: A, groups: ["main"], start_at: 1 })}\n` +
+      `${JSON.stringify({ seq: 3, kind: "job_close", ts: old(2), by: A })}\n`, "utf8");
+
+    const before = await isc(R("archive", "--job", "demo/old", "--check"));
+    expect(before.code).toBe(0);
+    expect(before.stdout).toContain("eligible");
+    expect(before.stdout).not.toContain("ineligible");
+
+    // Now place a colliding final archive; a mutating run would fail VALIDATION, so
+    // the preview must say so rather than promising success.
+    await mkdir(join(root, "demo", "_archive"), { recursive: true });
+    await writeFile(join(root, "demo", "_archive", "old.tar.gz"), "not really an archive", "utf8");
+
+    const after = await isc(R("archive", "--job", "demo/old", "--check"));
+    expect(after.code).toBe(0); // --check still exits SUCCESS for either verdict
+    expect(after.stdout).toContain("ineligible");
+    expect(after.stdout).toContain("already exists");
+  });
+});
+
 describe("leave and departed retrieval (§6.3.7, AC13)", () => {
   test("leave removes the session from status; retrieval survives but mutation does not", async () => {
     await init();

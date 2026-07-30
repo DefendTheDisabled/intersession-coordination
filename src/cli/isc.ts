@@ -12,7 +12,7 @@
  */
 import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { archiveJob, evaluateEligibility, restoreJob } from "../core/archive.js";
+import { archiveJob, type Eligibility, evaluateEligibility, restoreJob } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
@@ -221,6 +221,21 @@ async function pathExists(path: string): Promise<boolean> {
   try { await stat(path); return true; } catch { return false; }
 }
 
+/**
+ * §10.2 step 1 makes an existing final archive a hard `VALIDATION` failure, so a job
+ * whose archive is already present cannot be archived however terminal and dormant it
+ * is. `--check` is a preview of what a mutating run would do (§6.3.12), and reporting
+ * such a job as "eligible" would be actively misleading — it would fail immediately.
+ */
+async function withCollision(jobDir: string, verdict: Eligibility): Promise<Eligibility> {
+  if (!verdict.eligible) return verdict;
+  const final = archivePathOf(jobDir);
+  if (await pathExists(final)) {
+    return { eligible: false, reason: `a final archive already exists at ${final}` };
+  }
+  return verdict;
+}
+
 const activeOthers = (state: JobState, sessionId: string) =>
   state.participants.filter((x) => x.active && x.sessionId !== sessionId);
 
@@ -415,7 +430,10 @@ async function cmdRead(p: Parsed, resolver: Resolver): Promise<void> {
   const selective = seqRaw !== null || idsRaw !== null || group !== null;
   const consuming = !selective && !noAdvance;
   const me = resolveParticipant(state, opt(p, "--uuid"), process.env.ISC_SESSION, consuming);
-  const cursorBefore = me.participant.cursor;
+  // Provisional: for a consuming read this is re-captured under the append lock, so
+  // the reported value is the true pre-receipt cursor even when another process
+  // sharing this session advanced it in between.
+  let cursorBefore = me.participant.cursor;
 
   let messages: IscEvent[];
   if (selective) {
@@ -458,6 +476,9 @@ async function cmdRead(p: Parsed, resolver: Resolver): Promise<void> {
     // highest THEN-CURRENT unread message, and a peer may have appended since replay.
     await withJobLock(addr.dir, warn, async (job) => {
       const live = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+      // The authoritative pre-receipt cursor is the one observed under the lock.
+      cursorBefore = live.participant.cursor;
+      cursorAfter = cursorBefore;
       const fresh = unreadFor(job.state, live.participant);
       if (fresh.length === 0) { messages = []; remaining = 0; return; }
       const top = (fresh[fresh.length - 1] as IscEvent).seq;
@@ -722,7 +743,7 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
       if (!exists) throw fail("NOT_FOUND", `no live job at ${addr.dir}`, { job: addr.canonical });
       throw fail("VALIDATION", `invalid job directory ${addr.dir}: ${live.reason}`, { job: addr.canonical });
     }
-    const verdict = evaluateEligibility(live.state, days);
+    const verdict = await withCollision(addr.dir, evaluateEligibility(live.state, days));
     if (check) { emit(`${addr.canonical}: ${verdict.eligible ? "eligible" : "ineligible"} — ${verdict.reason}`); return; }
     if (!verdict.eligible) throw fail("VALIDATION", `${addr.canonical} is not eligible for archival: ${verdict.reason}`, { job: addr.canonical });
     emit(`archived ${addr.canonical} to ${await archiveJob(addr.dir, days, warn)}`);
@@ -736,7 +757,7 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
   for (const ref of refs) {
     const live = await checkLiveJob(ref.dir);
     if (!live.ok) { warn(`isc: skipping ${ref.dir}: ${live.reason}`); continue; }
-    const verdict = evaluateEligibility(live.state, days);
+    const verdict = await withCollision(ref.dir, evaluateEligibility(live.state, days));
     if (check) { emit(`${ref.project}/${ref.id}: ${verdict.eligible ? "eligible" : "ineligible"} — ${verdict.reason}`); continue; }
     if (verdict.eligible) candidates.push({ canonical: `${ref.project}/${ref.id}`, dir: ref.dir, ts: live.state.lastActivityTs ?? "" });
   }
