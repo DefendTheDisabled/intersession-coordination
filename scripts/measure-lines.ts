@@ -6,10 +6,16 @@
  * nothing hides behind small entry files. A physical line is every line a normal text
  * line reader returns, including blank and comment-only lines.
  *
- * The ≤1050 figure is a NON-BINDING shape signal, not an acceptance limit or a
- * minification target. Exceeding it is evidence to examine whether scope crept,
- * behavior duplicated, or dependencies were outsourced — it is not a SPEC violation
- * and must not pressure dense code.
+ * §13 sets NO fixed limit on production TypeScript. The governing constraint is
+ * fitness for agents: ISC must work for the sessions using it, and agents must be
+ * able to work effectively on ISC itself. Measurement is a DIAGNOSTIC — an
+ * unexplained jump is evidence to examine whether scope crept, behavior duplicated,
+ * or dependencies were outsourced. It is not an acceptance limit and must never
+ * pressure dense code.
+ *
+ * The code/comment/blank split is the useful part: §13 asks for comments that orient
+ * or record a determination, not comments that restate the SPEC, so a rising comment
+ * share is worth a look even when the total is stable.
  */
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -67,8 +73,11 @@ for (const f of files) {
 console.log(
   `${String(total).padStart(5)}  ${String(codeTotal).padStart(5)} ${String(commentTotal).padStart(5)} ${String(blankTotal).padStart(6)}  TOTAL production TypeScript`,
 );
-console.log(`\n§13 shape signal: ≤1050 physical lines — measured ${total} (${total <= 1050 ? "within" : `over by ${total - 1050}`}).`);
-console.log("A shape signal is not a budget. Over-signal prompts a scope examination, not minification.");
+const commentShare = Math.round((commentTotal / total) * 100);
+console.log(`\n§13: no fixed limit on production TypeScript — measured ${total} physical lines`);
+console.log(`     ${codeTotal} code · ${commentTotal} comment (${commentShare}%) · ${blankTotal} blank`);
+console.log("     Diagnostic only. Examine growth not traceable to specified surface,");
+console.log("     and comments that restate the SPEC rather than orient or record a determination.");
 
 const skill = join(SRC, "templates", "skills", "sub-intersession-coordination", "SKILL.md");
 try {
