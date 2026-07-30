@@ -1,0 +1,226 @@
+/**
+ * Protocol-markdown front matter — SPEC-ISC v0.5 §5.3.
+ *
+ * This block is file-local edit metadata, NOT a projection of event state (§2.4): it
+ * affects no derived value, notice, or archive eligibility. It arbitrates concurrent
+ * access; the separate `PLAN` message announces intent to cross an ownership
+ * boundary. They are not substitutes and neither is a lock.
+ *
+ * D-3 RESOLUTION — the fsync boundary, which the SPEC leaves to the implementer.
+ * §5.3 requires temp-file fsync before rename but is silent on the parent directory,
+ * and does not define whether "crash" includes power loss. What is guaranteed here:
+ *   • PROCESS DEATH, every platform: the target is always either the intact original
+ *     or the complete replacement. `rename` is atomic with respect to concurrent
+ *     readers, so no reader can observe a truncated file. This is what AC34's three
+ *     injected-failure points establish.
+ *   • POWER LOSS / filesystem failure, POSIX: additionally guaranteed, because the
+ *     parent directory is fsynced after the rename — on POSIX a rename is not durable
+ *     without it.
+ *   • POWER LOSS, Windows: NOT guaranteed. Neither Node nor Bun exposes a portable
+ *     directory-fsync primitive on Windows (a directory cannot be opened for sync),
+ *     so the directory entry's durability is left to NTFS. The parent-fsync attempt
+ *     below is therefore best-effort and its failure is deliberately non-fatal.
+ * No test here covers power loss; that needs a filesystem or power-loss harness.
+ */
+import { randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { lstat, open, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fail, IscError } from "./errors.js";
+import { isValidTs, isValidUuid } from "./model.js";
+
+/** The ISC-reserved temporary family; exists only for front-matter replacement. */
+export const RESERVED_TMP = /^\..*\.isc-tmp-/;
+
+export type BlockParse =
+  | { kind: "absent" }
+  /** A leading `---` fence carrying no ISC keys — unrelated front matter, never reinterpreted. */
+  | { kind: "foreign" }
+  /** A leading fence carrying ISC keys but not conforming to either exact form. */
+  | { kind: "malformed" }
+  | { kind: "available"; updated: string; spanEnd: number }
+  | { kind: "editing"; editor: string; reason: string; since: string; updated: string; spanEnd: number };
+
+/** Every quoted placeholder is exactly `JSON.stringify(value)`, which is also a YAML double-quoted scalar. */
+const q = (v: string): string => JSON.stringify(v);
+
+export const renderAvailable = (updated: string): string =>
+  `---\nisc-status: available\nisc-updated: ${q(updated)}\n---\n`;
+
+export const renderEditing = (editor: string, reason: string, since: string, updated: string): string =>
+  `---\nisc-status: editing\nisc-editor: ${q(editor)}\nisc-reason: ${q(reason)}\n` +
+  `isc-since: ${q(since)}\nisc-updated: ${q(updated)}\n---\n`;
+
+/** Decode a quoted scalar with `JSON.parse` rather than YAML type coercion (§5.3). */
+function decode(line: string, key: string): string | null {
+  const prefix = `${key}: `;
+  if (!line.startsWith(prefix)) return null;
+  try {
+    const v = JSON.parse(line.slice(prefix.length)) as unknown;
+    return typeof v === "string" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse the byte-zero block. Operates on a Buffer because the replaceable span's end
+ * must be a BYTE offset: `isc-reason` may hold non-ASCII, and a UTF-16 index would
+ * corrupt the remainder the SPEC requires to stay byte-identical.
+ */
+export function parseBlock(buf: Buffer): BlockParse {
+  const text = buf.toString("utf8");
+  if (!text.startsWith("---\n")) return { kind: "absent" };
+
+  const close = text.indexOf("\n---\n", 3);
+  if (close < 0) return hasIscKeys(text) ? { kind: "malformed" } : { kind: "foreign" };
+
+  const body = text.slice(4, close + 1);
+  const lines = body.split("\n").slice(0, -1);
+  // The span ends after the LF immediately following the closing fence.
+  const spanEnd = Buffer.byteLength(text.slice(0, close + 5), "utf8");
+  const bad = (): BlockParse => (hasIscKeys(body) ? { kind: "malformed" } : { kind: "foreign" });
+
+  if (lines[0] === "isc-status: available") {
+    if (lines.length !== 2) return bad();
+    const updated = decode(lines[1] as string, "isc-updated");
+    if (updated === null || !isValidTs(updated)) return { kind: "malformed" };
+    return { kind: "available", updated, spanEnd };
+  }
+  if (lines[0] === "isc-status: editing") {
+    if (lines.length !== 5) return bad();
+    const editor = decode(lines[1] as string, "isc-editor");
+    const reason = decode(lines[2] as string, "isc-reason");
+    const since = decode(lines[3] as string, "isc-since");
+    const updated = decode(lines[4] as string, "isc-updated");
+    if (editor === null || reason === null || since === null || updated === null) return { kind: "malformed" };
+    if (!isValidUuid(editor) || reason.length === 0 || !isValidTs(since) || !isValidTs(updated)) return { kind: "malformed" };
+    return { kind: "editing", editor, reason, since, updated, spanEnd };
+  }
+  return bad();
+}
+
+const hasIscKeys = (s: string): boolean => /(^|\n)isc-[a-z]+:/.test(s);
+
+/**
+ * Crash-safe block transition (§5.3). Constructs the complete replacement, writes it
+ * to an exclusively created sibling temporary, fsyncs, closes, then atomically
+ * renames over the target. The temporary is a sibling so the rename stays on one
+ * filesystem. See the D-3 note above for exactly which failure classes this covers.
+ */
+export async function replaceSpan(target: string, block: string, spanEnd: number, prior: Buffer): Promise<void> {
+  const bytes = Buffer.concat([Buffer.from(block, "utf8"), prior.subarray(spanEnd)]);
+  const dir = dirname(target);
+  const tmp = join(dir, `.${basename(target)}.isc-tmp-${process.pid}-${randomBytes(5).toString("hex")}`);
+
+  let fh;
+  try {
+    fh = await open(tmp, "wx");
+  } catch (err) {
+    throw fail("INTERNAL", `could not create front-matter temporary ${tmp}: ${(err as Error).message}`);
+  }
+  try {
+    let off = 0;
+    while (off < bytes.length) {
+      const { bytesWritten } = await fh.write(bytes, off, bytes.length - off);
+      if (bytesWritten <= 0) throw new Error("write made no progress");
+      off += bytesWritten;
+    }
+    await fh.sync();
+    await fh.close();
+  } catch (err) {
+    await fh.close().catch(() => {});
+    const cleaned = await rm(tmp, { force: true }).then(() => true).catch(() => false);
+    throw fail(
+      "INTERNAL",
+      `front-matter write failed: ${(err as Error).message}${cleaned ? "" : `; temporary retained at ${tmp}`}`,
+      cleaned ? undefined : { temporary: tmp },
+    );
+  }
+
+  try {
+    await rename(tmp, target);
+  } catch (err) {
+    const cleaned = await rm(tmp, { force: true }).then(() => true).catch(() => false);
+    throw fail(
+      "INTERNAL",
+      `front-matter rename failed: ${(err as Error).message}${cleaned ? "" : `; temporary retained at ${tmp}`}`,
+      cleaned ? undefined : { temporary: tmp },
+    );
+  }
+  await fsyncDir(dir);
+}
+
+/** Best-effort parent-directory fsync; unsupported on Windows. See the D-3 note. */
+async function fsyncDir(dir: string): Promise<void> {
+  try {
+    const dh = await open(dir, "r");
+    try {
+      await dh.sync();
+    } finally {
+      await dh.close();
+    }
+  } catch {
+    /* Windows exposes no directory-fsync primitive; POSIX failures are equally non-fatal here. */
+  }
+}
+
+export interface ProtocolFile {
+  abs: string;
+  /** Eliminates `.` and `..`, uses `/` on every platform, preserves on-disk code points and case (§6.3.14). */
+  rel: string;
+}
+
+/**
+ * The shared eligible protocol-file predicate (§5.3), used identically by `edit`,
+ * `edit-done` and `close`'s claim scan: a strict descendant of the live job, a
+ * nonsymlink regular file whose basename ends in `.md`, with no `.git` path component
+ * and no basename in the reserved temporary family.
+ */
+export async function resolveProtocolFile(jobDir: string, input: string): Promise<ProtocolFile> {
+  const abs = isAbsolute(input) ? resolve(input) : resolve(jobDir, input);
+
+  // `events.jsonl` is checked FIRST and gets its own message (§6.3.14).
+  if (basename(abs).toLowerCase() === "events.jsonl") {
+    throw fail("VALIDATION", "events.jsonl is append-only; change it through 'isc write'", { file: abs });
+  }
+
+  let real: string;
+  let jobReal: string;
+  try {
+    if ((await lstat(abs)).isSymbolicLink()) throw fail("VALIDATION", `edit target is a symbolic link: ${abs}`, { file: abs });
+  } catch (err) {
+    if (err instanceof IscError) throw err;
+    throw fail("NOT_FOUND", `edit target does not exist: ${abs}`, { file: abs });
+  }
+  try {
+    real = realpathSync.native(abs);
+    jobReal = realpathSync.native(jobDir);
+  } catch (err) {
+    throw fail("NOT_FOUND", `edit target could not be resolved: ${(err as Error).message}`, { file: abs });
+  }
+
+  const rel = relative(jobReal, real);
+  if (rel.length === 0 || rel.startsWith("..") || isAbsolute(rel)) {
+    throw fail("VALIDATION", `edit target is outside the job directory: ${real}`, { file: real });
+  }
+  const parts = rel.split(sep);
+  if (parts.includes(".git")) throw fail("VALIDATION", `edit target is inside .git: ${real}`, { file: real });
+  const base = parts[parts.length - 1] as string;
+  if (RESERVED_TMP.test(base)) {
+    throw fail("VALIDATION", `edit target uses the ISC-reserved temporary name pattern: ${real}`, { file: real });
+  }
+  if (!base.toLowerCase().endsWith(".md")) {
+    throw fail("VALIDATION", `edit target is not a markdown file: ${real}`, { file: real });
+  }
+  if (!(await stat(real)).isFile()) throw fail("VALIDATION", `edit target is not a regular file: ${real}`, { file: real });
+
+  return { abs: real, rel: parts.join("/") };
+}
+
+/** True when a path is an eligible protocol file, for the recursive `close` scan. */
+export function isEligibleName(relParts: string[]): boolean {
+  if (relParts.includes(".git")) return false;
+  const base = relParts[relParts.length - 1] as string;
+  return base.toLowerCase().endsWith(".md") && !RESERVED_TMP.test(base);
+}

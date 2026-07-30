@@ -1,0 +1,158 @@
+/**
+ * Configuration — SPEC-ISC v0.5 §9. Covers the AC18 loader portion and AC11's
+ * configuration boundaries.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DEFAULT_VALUES, loadConfig, mergeConfig, renderConfigFile, stripJsonc } from "../../src/core/config.js";
+import type { IscError } from "../../src/core/errors.js";
+
+const dirs: string[] = [];
+afterEach(async () => {
+  for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
+});
+async function withFile(text: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "isc-cfg-"));
+  dirs.push(dir);
+  const p = join(dir, "isc.jsonc");
+  await writeFile(p, text, "utf8");
+  return p;
+}
+
+const noop = () => {};
+const codeOf = async (text: string): Promise<string> => {
+  try {
+    await loadConfig(noop, await withFile(text));
+    return "SUCCESS";
+  } catch (err) {
+    return (err as IscError).code;
+  }
+};
+
+describe("JSONC stripping (§9.2)", () => {
+  test("removes line and block comments and trailing commas", () => {
+    const src = `{
+      // leading comment
+      "a": 1, /* inline */
+      "b": [1, 2, ],
+    }`;
+    expect(JSON.parse(stripJsonc(src))).toEqual({ a: 1, b: [1, 2] });
+  });
+
+  test("never touches comment-like or comma-like text inside string values", () => {
+    const src = '{"a":"// not a comment","b":"/* also not */","c":"trailing, ","d":"x,"}';
+    expect(JSON.parse(stripJsonc(src))).toEqual({
+      a: "// not a comment", b: "/* also not */", c: "trailing, ", d: "x,",
+    });
+  });
+
+  test("handles escaped quotes and backslashes inside strings", () => {
+    const src = '{"a":"say \\"hi\\" // x","b":"back\\\\slash"}';
+    expect(JSON.parse(stripJsonc(src))).toEqual({ a: 'say "hi" // x', b: "back\\slash" });
+  });
+
+  test("removes a trailing comma inside an array whose last element ends in a comma", () => {
+    expect(JSON.parse(stripJsonc('["a,",]'))).toEqual(["a,"]);
+  });
+});
+
+describe("defaults and merging (§9.1)", () => {
+  test("an absent file yields the computed defaults and is never created", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "isc-cfg-"));
+    dirs.push(dir);
+    const cfg = await loadConfig(noop, join(dir, "does-not-exist.jsonc"));
+    expect(cfg.present).toBe(false);
+    expect(cfg.explicitRoot).toBeNull();
+    expect(cfg.values).toEqual(DEFAULT_VALUES);
+  });
+
+  test("stated defaults are body 8000, subject 120, dormancy 10, notice 5/80", () => {
+    expect(DEFAULT_VALUES.message).toEqual({ maxBodyChars: 8000, maxSubjectChars: 120 });
+    expect(DEFAULT_VALUES.archive).toEqual({ enabled: true, minDormantDays: 10 });
+    expect(DEFAULT_VALUES.notice).toEqual({ enabled: true, maxItems: 5, maxSubjectChars: 80 });
+  });
+
+  test("a partial nested object merges over defaults, changing only that leaf", () => {
+    const c = mergeConfig({ notice: { maxItems: 8 } }, noop);
+    expect(c.values.notice).toEqual({ enabled: true, maxItems: 8, maxSubjectChars: 80 });
+    expect(c.values.message).toEqual(DEFAULT_VALUES.message);
+  });
+
+  test("no accumulation-trigger or candidate-preference key exists", () => {
+    const warnings: string[] = [];
+    mergeConfig({ archive: { maxJobs: 20, preferOldest: true } }, (m) => void warnings.push(m));
+    expect(warnings).toHaveLength(2);
+    expect(warnings.join(" ")).toContain("archive.maxJobs");
+  });
+});
+
+describe("boundaries fail closed (§9.1, §9.2)", () => {
+  test("message.maxBodyChars accepts 200 and 8000 but rejects 199 and 8001", async () => {
+    expect(await codeOf('{"message":{"maxBodyChars":200}}')).toBe("SUCCESS");
+    expect(await codeOf('{"message":{"maxBodyChars":8000}}')).toBe("SUCCESS");
+    expect(await codeOf('{"message":{"maxBodyChars":199}}')).toBe("VALIDATION");
+    expect(await codeOf('{"message":{"maxBodyChars":8001}}')).toBe("VALIDATION");
+  });
+
+  test("message.maxSubjectChars accepts 40 and rejects 39", async () => {
+    expect(await codeOf('{"message":{"maxSubjectChars":40}}')).toBe("SUCCESS");
+    expect(await codeOf('{"message":{"maxSubjectChars":39}}')).toBe("VALIDATION");
+  });
+
+  test("archive.minDormantDays accepts 1 and rejects 0", async () => {
+    expect(await codeOf('{"archive":{"minDormantDays":1}}')).toBe("SUCCESS");
+    expect(await codeOf('{"archive":{"minDormantDays":0}}')).toBe("VALIDATION");
+  });
+
+  test("notice.maxItems and notice.maxSubjectChars require at least 1", async () => {
+    expect(await codeOf('{"notice":{"maxItems":1,"maxSubjectChars":1}}')).toBe("SUCCESS");
+    expect(await codeOf('{"notice":{"maxItems":0}}')).toBe("VALIDATION");
+    expect(await codeOf('{"notice":{"maxSubjectChars":0}}')).toBe("VALIDATION");
+  });
+
+  test("wrong types, nulls, and fractional numbers invalidate the whole file", async () => {
+    expect(await codeOf('{"notice":{"enabled":"yes"}}')).toBe("VALIDATION");
+    expect(await codeOf('{"notice":{"maxItems":null}}')).toBe("VALIDATION");
+    expect(await codeOf('{"notice":{"maxItems":2.5}}')).toBe("VALIDATION");
+    expect(await codeOf('{"notice":[]}')).toBe("VALIDATION");
+    expect(await codeOf('{"notice":"on"}')).toBe("VALIDATION");
+  });
+
+  test("invalid JSONC is invalid configuration and never falls back to defaults", async () => {
+    expect(await codeOf("{ not json }")).toBe("VALIDATION");
+    expect(await codeOf("")).toBe("VALIDATION");
+  });
+
+  test("root must be a nonempty absolute path string", async () => {
+    expect(await codeOf('{"root":"relative/path"}')).toBe("VALIDATION");
+    expect(await codeOf('{"root":""}')).toBe("VALIDATION");
+    expect(await codeOf('{"root":null}')).toBe("VALIDATION");
+    expect(await codeOf('{"root":123}')).toBe("VALIDATION");
+  });
+
+  test("an absolute root inside a repository is accepted; validity is cwd-independent", async () => {
+    const cfg = await loadConfig(noop, await withFile('{"root":"C:\\\\ai-work\\\\DTD\\\\inter-coordination\\\\.isc"}'));
+    expect(cfg.explicitRoot).toBe("C:\\ai-work\\DTD\\inter-coordination\\.isc");
+  });
+
+  test("unknown keys warn with their full dotted path and are ignored", async () => {
+    const warnings: string[] = [];
+    const cfg = await loadConfig((m) => void warnings.push(m), await withFile('{"nope":1,"notice":{"bogus":2,"maxItems":3}}'));
+    expect(cfg.values.notice.maxItems).toBe(3);
+    expect(warnings.some((w) => w.includes("'nope'"))).toBe(true);
+    expect(warnings.some((w) => w.includes("'notice.bogus'"))).toBe(true);
+  });
+});
+
+describe("the file the plugin creates (§9)", () => {
+  test("carries explanatory comments and the resolved absolute root, and round-trips", async () => {
+    const text = renderConfigFile("C:\\ai-work\\DTD\\.isc");
+    expect(text).toContain("// Absolute centralized ISC root");
+    expect(text).toContain('"root": "C:\\\\ai-work\\\\DTD\\\\.isc"');
+    const cfg = await loadConfig(noop, await withFile(text));
+    expect(cfg.explicitRoot).toBe("C:\\ai-work\\DTD\\.isc");
+    expect(cfg.values).toEqual(DEFAULT_VALUES);
+  });
+});

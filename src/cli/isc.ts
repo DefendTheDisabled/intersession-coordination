@@ -1,0 +1,845 @@
+#!/usr/bin/env bun
+/**
+ * ISC command-line interface — SPEC-ISC v0.5 §6.
+ *
+ * Single-homed: this file is the only executable form of the CLI. There is no global
+ * binary, template copy, generated CLI, or build step (§6, AC31).
+ *
+ * The governing boundary (§2): the CLI earns its place where a programmatic layer
+ * reduces agent burden — supplying timestamps, attributing identity, producing
+ * structured records, and arbitrating who wrote what and when. It does NOT
+ * reimplement read, write, or edit; the harness already provides those.
+ */
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, join, sep } from "node:path";
+import { archiveJob, evaluateEligibility, restoreJob } from "../core/archive.js";
+import { type ConfigValues, loadConfig } from "../core/config.js";
+import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
+import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
+import { requireFullUuid, resolveParticipant } from "../core/identity.js";
+import {
+  cpLength, type IscEvent, isValidGroupValue, isValidTs, nowTs, sessionOf, tsToInstant,
+} from "../core/model.js";
+import {
+  archivePathOf, checkLiveJob, createResolver, type JobAddress, type Resolver,
+} from "../core/paths.js";
+import { isEligibleName, parseBlock, renderAvailable, renderEditing, replaceSpan, resolveProtocolFile } from "../core/plan.js";
+import { type JobState, replay, unreadFor } from "../core/replay.js";
+import { withJobLock } from "../core/store.js";
+
+// ---------------------------------------------------------------------------
+// Command surface — exactly fifteen, plus universal --help (§6.3)
+// ---------------------------------------------------------------------------
+
+interface CmdSpec {
+  purpose: string;
+  /** Flag name → whether it takes an argument. */
+  flags: Record<string, boolean>;
+  positional?: string;
+}
+
+const GLOBAL: Record<string, boolean> = { "--root": true, "--help": false };
+
+const COMMANDS: Record<string, CmdSpec> = {
+  init: { purpose: "Create a job with an empty plan.", flags: { "--job": true, "--uuid": true, "--title": true } },
+  join: { purpose: "Register or rejoin, choosing your backlog.", flags: { "--job": true, "--uuid": true, "--groups": true, "--start": true } },
+  write: { purpose: "Post a message. Defaults to group main.", flags: { "--job": true, "--uuid": true, "--tag": true, "--group": true, "--subject": true }, positional: "<body>" },
+  list: { purpose: "Inspect events without advancing your cursor.", flags: { "--job": true, "--uuid": true, "--unread": false, "--group": true, "--from": true, "--tag": true, "--since": true, "--limit": true, "--json": false } },
+  read: { purpose: "Consume unread messages, or retrieve selectively.", flags: { "--job": true, "--uuid": true, "--seq": true, "--ids": true, "--group": true, "--no-advance": false, "--json": false } },
+  dismiss: { purpose: "Skip messages without reading them; visible to peers.", flags: { "--job": true, "--uuid": true, "--through": true, "--reason": true } },
+  leave: { purpose: "Depart the active roster.", flags: { "--job": true, "--uuid": true } },
+  status: { purpose: "Report one job, or every job under the root.", flags: { "--job": true, "--json": false } },
+  view: { purpose: "Render the plan and all events as markdown.", flags: { "--job": true, "--out": true } },
+  watch: { purpose: "Follow new events in the invoking terminal.", flags: { "--job": true, "--group": true } },
+  close: { purpose: "End the job; refuses while any file is claimed.", flags: { "--job": true, "--uuid": true, "--note": true } },
+  archive: { purpose: "Compress terminal, dormant jobs.", flags: { "--job": true, "--check": false } },
+  restore: { purpose: "Make an archived job readable again.", flags: { "--job": true } },
+  edit: { purpose: "Claim a protocol markdown file and announce it.", flags: { "--job": true, "--file": true, "--reason": true, "--uuid": true } },
+  "edit-done": { purpose: "Release a claim, announce completion, then recovery-commit.", flags: { "--job": true, "--file": true, "--uuid": true, "--force": false, "--reason": true } },
+};
+
+const USAGE_LINES: Record<string, string> = {
+  init: "init --job <id|project/id|abs-path> --uuid <agent@project:session> [--title \"…\"]",
+  join: "join --job <id|project/id|abs-path> --uuid <agent@project:session> [--groups a,b] [--start now|1|<seq>]",
+  write: "write --job <id|project/id|abs-path> [--uuid <uuid|session>] --tag <TAG> [--group <g>] [--subject \"…\"] <body>",
+  list: "list --job <id|project/id|abs-path> [--uuid <uuid|session>] [--unread] [--group <g>] [--from <substr>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]",
+  read: "read --job <id|project/id|abs-path> [--uuid <uuid|session>] [--seq <a>-<b> | --ids <n,m>] [--group <g>] [--no-advance] [--json]",
+  dismiss: "dismiss --job <id|project/id|abs-path> [--uuid <uuid|session>] --through <seq> [--reason \"…\"]",
+  leave: "leave --job <id|project/id|abs-path> [--uuid <uuid|session>]",
+  status: "status [--job <id|project/id|abs-path>] [--json]",
+  view: "view --job <id|project/id|abs-path> [--out <file>]",
+  watch: "watch --job <id|project/id|abs-path> [--group <g>]",
+  close: "close --job <id|project/id|abs-path> [--uuid <uuid|session>] [--note \"…\"]",
+  archive: "archive [--job <id|project/id|abs-path>] [--check]",
+  restore: "restore --job <id|project/id|abs-path>",
+  edit: "edit --job <id|project/id|abs-path> --file <path> --reason \"<summary>\" [--uuid <uuid|session>]",
+  "edit-done": "edit-done --job <id|project/id|abs-path> --file <path> [--uuid <uuid|session>] [--force --reason \"<why>\"]",
+};
+
+// ---------------------------------------------------------------------------
+// Output buffering — on any nonzero exit, stdout is empty (§6.5)
+// ---------------------------------------------------------------------------
+
+const out: string[] = [];
+const emit = (s: string): void => void out.push(`${s}\n`);
+const warn = (s: string): void => void process.stderr.write(`${s}\n`);
+
+// ---------------------------------------------------------------------------
+// Argument parsing
+// ---------------------------------------------------------------------------
+
+interface Parsed {
+  command: string;
+  flags: Map<string, string | true>;
+  positionals: string[];
+}
+
+function parseArgs(argv: string[]): Parsed {
+  let command: string | null = null;
+  const flags = new Map<string, string | true>();
+  const positionals: string[] = [];
+
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i] as string;
+    if (!tok.startsWith("--")) {
+      if (command === null && tok in COMMANDS) command = tok;
+      else if (command === null) throw fail("USAGE", `unknown command '${tok}'`);
+      else positionals.push(tok);
+      continue;
+    }
+    const spec = command === null ? GLOBAL : { ...GLOBAL, ...COMMANDS[command]!.flags };
+    if (!(tok in spec)) {
+      throw fail("USAGE", `unknown flag '${tok}'${command ? ` for command '${command}'` : ""}`);
+    }
+    if (spec[tok]) {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith("--")) throw fail("USAGE", `flag '${tok}' requires an argument`);
+      flags.set(tok, v);
+      i++;
+    } else {
+      flags.set(tok, true);
+    }
+  }
+  if (command === null) throw fail("USAGE", "no command supplied; run 'isc --help'");
+  return { command, flags, positionals };
+}
+
+const need = (p: Parsed, name: string): string => {
+  const v = p.flags.get(name);
+  if (typeof v !== "string") throw fail("USAGE", `${p.command} requires ${name} <value>`);
+  return v;
+};
+const opt = (p: Parsed, name: string): string | null => {
+  const v = p.flags.get(name);
+  return typeof v === "string" ? v : null;
+};
+const has = (p: Parsed, name: string): boolean => p.flags.get(name) === true;
+
+/** Admission of an agent-supplied value under a CURRENT configured limit (§5.2). */
+function admit(value: string, limit: number, label: string): string {
+  const n = cpLength(value);
+  if (n > limit) throw fail("VALIDATION", `${label} is ${n} code points; limit is ${limit}`, { actual: n, limit });
+  return value;
+}
+
+function intArg(raw: string, label: string, min = 1): number {
+  if (!/^[0-9]+$/.test(raw)) throw fail("VALIDATION", `${label} must be a positive integer`, { value: raw });
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < min) throw fail("VALIDATION", `${label} must be a safe integer ≥ ${min}`, { value: raw });
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+// Help (§6.3 preamble) — short-circuits before config, resolution, and all I/O
+// ---------------------------------------------------------------------------
+
+function printHelp(command: string | null): void {
+  if (command === null) {
+    emit("isc — InterSession Coordination");
+    emit("");
+    emit("  isc [--root <abs>] <command> [flags]");
+    emit("  isc --help | isc <command> --help");
+    emit("");
+    emit("Commands:");
+    for (const [name, spec] of Object.entries(COMMANDS)) emit(`  ${name.padEnd(10)} ${spec.purpose}`);
+    emit("");
+    emit("--root <abs> is global and affects only this invocation.");
+    return;
+  }
+  const spec = COMMANDS[command] as CmdSpec;
+  emit(`isc ${command} — ${spec.purpose}`);
+  emit("");
+  emit(`  isc [--root <abs>] ${USAGE_LINES[command]}`);
+  emit("");
+  emit("Flags:");
+  for (const [flag, takesValue] of Object.entries(spec.flags)) emit(`  ${flag}${takesValue ? " <value>" : ""}`);
+  if (spec.positional) emit(`  ${spec.positional}`);
+  emit("  --root <abs>");
+  emit("  --help");
+}
+
+// ---------------------------------------------------------------------------
+// Shared job access
+// ---------------------------------------------------------------------------
+
+function emitReplayWarnings(state: JobState): void {
+  for (const w of state.warnings) warn(`isc: ${w.line}: ${w.message}`);
+}
+
+/** Resolve an addressed job and require it to satisfy the live-job predicate (§5). */
+async function liveJob(resolver: Resolver, p: Parsed): Promise<{ addr: JobAddress; state: JobState }> {
+  const addr = await resolver.job(need(p, "--job"));
+  const check = await checkLiveJob(addr.dir);
+  if (!check.ok) {
+    let exists = true;
+    try { await stat(addr.dir); } catch { exists = false; }
+    if (!exists) {
+      let archived = false;
+      try { await stat(archivePathOf(addr.dir)); archived = true; } catch { /* none */ }
+      throw fail(
+        "NOT_FOUND",
+        `no live job at ${addr.dir}${archived ? "; an archive exists — run 'isc restore' first" : ""}`,
+        { job: addr.canonical, archived },
+      );
+    }
+    throw fail("VALIDATION", `invalid job directory ${addr.dir}: ${check.reason}`, { job: addr.dir, reason: check.reason });
+  }
+  emitReplayWarnings(check.state);
+  return { addr, state: check.state };
+}
+
+const activeOthers = (state: JobState, sessionId: string) =>
+  state.participants.filter((x) => x.active && x.sessionId !== sessionId);
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+function detailOf(e: IscEvent): string {
+  switch (e.kind) {
+    case "message": return `${e.tag} [${e.group}]${e.subject ? ` ${e.subject}` : ""}`;
+    case "read": return `through ${e.through}`;
+    case "dismiss": return `through ${e.through}${e.reason ? ` — ${e.reason}` : ""}`;
+    case "join": return `groups ${(e.groups ?? []).join(",")} start_at ${e.start_at}`;
+    case "job_open": return e.title ?? "—";
+    case "job_close": return e.note ?? "—";
+    default: return "—";
+  }
+}
+
+const row = (e: IscEvent): string => `[${e.seq}] ${e.ts} ${e.kind.padEnd(9)} ${e.by}  ${detailOf(e)}`;
+
+function messageBlock(e: IscEvent): string[] {
+  const head = `[${e.seq}] ${e.ts} ${e.by} ${e.tag} [${e.group}]`;
+  const lines = [head];
+  if (e.subject) lines.push(`  ${e.subject}`);
+  if (e.body) for (const l of (e.body as string).split("\n")) lines.push(`  ${l}`);
+  return lines;
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+async function cmdInit(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+  const uuid = requireFullUuid(opt(p, "--uuid"), "init");
+  const title = opt(p, "--title");
+  if (title !== null) {
+    if (title.length === 0) throw fail("VALIDATION", "--title must be nonempty when supplied");
+    admit(title, cfg.message.maxSubjectChars, "title");
+  }
+  const addr = await resolver.job(need(p, "--job"));
+
+  let exists = true;
+  try { await stat(addr.dir); } catch { exists = false; }
+  if (exists) throw fail("VALIDATION", `destination already exists: ${addr.dir}`, { job: addr.canonical });
+  try {
+    await stat(archivePathOf(addr.dir));
+    throw fail("VALIDATION", `job id '${addr.id}' collides with an existing archive in ${addr.project}`, { job: addr.canonical });
+  } catch (err) {
+    if (err instanceof IscError) throw err;
+  }
+
+  await mkdir(dirname(addr.dir), { recursive: true });
+  try {
+    await mkdir(addr.dir); // exclusive: never reuse, merge, clean, or overwrite
+  } catch (err) {
+    throw fail("VALIDATION", `could not exclusively create ${addr.dir}: ${(err as Error).message}`, { job: addr.canonical });
+  }
+  await writeFile(join(addr.dir, ".gitignore"), ".lock\n.*.isc-tmp-*\n", "utf8");
+  await initJobRepo(addr.dir, warn);
+  await writeFile(join(addr.dir, "events.jsonl"), "", "utf8");
+  await writeFile(join(addr.dir, "plan.md"), "", "utf8");
+
+  const res = await withJobLock(addr.dir, warn, (job) =>
+    job.append(
+      (seq) => ({ seq, kind: "job_open", ts: nowTs(), by: uuid, ...(title !== null ? { title } : {}) }),
+      (seq) => ({ seq, kind: "join", ts: nowTs(), by: uuid, groups: ["main"], start_at: 1 }),
+    ),
+  );
+  emit(`created ${addr.canonical} at ${addr.dir}`);
+  emit(`job_open seq ${res[0]!.seq}, join seq ${res[1]!.seq}`);
+}
+
+async function cmdJoin(p: Parsed, resolver: Resolver): Promise<void> {
+  const uuid = requireFullUuid(opt(p, "--uuid"), "join");
+  const session = sessionOf(uuid);
+  const groupsRaw = opt(p, "--groups");
+  const startRaw = opt(p, "--start");
+  const { addr } = await liveJob(resolver, p);
+
+  // `main` is mandatory: prepended when absent, left in place when supplied (§6.3.2).
+  let groups = ["main"];
+  if (groupsRaw !== null) {
+    const parts = groupsRaw.split(",").map((s) => s.trim());
+    for (const g of parts) {
+      if (!isValidGroupValue(g)) throw fail("VALIDATION", `'${g}' is not a valid group value`, { group: g });
+    }
+    if (new Set(parts).size !== parts.length) throw fail("VALIDATION", "--groups contains duplicate values");
+    groups = parts.includes("main") ? parts : ["main", ...parts];
+    if (groups.length > 16) throw fail("VALIDATION", `stored groups would be ${groups.length}; the cap is 16`, { actual: groups.length, limit: 16 });
+  }
+
+  await withJobLock(addr.dir, warn, async (job) => {
+    const st = job.state;
+    if (st.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed and rejects joins`, { job: addr.canonical });
+    const prior = st.bySession.get(session);
+    let startAt: number;
+    if (prior) {
+      if (startRaw !== null) throw fail("VALIDATION", "--start is rejected on a repeat join; the first join's start_at is preserved");
+      startAt = prior.firstStartAt;
+    } else {
+      const n = st.highWater;
+      if (startRaw === null || startRaw === "now") startAt = n + 1;
+      else {
+        startAt = intArg(startRaw, "--start");
+        if (startAt > n + 1) throw fail("VALIDATION", `--start ${startAt} exceeds the next sequence ${n + 1}`, { value: startAt, limit: n + 1 });
+      }
+    }
+    const [res] = await job.append((seq) => ({ seq, kind: "join", ts: nowTs(), by: uuid, groups, start_at: startAt }));
+    const now = job.state.bySession.get(session)!;
+    const mode = !prior ? "first join" : prior.active ? "group replacement" : "reactivation";
+    emit(`joined ${addr.canonical} (${mode}) at seq ${res!.seq}`);
+    emit(`groups: ${now.groups.join(", ")}`);
+    emit(`cursor: ${now.cursor}, unread: ${unreadFor(job.state, now).length}`);
+  });
+}
+
+async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+  const tagRaw = need(p, "--tag");
+  const group = opt(p, "--group") ?? "main";
+  const subject = opt(p, "--subject");
+  const body = p.positionals.join(" ");
+  if (p.positionals.length === 0) throw fail("USAGE", "write requires a body argument");
+
+  const tag = tagRaw.toUpperCase();
+  if (tag.length === 0 || cpLength(tag) > 32) throw fail("VALIDATION", `tag is ${cpLength(tag)} code points; the fixed cap is 32`, { actual: cpLength(tag), limit: 32 });
+  if (!isValidGroupValue(group)) throw fail("VALIDATION", `'${group}' is not a valid group value`, { group });
+  admit(body, cfg.message.maxBodyChars, "body");
+  if (subject !== null) admit(subject, cfg.message.maxSubjectChars, "subject");
+  if (body.length === 0 && !(subject !== null && subject.length > 0)) {
+    throw fail("VALIDATION", "an empty body requires a nonempty --subject");
+  }
+
+  const { addr } = await liveJob(resolver, p);
+  await withJobLock(addr.dir, warn, async (job) => {
+    if (job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed and rejects writes`, { job: addr.canonical });
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+    const [res] = await job.append((seq) => ({
+      seq, kind: "message", ts: nowTs(), by: me.by, group, tag,
+      ...(subject !== null ? { subject } : {}), body,
+    }));
+    const recipients = activeOthers(job.state, me.sessionId).filter((x) => x.groups.includes(group)).length;
+    emit(`wrote seq ${res!.seq} (file line ${res!.line}) to ${addr.canonical}`);
+    emit(`unread for ${recipients} other active participant(s)`);
+  });
+}
+
+async function cmdList(p: Parsed, resolver: Resolver): Promise<void> {
+  const { addr, state } = await liveJob(resolver, p);
+  const me = resolveParticipant(state, opt(p, "--uuid"), process.env.ISC_SESSION, false);
+  const group = opt(p, "--group");
+  const from = opt(p, "--from");
+  const tag = opt(p, "--tag");
+  const since = opt(p, "--since");
+  const limitRaw = opt(p, "--limit");
+
+  if (group !== null && !isValidGroupValue(group)) throw fail("VALIDATION", `'${group}' is not a valid group value`, { group });
+  if (since !== null && !isValidTs(since)) throw fail("VALIDATION", "--since must use the event timestamp grammar YYYY-MM-DDTHH:mm:ss.sss±HH:MM", { since });
+
+  let events = has(p, "--unread") ? unreadFor(state, me.participant) : state.events;
+  if (group !== null) events = events.filter((e) => e.kind === "message" && e.group === group);
+  if (tag !== null) { const t = tag.toUpperCase(); events = events.filter((e) => e.kind === "message" && e.tag === t); }
+  if (from !== null) events = events.filter((e) => e.by.includes(from));
+  if (since !== null) { const cut = tsToInstant(since); events = events.filter((e) => tsToInstant(e.ts) >= cut); }
+  if (limitRaw !== null) events = events.slice(-intArg(limitRaw, "--limit"));
+
+  const unread = unreadFor(state, me.participant).length;
+  if (has(p, "--json")) {
+    emit(JSON.stringify({ command: "list", job: addr.dir, events, shown: events.length, cursor: me.participant.cursor, unread }));
+    return;
+  }
+  for (const e of events) emit(row(e));
+  emit(`shown ${events.length}, cursor ${me.participant.cursor}, unread ${unread}`);
+}
+
+async function cmdRead(p: Parsed, resolver: Resolver): Promise<void> {
+  const seqRaw = opt(p, "--seq");
+  const idsRaw = opt(p, "--ids");
+  const group = opt(p, "--group");
+  const noAdvance = has(p, "--no-advance");
+  const json = has(p, "--json");
+  if (seqRaw !== null && idsRaw !== null) throw fail("USAGE", "--seq and --ids are mutually exclusive");
+  if (group !== null && !isValidGroupValue(group)) throw fail("VALIDATION", `'${group}' is not a valid group value`, { group });
+
+  const { addr, state } = await liveJob(resolver, p);
+  const selective = seqRaw !== null || idsRaw !== null || group !== null;
+  const consuming = !selective && !noAdvance;
+  const me = resolveParticipant(state, opt(p, "--uuid"), process.env.ISC_SESSION, consuming);
+  const cursorBefore = me.participant.cursor;
+
+  let messages: IscEvent[];
+  if (selective) {
+    if (idsRaw !== null) {
+      const ids = idsRaw.split(",").map((s) => intArg(s.trim(), "--ids"));
+      if (new Set(ids).size !== ids.length) throw fail("VALIDATION", "--ids contains duplicate sequences", { ids });
+      messages = ids.map((n) => {
+        const e = state.events.find((x) => x.seq === n);
+        if (!e) throw fail("NOT_FOUND", `sequence ${n} does not exist`, { seq: n });
+        if (e.kind !== "message") throw fail("VALIDATION", `sequence ${n} is a ${e.kind}, not a message`, { seq: n, kind: e.kind });
+        return e;
+      });
+    } else if (seqRaw !== null) {
+      const m = /^([0-9]+)-([0-9]+)$/.exec(seqRaw);
+      if (!m) throw fail("VALIDATION", "--seq must be <a>-<b>", { seq: seqRaw });
+      const a = intArg(m[1] as string, "--seq start");
+      const b = intArg(m[2] as string, "--seq end");
+      if (a > b) throw fail("VALIDATION", "--seq start exceeds end", { from: a, to: b });
+      if (b > state.highWater) throw fail("VALIDATION", `--seq end ${b} exceeds the event high-water mark ${state.highWater}`, { to: b, highWater: state.highWater });
+      messages = state.messages.filter((e) => e.seq >= a && e.seq <= b);
+    } else {
+      messages = state.messages;
+    }
+    if (group !== null) messages = messages.filter((e) => e.group === group);
+    // A departed participant's selective retrieval is bounded by its latest-join
+    // groups; the cursor is NOT a selection boundary for these forms (§5.4).
+    if (!me.participant.active) messages = messages.filter((e) => me.participant.groups.includes(e.group as string));
+  } else {
+    messages = unreadFor(state, me.participant);
+  }
+  messages = [...messages].sort((x, y) => x.seq - y.seq);
+
+  let readSeq: number | null = null;
+  let cursorAfter = cursorBefore;
+  // Retrieval never alters the cursor, so unread remaining is simply the current set.
+  let remaining = selective ? unreadFor(state, me.participant).length : messages.length;
+
+  if (consuming && messages.length > 0) {
+    // Re-derive the unread set under the lock: the receipt's `through` must equal the
+    // highest THEN-CURRENT unread message, and a peer may have appended since replay.
+    await withJobLock(addr.dir, warn, async (job) => {
+      const live = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+      const fresh = unreadFor(job.state, live.participant);
+      if (fresh.length === 0) { messages = []; remaining = 0; return; }
+      const top = (fresh[fresh.length - 1] as IscEvent).seq;
+      const [res] = await job.append((seq) => ({ seq, kind: "read", ts: nowTs(), by: live.by, through: top }));
+      readSeq = res!.seq;
+      cursorAfter = top;
+      messages = fresh;
+      remaining = unreadFor(job.state, job.state.bySession.get(live.sessionId)!).length;
+    });
+  }
+
+  if (json) {
+    emit(JSON.stringify({
+      command: "read", job: addr.dir, messages, advancing: readSeq !== null,
+      readRecordSeq: readSeq, cursorBefore, cursorAfter, unreadRemaining: remaining,
+    }));
+    return;
+  }
+  for (const e of messages) for (const l of messageBlock(e)) emit(l);
+  emit(`${messages.length} message(s); receipt ${readSeq === null ? "not appended" : `appended at seq ${readSeq}`}`);
+  emit(`cursor ${cursorBefore} → ${cursorAfter}, unread remaining ${remaining}`);
+}
+
+async function cmdDismiss(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+  const through = intArg(need(p, "--through"), "--through");
+  const reason = opt(p, "--reason");
+  if (reason !== null) {
+    if (reason.length === 0) throw fail("VALIDATION", "--reason must be nonempty when supplied");
+    admit(reason, cfg.message.maxSubjectChars, "reason");
+  }
+  const { addr } = await liveJob(resolver, p);
+  await withJobLock(addr.dir, warn, async (job) => {
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+    const before = me.participant.cursor;
+    if (through > job.state.highWater) {
+      throw fail("VALIDATION", `--through ${through} exceeds the event high-water mark ${job.state.highWater}`, { value: through, highWater: job.state.highWater });
+    }
+    if (through < before) throw fail("VALIDATION", `--through ${through} is below the current cursor ${before}`, { value: through, cursor: before });
+    if (through === before) {
+      emit(`cursor unchanged at ${before}; nothing appended`);
+      emit(`unread remaining ${unreadFor(job.state, me.participant).length}`);
+      return;
+    }
+    const [res] = await job.append((seq) => ({
+      seq, kind: "dismiss", ts: nowTs(), by: me.by, through, ...(reason !== null ? { reason } : {}),
+    }));
+    const now = job.state.bySession.get(me.sessionId)!;
+    emit(`dismissed through ${through} at seq ${res!.seq}`);
+    emit(`cursor ${before} → ${now.cursor}, unread remaining ${unreadFor(job.state, now).length}`);
+  });
+}
+
+async function cmdLeave(p: Parsed, resolver: Resolver): Promise<void> {
+  const { addr } = await liveJob(resolver, p);
+  await withJobLock(addr.dir, warn, async (job) => {
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, false);
+    if (!me.participant.active) {
+      emit(`already departed; nothing appended`);
+      emit(`${activeOthers(job.state, me.sessionId).length} active participant(s) remain`);
+      return;
+    }
+    const [res] = await job.append((seq) => ({ seq, kind: "leave", ts: nowTs(), by: me.by }));
+    emit(`left ${addr.canonical} at seq ${res!.seq}`);
+    emit(`${job.state.participants.filter((x) => x.active).length} active participant(s) remain`);
+  });
+}
+
+function jobSummary(addr: JobAddress, state: JobState): Record<string, unknown> {
+  return {
+    id: addr.canonical,
+    path: addr.dir,
+    status: state.closed ? "closed" : "open",
+    participantCount: state.participants.filter((x) => x.active).length,
+    eventCount: state.events.length,
+    messageCount: state.messages.length,
+    lastActivity: state.lastActivityTs,
+  };
+}
+
+async function cmdStatus(p: Parsed, resolver: Resolver): Promise<void> {
+  const json = has(p, "--json");
+  const jobArg = opt(p, "--job");
+
+  if (jobArg !== null) {
+    const { addr, state } = await liveJob(resolver, p);
+    const summary = jobSummary(addr, state);
+    const participants = state.participants.filter((x) => x.active).map((x) => ({
+      by: x.by, sessionId: x.sessionId, groups: x.groups, cursor: x.cursor, unread: unreadFor(state, x).length,
+    }));
+    if (json) { emit(JSON.stringify({ command: "status", scope: "job", job: summary, participants })); return; }
+    emit(`${addr.canonical}  ${summary.status}`);
+    emit(`path: ${addr.dir}`);
+    emit(`last activity: ${state.lastActivityTs}`);
+    emit(`events: ${state.events.length}, messages: ${state.messages.length}`);
+    for (const x of participants) emit(`  ${x.by}  groups ${x.groups.join(",")}  cursor ${x.cursor}  unread ${x.unread}`);
+    return;
+  }
+
+  const root = await resolver.root();
+  const { enumerateJobDirs } = await import("../core/paths.js");
+  const refs = await enumerateJobDirs(root, warn);
+  const jobs: Record<string, unknown>[] = [];
+  for (const ref of refs) {
+    const check = await checkLiveJob(ref.dir);
+    if (!check.ok) { warn(`isc: excluding ${ref.dir}: ${check.reason}`); continue; }
+    jobs.push(jobSummary({ dir: ref.dir, project: ref.project, id: ref.id, canonical: `${ref.project}/${ref.id}` }, check.state));
+  }
+  jobs.sort((a, b) => {
+    const d = String(b.lastActivity).localeCompare(String(a.lastActivity));
+    return d !== 0 ? d : String(a.id).localeCompare(String(b.id));
+  });
+  if (json) { emit(JSON.stringify({ command: "status", scope: "root", root, jobs, jobCount: jobs.length })); return; }
+  emit(`root: ${root}`);
+  for (const j of jobs) emit(`  ${j.id}  ${j.status}  participants ${j.participantCount}  events ${j.eventCount}  messages ${j.messageCount}  ${j.lastActivity}`);
+  emit(`${jobs.length} job(s)`);
+}
+
+async function cmdView(p: Parsed, resolver: Resolver): Promise<void> {
+  const { addr, state } = await liveJob(resolver, p);
+  const outPath = opt(p, "--out");
+  const plan = await readFile(join(addr.dir, "plan.md"), "utf8");
+  const lines = [`# ISC job ${addr.canonical}`, "", "## Plan", "", plan.length > 0 ? plan.trimEnd() : "_(empty)_", "", "## Events", ""];
+  for (const e of state.events) lines.push(`- ${row(e)}`);
+  const doc = `${lines.join("\n")}\n`;
+
+  if (outPath === null) { out.push(doc); return; }
+  const parent = dirname(outPath);
+  try { if (!(await stat(parent)).isDirectory()) throw new Error("not a directory"); }
+  catch { throw fail("NOT_FOUND", `--out parent directory does not exist: ${parent}`, { out: outPath }); }
+  try { await stat(outPath); throw fail("VALIDATION", `--out file already exists: ${outPath}`, { out: outPath }); }
+  catch (err) { if (err instanceof IscError) throw err; }
+  await writeFile(outPath, doc, "utf8");
+  emit(`wrote ${outPath}`);
+}
+
+async function cmdWatch(p: Parsed, resolver: Resolver): Promise<void> {
+  const group = opt(p, "--group");
+  if (group !== null && !isValidGroupValue(group)) throw fail("VALIDATION", `'${group}' is not a valid group value`, { group });
+  const { addr, state } = await liveJob(resolver, p);
+  const eventsPath = join(addr.dir, "events.jsonl");
+
+  const show = (e: IscEvent) => {
+    if (group !== null && !(e.kind === "message" && e.group === group)) return;
+    process.stdout.write(`${row(e)}\n`);
+  };
+  for (const e of state.events) show(e);
+
+  let seen = state.events.length;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 300));
+    try { await stat(eventsPath); } catch {
+      throw fail("NOT_FOUND", `job ${addr.canonical} is no longer live`, { job: addr.canonical });
+    }
+    const next = replay(await readFile(eventsPath, "utf8"));
+    for (let i = seen; i < next.events.length; i++) show(next.events[i] as IscEvent);
+    seen = Math.max(seen, next.events.length);
+  }
+}
+
+/** Recursively collect eligible protocol files and their byte-zero claim state (§5.3, §6.3.11). */
+async function scanClaims(jobDir: string): Promise<{ rel: string; editor: string }[]> {
+  const claims: { rel: string; editor: string }[] = [];
+  let entries: string[];
+  try { entries = await readdir(jobDir, { recursive: true }); } catch { return claims; }
+  for (const relRaw of entries) {
+    const parts = String(relRaw).split(sep);
+    if (!isEligibleName(parts)) continue;
+    const abs = join(jobDir, String(relRaw));
+    let s;
+    try { s = await stat(abs); } catch { continue; }
+    if (!s.isFile()) continue;
+    const block = parseBlock(await readFile(abs));
+    if (block.kind === "editing") claims.push({ rel: parts.join("/"), editor: block.editor });
+    else if (block.kind === "malformed") {
+      throw fail("VALIDATION", `malformed ISC front matter in ${parts.join("/")}`, { file: parts.join("/") });
+    }
+  }
+  return claims.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+async function cmdClose(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+  const note = opt(p, "--note");
+  if (note !== null) admit(note, cfg.message.maxSubjectChars, "note");
+  const { addr } = await liveJob(resolver, p);
+
+  await withJobLock(addr.dir, warn, async (job) => {
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+
+    if (job.state.closed) {
+      const closeSeq = job.state.closeSeq;
+      const head = await headHasCloseSeq(addr.dir, closeSeq);
+      if (head === "unavailable") { emit(`already closed at seq ${closeSeq}; git unavailable`); return; }
+      if (head === "present") { emit(`already closed at seq ${closeSeq}; git already-committed`); return; }
+      await commitBoundary(addr.dir, `ISC close: ${addr.canonical}`, [`ISC-UUID: ${me.by}`], warn);
+      emit(`already closed at seq ${closeSeq}; git committed-recovery`);
+      return;
+    }
+
+    const claims = await scanClaims(addr.dir);
+    if (claims.length > 0) {
+      for (const c of claims) warn(`isc: claimed: ${c.rel} by ${c.editor}`);
+      throw fail("LOCKED", `${claims.length} outstanding edit claim(s) in ${addr.canonical}`, { claims });
+    }
+
+    const [res] = await job.append((seq) => ({
+      seq, kind: "job_close", ts: nowTs(), by: me.by, ...(note !== null ? { note } : {}),
+    }));
+    const git = await commitBoundary(addr.dir, `ISC close: ${addr.canonical}`, [`ISC-UUID: ${me.by}`], warn);
+    emit(`closed ${addr.canonical} at seq ${res!.seq}`);
+    if (note !== null) emit(`note: ${note}`);
+    emit(`git: ${git}`);
+  });
+}
+
+async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+  const check = has(p, "--check");
+  const jobArg = opt(p, "--job");
+  const days = cfg.archive.minDormantDays;
+
+  if (jobArg !== null) {
+    const addr = await resolver.job(jobArg);
+    const live = await checkLiveJob(addr.dir);
+    if (!live.ok) {
+      let exists = true;
+      try { await stat(addr.dir); } catch { exists = false; }
+      if (!exists) throw fail("NOT_FOUND", `no live job at ${addr.dir}`, { job: addr.canonical });
+      throw fail("VALIDATION", `invalid job directory ${addr.dir}: ${live.reason}`, { job: addr.canonical });
+    }
+    const verdict = evaluateEligibility(live.state, days);
+    if (check) { emit(`${addr.canonical}: ${verdict.eligible ? "eligible" : "ineligible"} — ${verdict.reason}`); return; }
+    if (!verdict.eligible) throw fail("VALIDATION", `${addr.canonical} is not eligible for archival: ${verdict.reason}`, { job: addr.canonical });
+    emit(`archived ${addr.canonical} to ${await archiveJob(addr.dir, days, warn)}`);
+    return;
+  }
+
+  const root = await resolver.root();
+  const { enumerateJobDirs } = await import("../core/paths.js");
+  const refs = await enumerateJobDirs(root, warn);
+  const candidates: { canonical: string; dir: string; ts: string }[] = [];
+  for (const ref of refs) {
+    const live = await checkLiveJob(ref.dir);
+    if (!live.ok) { warn(`isc: skipping ${ref.dir}: ${live.reason}`); continue; }
+    const verdict = evaluateEligibility(live.state, days);
+    if (check) { emit(`${ref.project}/${ref.id}: ${verdict.eligible ? "eligible" : "ineligible"} — ${verdict.reason}`); continue; }
+    if (verdict.eligible) candidates.push({ canonical: `${ref.project}/${ref.id}`, dir: ref.dir, ts: live.state.lastActivityTs ?? "" });
+  }
+  if (check) return;
+  candidates.sort((a, b) => (a.ts === b.ts ? a.canonical.localeCompare(b.canonical) : a.ts.localeCompare(b.ts)));
+
+  const done: string[] = [];
+  for (const c of candidates) {
+    try {
+      done.push(await archiveJob(c.dir, days, warn));
+    } catch (err) {
+      // Earlier successes remain committed and are named on stderr; the buffered
+      // stdout is discarded by the nonzero exit path (§6.3.12).
+      for (const d of done) warn(`isc: archived ${d}`);
+      throw err;
+    }
+  }
+  for (const d of done) emit(`archived ${d}`);
+  if (done.length === 0) emit("no eligible jobs");
+}
+
+async function cmdRestore(p: Parsed, resolver: Resolver): Promise<void> {
+  const addr = await resolver.job(need(p, "--job"));
+  emit(`restored to ${await restoreJob(addr.dir, warn)}`);
+}
+
+async function cmdEdit(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+  const reason = admit(need(p, "--reason"), cfg.message.maxSubjectChars, "reason");
+  if (reason.length === 0 || /[\r\n]/.test(reason)) throw fail("VALIDATION", "--reason must be one nonempty line");
+  const { addr } = await liveJob(resolver, p);
+  const target = await resolveProtocolFile(addr.dir, need(p, "--file"));
+
+  await withJobLock(addr.dir, warn, async (job) => {
+    if (job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed; no new claim is permitted`, { job: addr.canonical });
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+    const prior = await readFile(target.abs);
+    const block = parseBlock(prior);
+
+    if (block.kind === "editing") {
+      if (sessionOf(block.editor) === me.sessionId) {
+        emit(`already claimed by you since ${block.since}; nothing changed`);
+        emit(`file: ${target.abs}`);
+        return;
+      }
+      throw fail("LOCKED", `${target.rel} is claimed by ${block.editor} since ${block.since}: ${block.reason}`, {
+        file: target.rel, editor: block.editor, since: block.since, reason: block.reason,
+      });
+    }
+    if (block.kind === "malformed" || block.kind === "foreign") {
+      throw fail("VALIDATION", `${target.rel} has a leading '---' block that is not a well-formed ISC status block`, { file: target.rel });
+    }
+    if (block.kind === "absent" && prior.length > 0) {
+      throw fail("VALIDATION", `${target.rel} has no ISC status block and is not empty`, { file: target.rel });
+    }
+
+    const ts = nowTs();
+    const spanEnd = block.kind === "available" ? block.spanEnd : 0;
+    await replaceSpan(target.abs, renderEditing(me.by, reason, ts, ts), spanEnd, prior);
+    const [res] = await job.append((seq) => ({
+      seq, kind: "message", ts: nowTs(), by: me.by, group: "main", tag: "EDIT",
+      subject: `Editing ${target.rel}`, body: reason,
+    }));
+    emit(`claimed ${target.rel} at ${ts}`);
+    emit(`file: ${target.abs}`);
+    emit(`editor: ${me.by}, announced at seq ${res!.seq}`);
+  });
+}
+
+async function cmdEditDone(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+  const force = has(p, "--force");
+  const reason = opt(p, "--reason");
+  if (force && reason === null) throw fail("USAGE", "edit-done --force requires --reason");
+  if (!force && reason !== null) throw fail("USAGE", "edit-done --reason requires --force");
+  if (reason !== null) {
+    if (reason.length === 0 || /[\r\n]/.test(reason)) throw fail("VALIDATION", "--reason must be one nonempty line");
+    admit(reason, cfg.message.maxSubjectChars, "reason");
+  }
+  const { addr } = await liveJob(resolver, p);
+  const target = await resolveProtocolFile(addr.dir, need(p, "--file"));
+
+  await withJobLock(addr.dir, warn, async (job) => {
+    if (job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed; no release is permitted`, { job: addr.canonical });
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+    const prior = await readFile(target.abs);
+    const block = parseBlock(prior);
+    if (block.kind !== "editing") {
+      throw fail("VALIDATION", `${target.rel} is not currently claimed`, { file: target.rel, state: block.kind });
+    }
+    const sameSession = sessionOf(block.editor) === me.sessionId;
+    if (force && sameSession) throw fail("VALIDATION", "--force releases another session's claim; use the normal form for your own", { file: target.rel });
+    if (!force && !sameSession) throw fail("VALIDATION", `${target.rel} is claimed by ${block.editor}, not by you; use --force --reason`, { file: target.rel, editor: block.editor });
+
+    const ts = nowTs();
+    await replaceSpan(target.abs, renderAvailable(ts), block.spanEnd, prior);
+    const [res] = await job.append((seq) => ({
+      seq, kind: "message", ts: nowTs(), by: me.by, group: "main", tag: "EDIT",
+      subject: force ? `Forced edit release: ${target.rel}` : `Editing complete: ${target.rel}`,
+      body: force ? `Claimed by: ${block.editor}\nReleased by: ${me.by}\nReason: ${reason}` : "Released.",
+    }));
+    const git = await commitBoundary(
+      addr.dir,
+      force ? `ISC edit-done --force: ${target.rel}` : `ISC edit-done: ${target.rel}`,
+      force
+        ? [`ISC-UUID: ${me.by}`, `Claimed-By: ${block.editor}`, `Reason: ${reason}`]
+        : [`ISC-UUID: ${me.by}`, `Reason: ${block.reason}`],
+      warn,
+    );
+    emit(`released ${target.rel} at ${ts}${force ? " (forced)" : ""}`);
+    emit(`file: ${target.abs}`);
+    emit(`claim: ${block.editor}, acting: ${me.by}`);
+    emit(`completion seq ${res!.seq}, git: ${git}`);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+const HANDLERS: Record<string, (p: Parsed, r: Resolver, c: ConfigValues) => Promise<void>> = {
+  init: cmdInit, join: (p, r) => cmdJoin(p, r), write: cmdWrite, list: (p, r) => cmdList(p, r),
+  read: (p, r) => cmdRead(p, r), dismiss: cmdDismiss, leave: (p, r) => cmdLeave(p, r),
+  status: (p, r) => cmdStatus(p, r), view: (p, r) => cmdView(p, r), watch: (p, r) => cmdWatch(p, r),
+  close: cmdClose, archive: cmdArchive, restore: (p, r) => cmdRestore(p, r), edit: cmdEdit, "edit-done": cmdEditDone,
+};
+
+async function main(argv: string[]): Promise<number> {
+  // --help is universal and non-operational: it short-circuits before configuration
+  // loading, root/job resolution, identity lookup, and every filesystem access, and
+  // other operational arguments supplied alongside it are neither validated nor run.
+  if (argv.includes("--help")) {
+    printHelp(argv.find((a) => !a.startsWith("--") && a in COMMANDS) ?? null);
+    return 0;
+  }
+
+  const p = parseArgs(argv);
+  const cfg = await loadConfig(warn);
+  const resolver = createResolver({
+    cwd: process.cwd(),
+    rootFlag: opt(p, "--root"),
+    envRoot: process.env.ISC_ROOT ?? null,
+    configRoot: cfg.explicitRoot,
+  });
+  await (HANDLERS[p.command] as (p: Parsed, r: Resolver, c: ConfigValues) => Promise<void>)(p, resolver, cfg.values);
+  return 0;
+}
+
+const argv = process.argv.slice(2);
+try {
+  const code = await main(argv);
+  process.stdout.write(out.join(""));
+  process.exit(code);
+} catch (err) {
+  const e = err instanceof IscError ? err : fail("INTERNAL", err instanceof Error ? err.message : String(err));
+  const symbol: ExitSymbol = e.code;
+  if (argv.includes("--json")) {
+    process.stderr.write(`${JSON.stringify({ ok: false, error: { code: symbol, message: e.message, ...(e.details ? { details: e.details } : {}) } })}\n`);
+  } else {
+    process.stderr.write(`isc: ${symbol}: ${e.message}\n`);
+  }
+  process.exit(EXIT_CODE[symbol]);
+}

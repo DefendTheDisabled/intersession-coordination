@@ -1,0 +1,70 @@
+/**
+ * ISC UUID and participant resolution — SPEC-ISC v0.5 §6.2.
+ *
+ * The full UUID is a stable, unambiguous participant referent; the session-ID
+ * component alone is its conventional short form. Membership comparisons use the
+ * session component (§5.2), so the full form's role here is to be CHECKED against the
+ * roster rather than to select from it — a stale full form is a validation failure,
+ * not a different participant.
+ */
+import { fail } from "./errors.js";
+import { isValidSession, isValidUuid, sessionOf } from "./model.js";
+import type { JobState, Participant } from "./replay.js";
+
+export interface Identity {
+  /** The full identity on this session's latest valid join. */
+  by: string;
+  sessionId: string;
+  participant: Participant;
+}
+
+/**
+ * `init` and `join` require the explicit FULL form on every path, because `shell.env`
+ * supplies only a session ID and cannot infer agent name or originating project (§6.2).
+ */
+export function requireFullUuid(supplied: string | null | undefined, command: string): string {
+  if (supplied == null || supplied.length === 0) {
+    throw fail("USAGE", `${command} requires --uuid <agent-name@project-name:session-id>`);
+  }
+  if (!isValidUuid(supplied)) {
+    throw fail("VALIDATION", `${command} requires the full ISC UUID <agent@project:session>, not '${supplied}'`, { uuid: supplied });
+  }
+  return supplied;
+}
+
+/**
+ * Resolve a post-join identity from `--uuid` (full or session form) or `ISC_SESSION`.
+ * Explicit `--uuid` takes precedence over the environment.
+ */
+export function resolveParticipant(
+  state: JobState,
+  supplied: string | null | undefined,
+  envSession: string | null | undefined,
+  requireActive: boolean,
+): Identity {
+  const raw = supplied != null && supplied.length > 0 ? supplied : envSession;
+  if (raw == null || raw.length === 0) {
+    throw fail("USAGE", "no participant identity: supply --uuid <uuid|session> or set ISC_SESSION");
+  }
+
+  const full = isValidUuid(raw);
+  let session: string;
+  if (full) session = sessionOf(raw);
+  else if (isValidSession(raw)) session = raw;
+  else throw fail("VALIDATION", `'${raw}' is neither a full ISC UUID nor a session ID`, { uuid: raw });
+
+  const p = state.bySession.get(session);
+  if (!p) {
+    throw fail("NOT_FOUND", `session '${session}' has never joined this job; run 'isc join' first`, { session });
+  }
+  if (full && raw !== p.by) {
+    throw fail("VALIDATION", `--uuid '${raw}' is stale: this session's latest join identity is '${p.by}'`, {
+      supplied: raw,
+      current: p.by,
+    });
+  }
+  if (requireActive && !p.active) {
+    throw fail("VALIDATION", `session '${session}' is a known but departed participant; rejoin before mutating`, { session });
+  }
+  return { by: p.by, sessionId: session, participant: p };
+}
