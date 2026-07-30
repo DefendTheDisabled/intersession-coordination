@@ -1,0 +1,4 @@
+# ISC stores and asserts exact bytes (events.jsonl records, .gitignore contents,
+# front-matter spans, archive fixtures). Disable all Git EOL normalization so
+# committed bytes and working-tree bytes are always identical.
+* -text
