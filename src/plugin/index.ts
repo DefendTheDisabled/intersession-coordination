@@ -1,0 +1,196 @@
+/**
+ * ISC plugin — SPEC-ISC v0.5 §8, §9 (creation side), §10.4.
+ *
+ * REGISTERS ZERO TOOLS. A requirement, not a default (§8): agents learn ISC by
+ * loading the skill, which teaches the CLI, so non-participating sessions incur no
+ * ISC tool surface or prompt-token cost.
+ *
+ * Host dependency is pinned at OpenCode commit a818d0ee3751939061b83b4ba34ca4daed0d1636
+ * (§8.1). The constructed notice message is deliberately NARROWER than the declared
+ * SDK `Message`/`Part` types require, because the pinned conversion path reads only
+ * role, id, and text. That is a real compatibility fragility and is covered by
+ * integration tests — the cast at the push site is not evidence of anything.
+ */
+import { access, mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { archiveJob, evaluateEligibility } from "../core/archive.js";
+import { configPath, type IscConfig, loadConfig, renderConfigFile } from "../core/config.js";
+import { checkLiveJob, deriveGitRoots, enumerateJobDirs } from "../core/paths.js";
+
+/** Minimal structural views of the host shapes ISC actually touches (§8.1). */
+interface HostPart { type?: string; synthetic?: boolean; [k: string]: unknown }
+interface HostInfo { role?: string; sessionID?: string; agent?: string; [k: string]: unknown }
+interface HostMessage { info: HostInfo; parts: HostPart[] }
+interface PluginInputLike { directory: string; worktree?: string; project?: unknown }
+
+const log = (m: string): void => void process.stderr.write(`${m}\n`);
+
+// ---------------------------------------------------------------------------
+// Notice message identity (§8.1)
+// ---------------------------------------------------------------------------
+
+let lastMs = 0;
+const issued = new Set<string>();
+const ALPHANUM = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/** `msg_[0-9a-f]{12}[0-9A-Za-z]{14}` — the host's ascending grammar; never reused in-process. */
+export function noticeMessageId(): string {
+  let ms = Date.now();
+  if (ms <= lastMs) ms = lastMs + 1;
+  lastMs = ms;
+  const hex = ms.toString(16).padStart(12, "0").slice(-12);
+  let suffix = "";
+  for (let i = 0; i < 14; i++) suffix += ALPHANUM[Math.floor(Math.random() * ALPHANUM.length)];
+  const id = `msg_${hex}${suffix}`;
+  if (issued.has(id)) return noticeMessageId();
+  issued.add(id);
+  return id;
+}
+
+/**
+ * The §8.5 agent-field policy, deliberately single-homed with ONE call site.
+ *
+ * The base user message is the latest preexisting user-role message with at least one
+ * part whose `synthetic` is not `true`. When one exists the field is copied exactly;
+ * when none exists the field is OMITTED ENTIRELY — never `undefined`, `null`, or
+ * `"isc"`. A distinct truthy identity would corrupt SAMS's `resolveAgentName`, which
+ * can durably write `sessions.primary_agent`.
+ */
+export function agentField(messages: HostMessage[]): { agent?: string } {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.info?.role !== "user") continue;
+    if (Array.isArray(m.parts) && m.parts.some((p) => p?.synthetic !== true)) {
+      return typeof m.info.agent === "string" ? { agent: m.info.agent } : {};
+    }
+  }
+  return {};
+}
+
+/** Resolve one consistent session ID from message metadata (§8.2). */
+export function resolveSessionId(messages: HostMessage[]): string | null {
+  if (!Array.isArray(messages) || messages.length === 0) return null;
+  const first = messages[0]?.info?.sessionID;
+  if (typeof first !== "string" || first.length === 0) return null;
+  return messages.every((m) => m?.info?.sessionID === first) ? first : null;
+}
+
+// ---------------------------------------------------------------------------
+// Factory
+// ---------------------------------------------------------------------------
+
+export const iscPlugin = async (input: PluginInputLike): Promise<Record<string, unknown>> => {
+  const { renderNotice, scanRoot } = await import("./notice.js");
+  const cliPath = fileURLToPath(new URL("../cli/isc.ts", import.meta.url));
+
+  let cfg: IscConfig | null = null;
+  try {
+    const loaded = await loadConfig(log);
+    // The plugin has no --root; it uses a valid config root when present and
+    // otherwise the central default derived from PluginInput.directory (§6.1).
+    const root = loaded.explicitRoot ?? (await deriveGitRoots(input.directory)).defaultRoot;
+    cfg = { root, ...loaded.values };
+    if (!loaded.present) {
+      const path = configPath();
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, renderConfigFile(root), "utf8");
+      log(`isc: created ${path}`);
+    }
+  } catch (err) {
+    // Fail closed (§9.2): no root scan, notice transform, initialization archive
+    // pass, or shell.env export for this invocation. Never guess a root.
+    log(`isc: disabled for this invocation: ${(err as Error).message}`);
+    cfg = null;
+  }
+
+  if (cfg && cfg.archive.enabled) await initializationArchivePass(cfg);
+
+  /** Sessions whose immediately following transform must inject nothing (§8.2). */
+  const suppressNextTransform = new Set<string>();
+
+  return {
+    "shell.env": async (
+      hookInput: { cwd: string; sessionID?: string; callID?: string },
+      output: { env: Record<string, string> },
+    ): Promise<void> => {
+      if (!cfg) return;
+      output.env.ISC_ROOT = cfg.root;
+      // Exactly the session-bearing agent-shell shape gets these; PTY paths do not.
+      if (typeof hookInput?.sessionID === "string" && hookInput.sessionID.length > 0) {
+        output.env.ISC_SESSION = hookInput.sessionID;
+        output.env.ISC_CLI = cliPath;
+      }
+    },
+
+    "experimental.session.compacting": async (hookInput: { sessionID: string }): Promise<void> => {
+      // Used ONLY as a suppression signal; neither output field is mutated.
+      if (typeof hookInput?.sessionID === "string") suppressNextTransform.add(hookInput.sessionID);
+    },
+
+    "experimental.chat.messages.transform": async (
+      _hookInput: unknown,
+      output: { messages: HostMessage[] },
+    ): Promise<void> => {
+      // Hook exceptions propagate to the host and can affect the session. Containing
+      // everything here is a deliberate implementation safeguard grounded in that
+      // source finding — it is NOT a stated SPEC contract.
+      try {
+        if (!cfg || !cfg.notice.enabled) return;
+        const messages = output?.messages;
+        const sessionID = resolveSessionId(messages);
+        if (sessionID === null) {
+          log("isc: transform skipped: could not resolve one consistent session ID from message metadata");
+          return;
+        }
+        // Compaction runs before the transform, so without this guard a transient
+        // notice could influence a DURABLE compaction summary (§2.5, §8.2).
+        if (suppressNextTransform.has(sessionID)) {
+          suppressNextTransform.delete(sessionID);
+          return;
+        }
+        const jobs = await scanRoot(cfg.root, sessionID, log);
+        if (jobs.length === 0) return;
+
+        const notice = {
+          info: { id: noticeMessageId(), role: "user", sessionID, ...agentField(messages) },
+          parts: [{ type: "text", text: renderNotice(jobs, cfg.notice), synthetic: true }],
+        };
+        // In-place push only. Never `unshift` — SAMS resolves the session from
+        // messages[0].info.sessionID. Never reassign output.messages or return a
+        // replacement: the host retains its original reference (§8.5).
+        output.messages.push(notice as unknown as HostMessage);
+      } catch (err) {
+        log(`isc: transform failed, injecting nothing: ${(err as Error).message}`);
+      }
+    },
+  };
+};
+
+/** One root-wide automatic pass per plugin-service initialization (§10.4). */
+async function initializationArchivePass(cfg: IscConfig): Promise<void> {
+  try {
+    await access(cfg.root);
+  } catch {
+    return; // an absent root is an empty successful no-op that creates nothing
+  }
+  try {
+    const refs = await enumerateJobDirs(cfg.root, log);
+    for (const ref of refs) {
+      const live = await checkLiveJob(ref.dir);
+      if (!live.ok) { log(`isc: skipping invalid job directory ${ref.dir}: ${live.reason}`); continue; }
+      if (!evaluateEligibility(live.state, cfg.archive.minDormantDays).eligible) continue;
+      try {
+        log(`isc: archived ${await archiveJob(ref.dir, cfg.archive.minDormantDays, log)}`);
+      } catch (err) {
+        // A concurrent initializer may have completed the transition first; that is a
+        // successful skip, not an error (§10.2). Any other failure aborts the batch
+        // without disturbing the host.
+        log(`isc: archive pass stopped at ${ref.dir}: ${(err as Error).message}`);
+        return;
+      }
+    }
+  } catch (err) {
+    log(`isc: initialization archive pass failed: ${(err as Error).message}`);
+  }
+}
