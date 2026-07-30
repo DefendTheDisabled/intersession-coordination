@@ -124,8 +124,8 @@ async function acquire(lockPath: string, warn: Warn): Promise<void> {
   throw lockedError(lockPath, lastOwner);
 }
 
-/** True when `.lock` still names this process (§7.1). */
-async function stillMine(lockPath: string): Promise<boolean> {
+/** True when `.lock` still names this process (§7.1). Exported for §10.2 step 4. */
+export async function stillMine(lockPath: string): Promise<boolean> {
   try {
     return (await readFile(lockPath, "utf8")).trim() === String(process.pid);
   } catch {

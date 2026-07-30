@@ -7,10 +7,8 @@
  * own that. Every function below therefore fails soft on absence and never repairs,
  * lazily initializes, or touches a containing repository.
  *
- * A commit is a recovery snapshot of DIRECTORY STATE, not an authorship record: `git
- * add -A` deliberately collects concurrent work by other participants and intervening
- * event appends, and the recorded UUID identifies only the actor who triggered the
- * snapshot.
+ * A commit snapshots DIRECTORY STATE, not authorship: `git add -A` deliberately collects
+ * other participants' concurrent work, and the UUID names only the actor who triggered it.
  */
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -55,15 +53,14 @@ const ABSENT_EXECUTABLE = "isc: git executable not found; skipping the job-local
 const gitFailed = (op: string, r: RunResult) =>
   fail("INTERNAL", `git ${op} failed with exit ${r.code}: ${(r.stderr || r.stdout).trim()}`, { op, exit: r.code });
 
-/** True when the `git` executable itself is present. */
 export async function gitAvailable(): Promise<boolean> {
   return !(await run("git", ["--version"])).missing;
 }
 
 /**
- * True when the job carries its own repository. A job validly initialized while Git was
- * absent has none and stays LOCALLY DEGRADED forever: §10.5 forbids lazy initialization,
- * so a later-appearing executable does not change this answer.
+ * A job initialized while Git was absent has no repository and stays LOCALLY DEGRADED
+ * forever: §10.5 forbids lazy initialization, so a later-appearing executable does not
+ * change this answer.
  */
 async function hasJobRepo(jobDir: string): Promise<boolean> {
   try {
@@ -74,13 +71,11 @@ async function hasJobRepo(jobDir: string): Promise<boolean> {
 }
 
 /**
- * `init` path: create the job-local repository. Returns false iff the executable is
- * absent, having warned once.
+ * Create the job-local repository. Returns false iff the executable is absent, having
+ * warned once — attempting the command IS §10.5's availability check.
  *
- * §10.5: "For `init`, the CLI checks executable availability only: no job-local
- * repository exists until the required `git init` creates it." Attempting the command is
- * that check. `.gitignore` is NOT written here — §10.5 requires `init` to create it even
- * when Git is absent, so it belongs to the caller's unconditional init sequence.
+ * `.gitignore` is deliberately NOT written here: §10.5 requires `init` to create it even
+ * when Git is absent, so it belongs to the caller's unconditional sequence.
  */
 export async function initJobRepo(jobDir: string, warn: Warn): Promise<boolean> {
   const r = await run("git", ["init", "-q", jobDir]);
@@ -94,10 +89,9 @@ export async function initJobRepo(jobDir: string, warn: Warn): Promise<boolean> 
 }
 
 /**
- * A boundary commit — the only automatic ones in v1 are normal/forced `edit-done` and
- * the first successful `close`. Returns "unavailable" iff the executable or
- * `<jobDir>/.git` is absent, having warned exactly once; any other Git failure throws
- * `INTERNAL` naming the failed operation.
+ * A boundary commit. Returns "unavailable" iff the executable or `<jobDir>/.git` is
+ * absent, having warned exactly once; any other Git failure throws `INTERNAL` naming
+ * the failed operation.
  *
  * The caller supplies `subject` and `trailers` so the byte-exact §10.5 forms live at the
  * command sites that know their fields; this function only assembles and records them.

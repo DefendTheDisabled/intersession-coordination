@@ -134,21 +134,16 @@ export function cpSlice(s: string, max: number): string {
 export const isSafeSeq = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 
-/**
- * A group / groups element: nonempty, ≤64 code points, equal to its own ECMAScript
- * trim(), comma-free. These are FIXED record-shape caps — replay always applies them.
- */
+/** FIXED record-shape caps, unlike configured admission limits — replay always applies them. */
 export function isValidGroupValue(v: unknown): v is string {
   return typeof v === "string" && v.length > 0 && v === v.trim() && !v.includes(",") && cpLength(v) <= 64;
 }
 
 /**
- * A stored tag: nonempty, ≤32 code points, and equal to its own full-Unicode
- * uppercase. §6.4's `storedTag` pattern only excludes ASCII lowercase; the complete
- * `tag === tag.toUpperCase()` relation is a runtime one. It is enforced here rather
- * than only at write admission because §6.4's `message` definition also governs
- * `--json` OUTPUT: a replay that admitted a lowercase tag would emit
- * schema-invalid output.
+ * §6.4's `storedTag` pattern only excludes ASCII lowercase; the full-Unicode
+ * `tag === tag.toUpperCase()` relation is a runtime one. It is enforced at REPLAY, not
+ * only at write admission, because §6.4's `message` definition also governs `--json`
+ * output — a replay admitting a lowercase tag would emit schema-invalid output.
  */
 export function isValidStoredTag(v: unknown): v is string {
   return typeof v === "string" && v.length > 0 && cpLength(v) <= 32 && v === v.toUpperCase();

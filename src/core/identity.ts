@@ -1,11 +1,9 @@
 /**
  * ISC UUID and participant resolution — SPEC-ISC v0.5 §6.2.
  *
- * The full UUID is a stable, unambiguous participant referent; the session-ID
- * component alone is its conventional short form. Membership comparisons use the
- * session component (§5.2), so the full form's role here is to be CHECKED against the
- * roster rather than to select from it — a stale full form is a validation failure,
- * not a different participant.
+ * Membership comparisons use the session component (§5.2), so a supplied full UUID is
+ * CHECKED against the roster rather than used to select from it — which is why a stale
+ * full form is a validation failure, not a different participant.
  */
 import { fail } from "./errors.js";
 import { isValidSession, isValidUuid, sessionOf } from "./model.js";

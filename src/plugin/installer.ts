@@ -1,11 +1,9 @@
 /**
  * Skill installation — SPEC-ISC v0.5 §13.1, AC31.
  *
- * "ISC follows the SAMS pattern: its own plugin package owns its runtime and stores
- * only the agent-facing markdown skill as an installation template." That pattern is
- * established in `sams/src/plugin/installer.ts`, and this mirrors it: the plugin
- * deploys its template to the OpenCode config directory during initialization, so a
- * registered plugin always carries a current skill without any manual step.
+ * Mirrors the pattern §13.1 names, established in `sams/src/plugin/installer.ts`: the
+ * plugin deploys its template to the OpenCode config directory during initialization,
+ * so a registered plugin always carries a current skill with no manual step.
  *
  * ISC registers ZERO tools (§8), so the skill is the entire agent-facing surface. A
  * registered plugin whose skill was never deployed is effectively unusable, which is

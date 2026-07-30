@@ -1,11 +1,10 @@
 /**
  * Archive and restore — SPEC-ISC v0.5 §10.1–§10.4.
  *
- * The complete archive policy is ONE rule: compress terminal jobs dormant for at least
- * `archive.minDormantDays` × 24 elapsed hours. Terminality — closed with an empty unread
- * set for every active participant — supplies the "finished versus merely old"
- * guarantee that age alone cannot, which is why no accumulation threshold, size trigger,
- * archive-until-satisfied loop or candidate-preference heuristic exists here.
+ * Terminality — closed with an empty unread set for every active participant — supplies
+ * the "finished versus merely old" guarantee age alone cannot. That is why no
+ * accumulation threshold, size trigger, archive-until-satisfied loop or
+ * candidate-preference heuristic exists here, and why none should be added.
  *
  * Both transitions are ordered so that FAILURE IS CONSERVATIVE. Archive verifies before
  * it serializes, serializes before it publishes, and publishes before it removes; if a
@@ -13,24 +12,21 @@
  * before it extracts a single byte, and never overwrites or merges a live destination.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fail, internal } from "./errors.js";
 import { run } from "./exec.js";
 import { tsToInstant } from "./model.js";
 import { archiveDirOf, archivePathOf, checkLiveJob } from "./paths.js";
 import { type JobState, isTerminal, replayFile, unreadFor } from "./replay.js";
-import { type Warn, withJobLock } from "./store.js";
+import { type Warn, stillMine, withJobLock } from "./store.js";
 
 /**
- * §10.1 fixes `.tar.gz` via the OS `tar` binary and records the target Windows host as
- * verified at `C:\Windows\System32\tar.exe` (bsdtar 3.8.4).
- *
- * That path is used directly on win32 rather than resolving the bare name through PATH,
- * because the exclusion semantics this module depends on are BSDTAR's. GNU tar — which
- * Git for Windows ships at `usr\bin\tar.exe` and which some installs place on PATH —
- * matches `--exclude` against any part of the whole path instead, so a PATH-resolved
- * `tar` could silently change which files are excluded from a recovery archive.
+ * Resolved absolutely on win32 rather than through PATH, because the exclusion semantics
+ * below are BSDTAR's (§10.1 verifies bsdtar 3.8.4 at this path). GNU tar — which Git for
+ * Windows ships at `usr\bin\tar.exe` and some installs put on PATH — matches `--exclude`
+ * against any part of the whole path instead, so a PATH-resolved `tar` could silently
+ * change what a recovery archive excludes.
  */
 const TAR =
   process.platform === "win32"
@@ -110,19 +106,6 @@ async function pathExists(p: string): Promise<boolean> {
   try {
     await stat(p);
     return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * §10.2 step 4 requires confirming lock ownership before publishing. `store.ts` keeps
- * its equivalent private, so the one-line read is repeated here rather than widening
- * that module's surface from an adjacent implementation.
- */
-async function ownsLock(lockPath: string): Promise<boolean> {
-  try {
-    return (await readFile(lockPath, "utf8")).trim() === String(process.pid);
   } catch {
     return false;
   }
@@ -300,7 +283,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
       if (!still.eligible) abort(still.reason);
       if (!(await pathExists(jobDir))) abort("the live job directory disappeared");
       if (await pathExists(finalPath)) abort(`another archiver published ${finalPath} first`);
-      if (!(await ownsLock(job.lockPath))) abort(`${job.lockPath} no longer names this process`);
+      if (!(await stillMine(job.lockPath))) abort(`${job.lockPath} no longer names this process`);
 
       // --- 5. Publish, then remove ----------------------------------------
       // The absence of `finalPath` was just confirmed under the lock that serializes
@@ -324,7 +307,6 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
         );
       }
 
-      // Success is reported only when the final archive exists and the source is absent.
       if (!(await pathExists(finalPath)) || (await pathExists(jobDir))) {
         throw fail(
           "INTERNAL",
