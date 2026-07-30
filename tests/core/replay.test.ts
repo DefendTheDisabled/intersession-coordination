@@ -194,6 +194,16 @@ describe("record shape (§5.1)", () => {
     expect(bad(m("2026-07-28T09:00:00.000+15:00"))).toBe(true);
   });
 
+  test("ts is also validated semantically, not merely lexically", () => {
+    const m = (t: unknown) => ({ seq: 4, kind: "message", ts: t, by: A, group: "main", tag: "T", body: "b" });
+    expect(bad(m("2026-02-30T09:00:00.000-06:00"))).toBe(true);
+    expect(bad(m("2026-02-29T09:00:00.000-06:00"))).toBe(true); // 2026 is not a leap year
+    expect(bad(m("2024-02-29T09:00:00.000-06:00"))).toBe(false);
+    expect(bad(m("2026-04-31T09:00:00.000-06:00"))).toBe(true);
+    expect(bad(m("1900-02-29T09:00:00.000-06:00"))).toBe(true); // century, not divisible by 400
+    expect(bad(m("2000-02-29T09:00:00.000-06:00"))).toBe(false);
+  });
+
   test("by must be a full ISC UUID", () => {
     const m = (by: unknown) => ({ seq: 4, kind: "message", ts: ts(4), by, group: "main", tag: "T", body: "b" });
     expect(bad(m("ses_a"))).toBe(true);

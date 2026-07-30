@@ -1,0 +1,188 @@
+/**
+ * Configuration — SPEC-ISC v0.5 §9.
+ *
+ * Configuration governs whether a NEW agent-supplied command value is admitted. It
+ * never determines whether an existing record is valid, which is why nothing in
+ * `model.ts` or `replay.ts` imports this module (AC30).
+ */
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import { fail } from "./errors.js";
+
+export interface NoticeConfig { enabled: boolean; maxItems: number; maxSubjectChars: number }
+export interface MessageConfig { maxBodyChars: number; maxSubjectChars: number }
+export interface ArchiveConfig { enabled: boolean; minDormantDays: number }
+
+export interface IscConfig {
+  root: string;
+  notice: NoticeConfig;
+  message: MessageConfig;
+  archive: ArchiveConfig;
+}
+
+export type ConfigValues = Omit<IscConfig, "root">;
+
+export interface LoadedConfig {
+  values: ConfigValues;
+  /** A validated absolute `root` from the file, or null when the key is absent. */
+  explicitRoot: string | null;
+  present: boolean;
+}
+
+export const DEFAULT_VALUES: ConfigValues = {
+  notice: { enabled: true, maxItems: 5, maxSubjectChars: 80 },
+  message: { maxBodyChars: 8000, maxSubjectChars: 120 },
+  archive: { enabled: true, minDormantDays: 10 },
+};
+
+export function configPath(): string {
+  const xdg = process.env.XDG_CONFIG_HOME;
+  const base = xdg && xdg.length > 0 ? xdg : join(homedir(), ".config");
+  return join(base, "opencode", "isc.jsonc");
+}
+
+/**
+ * Strip JSONC comments and trailing commas in one pass.
+ *
+ * String literals are copied verbatim, and the trailing-comma scan only runs when a
+ * closing brace or bracket is reached OUTSIDE a string — so a comma inside a string
+ * value is always protected by its own closing quote.
+ */
+export function stripJsonc(src: string): string {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i] as string;
+    if (c === '"') {
+      out += c;
+      i++;
+      while (i < src.length) {
+        const d = src[i] as string;
+        out += d;
+        i++;
+        if (d === "\\") {
+          if (i < src.length) { out += src[i] as string; i++; }
+        } else if (d === '"') break;
+      }
+      continue;
+    }
+    if (c === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && src[i + 1] === "*") {
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    if (c === "}" || c === "]") {
+      let j = out.length;
+      while (j > 0 && /\s/.test(out[j - 1] as string)) j--;
+      if (j > 0 && out[j - 1] === ",") out = out.slice(0, j - 1);
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const isSafeInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
+
+interface LeafSpec { min?: number; max?: number; bool?: true }
+
+const SPEC: Record<string, Record<string, LeafSpec>> = {
+  notice: { enabled: { bool: true }, maxItems: { min: 1 }, maxSubjectChars: { min: 1 } },
+  message: { maxBodyChars: { min: 200, max: 8000 }, maxSubjectChars: { min: 40 } },
+  archive: { enabled: { bool: true }, minDormantDays: { min: 1 } },
+};
+
+/**
+ * Validate and recursively merge a parsed config object over the computed defaults.
+ * Any type or range violation invalidates the WHOLE file rather than partially
+ * applying it (§9.2). Unknown keys at any depth warn with their dotted path.
+ */
+export function mergeConfig(parsed: unknown, warn: (m: string) => void): LoadedConfig {
+  if (!isPlainObject(parsed)) throw fail("VALIDATION", "isc.jsonc must contain a JSON object");
+  const values: ConfigValues = {
+    notice: { ...DEFAULT_VALUES.notice },
+    message: { ...DEFAULT_VALUES.message },
+    archive: { ...DEFAULT_VALUES.archive },
+  };
+
+  let explicitRoot: string | null = null;
+  if ("root" in parsed) {
+    const r = parsed.root;
+    if (typeof r !== "string" || r.length === 0 || !isAbsolute(r)) {
+      throw fail("VALIDATION", "config 'root' must be a nonempty absolute path string", { key: "root" });
+    }
+    explicitRoot = resolve(r);
+  }
+
+  for (const key of Object.keys(parsed)) {
+    if (key === "root") continue;
+    const group = SPEC[key];
+    if (!group) { warn(`isc: ignoring unknown configuration key '${key}'`); continue; }
+    const supplied = parsed[key];
+    if (!isPlainObject(supplied)) throw fail("VALIDATION", `config '${key}' must be an object`, { key });
+    for (const leaf of Object.keys(supplied)) {
+      const rule = group[leaf];
+      if (!rule) { warn(`isc: ignoring unknown configuration key '${key}.${leaf}'`); continue; }
+      const v = supplied[leaf];
+      const dotted = `${key}.${leaf}`;
+      if (rule.bool) {
+        if (typeof v !== "boolean") throw fail("VALIDATION", `config '${dotted}' must be a boolean`, { key: dotted });
+      } else {
+        if (!isSafeInt(v)) throw fail("VALIDATION", `config '${dotted}' must be a safe integer`, { key: dotted });
+        if (rule.min !== undefined && v < rule.min) {
+          throw fail("VALIDATION", `config '${dotted}' must be at least ${rule.min}`, { key: dotted, value: v });
+        }
+        if (rule.max !== undefined && v > rule.max) {
+          throw fail("VALIDATION", `config '${dotted}' must be at most ${rule.max}`, { key: dotted, value: v });
+        }
+      }
+      (values as unknown as Record<string, Record<string, unknown>>)[key]![leaf] = v;
+    }
+  }
+  return { values, explicitRoot, present: true };
+}
+
+/** Load `isc.jsonc`. An absent file yields computed defaults; the CLI never creates it (§9). */
+export async function loadConfig(warn: (m: string) => void, path = configPath()): Promise<LoadedConfig> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch {
+    return { values: { notice: { ...DEFAULT_VALUES.notice }, message: { ...DEFAULT_VALUES.message }, archive: { ...DEFAULT_VALUES.archive } }, explicitRoot: null, present: false };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripJsonc(text));
+  } catch (err) {
+    throw fail("VALIDATION", `isc.jsonc is not valid JSONC: ${(err as Error).message}`, { path });
+  }
+  return mergeConfig(parsed, warn);
+}
+
+/** The file the PLUGIN creates when none exists (§9). `root` is written resolved and absolute. */
+export function renderConfigFile(root: string): string {
+  const d = DEFAULT_VALUES;
+  return `{
+  // Absolute centralized ISC root; edit this value to relocate storage
+  "root": ${JSON.stringify(root)},
+
+  // Ephemeral unread notice injected each turn until read
+  "notice": { "enabled": ${d.notice.enabled}, "maxItems": ${d.notice.maxItems}, "maxSubjectChars": ${d.notice.maxSubjectChars} },
+
+  // Agent-input admission guards: body 200..8000, subject-family minimum 40
+  "message": { "maxBodyChars": ${d.message.maxBodyChars}, "maxSubjectChars": ${d.message.maxSubjectChars} },
+
+  // Archive jobs only after structural completion plus dormancy
+  "archive": { "enabled": ${d.archive.enabled}, "minDormantDays": ${d.archive.minDormantDays} }
+}
+`;
+}

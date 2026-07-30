@@ -176,6 +176,10 @@ export function generateCorpus(): CorpusCase[] {
     log({ kind: "job_open", ts: TS, by: A }, jobOpen()),
   );
   add(
+    "duplicate JSON member names use JSON.parse last value",
+    `{"seq":99,"seq":1,"kind":"job_open","ts":"${TS}","by":"${A}"}\n`,
+  );
+  add(
     "shape-invalid MAX_SAFE reservation blocks all lower later records",
     log(
       { seq: Number.MAX_SAFE_INTEGER, kind: "join", ts: TS, by: A },
@@ -220,6 +224,10 @@ export function generateCorpus(): CorpusCase[] {
   add(
     "unknown fields on job_open accepted and sorted",
     log(jobOpen(1, { zebra: 1, alpha: { nested: true } })),
+  );
+  add(
+    "unknown non-ASCII field names use deterministic ordering",
+    log(jobOpen(1, { "éclair": 1, "Ωmega": 2, apple: 3 })),
   );
   add(
     "unknown field on join accepted",
@@ -295,6 +303,15 @@ export function generateCorpus(): CorpusCase[] {
   add(
     "dismiss above preceding event high-water",
     log(jobOpen(), join(2, A), dismiss(3, A, 3)),
+  );
+  add(
+    "dismiss may advance through malformed reserved high-water",
+    log(
+      jobOpen(),
+      join(2, A),
+      { seq: 10, kind: "message", ts: TS, by: A, body: "missing group and tag" },
+      dismiss(11, A, 10),
+    ),
   );
   add(
     "message by departed session",
@@ -561,7 +578,15 @@ export function generateCorpus(): CorpusCase[] {
   );
   add("timestamp positive fourteen offset", log(jobOpen(1, { ts: "2026-07-30T12:00:00.000+14:00" })));
   add("timestamp negative twelve offset", log(jobOpen(1, { ts: "2026-07-30T12:00:00.000-12:00" })));
+  add(
+    "timestamps with differing extreme offsets in one log",
+    log(
+      jobOpen(1, { ts: "2026-07-30T12:00:00.000+14:00" }),
+      join(2, A, ["main"], 1, { ts: "2026-07-29T12:00:00.000-12:00" }),
+    ),
+  );
   add("timestamp semantically invalid February 30", log(jobOpen(1, { ts: "2026-02-30T12:00:00.000+00:00" })));
+  add("timestamp proleptic year zero", log(jobOpen(1, { ts: "0000-02-29T12:00:00.000+00:00" })));
   add("timestamp valid leap day", log(jobOpen(1, { ts: "2024-02-29T23:59:59.999+00:00" })));
   add("timestamp invalid non-leap February 29", log(jobOpen(1, { ts: "2025-02-29T00:00:00.000+00:00" })));
   add("timestamp offset beyond fourteen rejected", log(jobOpen(1, { ts: "2026-07-30T12:00:00.000+14:01" })));
@@ -590,6 +615,7 @@ export function generateCorpus(): CorpusCase[] {
   // Additional known-field and cross-field shape boundaries.
   add("job_open empty title rejected", log(jobOpen(1, { title: "" })));
   add("job_open whitespace title accepted", log(jobOpen(1, { title: " " })));
+  add("job_open escaped lone surrogate title", log(jobOpen(1, { title: "\uD800" })));
   add("join missing groups rejected", log(jobOpen(), without(join(2, A), "groups")));
   add("join missing start_at rejected", log(jobOpen(), without(join(2, A), "start_at")));
   add("join start_at zero rejected", log(jobOpen(), join(2, A, ["main"], 0)));

@@ -1,0 +1,211 @@
+/**
+ * Root resolution, project namespaces, job addressing, and the live-job predicate.
+ * SPEC-ISC v0.5 §5 (storage model), §6.1 (root resolution).
+ *
+ * The live-job predicate is implemented ONCE here because root status, the plugin
+ * scan, archive selection and every explicit command consume it and must agree (§5).
+ * Each surface renders a failure differently, so the predicate returns a reason
+ * rather than choosing an exit symbol.
+ */
+import { readdir, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { fail } from "./errors.js";
+import { run } from "./exec.js";
+import { isValidJobId, isValidProject } from "./model.js";
+import { type JobState, replayFile } from "./replay.js";
+
+export interface JobAddress {
+  /** Normalized absolute live-job directory path. */
+  dir: string;
+  project: string;
+  id: string;
+  /** `<project>/<id>` (§5). */
+  canonical: string;
+}
+
+export interface GitRoots {
+  mainRoot: string;
+  defaultRoot: string;
+}
+
+/**
+ * Derive the main repository root and the centralized default root (§6.1 step 4).
+ *
+ * `git rev-parse --show-toplevel` cannot be used: it returns a LINKED WORKTREE's root
+ * and so supplies neither the shared default root nor a stable project namespace.
+ * `--git-common-dir` resolves to the main repository's `.git` from every linked
+ * worktree, which is what makes worktrees of one repository share both values.
+ */
+export async function deriveGitRoots(cwd: string): Promise<GitRoots> {
+  const r = await run("git", ["rev-parse", "--git-common-dir"], cwd);
+  if (r.missing || r.code !== 0 || r.stdout.trim().length === 0) {
+    throw fail("NOT_FOUND", "ISC root derivation requires a Git repository; run from one or supply --root/ISC_ROOT", { cwd });
+  }
+  // The output may legally be relative (commonly ".git"); resolve against invocation cwd.
+  const commonDir = resolve(cwd, r.stdout.trim());
+  const mainRoot = dirname(commonDir);
+  return { mainRoot, defaultRoot: join(dirname(mainRoot), ".isc") };
+}
+
+/** The caller namespace is the EXACT basename of the main repository root; never sanitized (§5). */
+export function projectFromMainRoot(mainRoot: string): string {
+  const name = basename(mainRoot);
+  if (!isValidProject(name)) {
+    throw fail("VALIDATION", `repository basename '${name}' is not a valid ISC project name`, { project: name });
+  }
+  return name;
+}
+
+export interface ResolverInput {
+  cwd: string;
+  rootFlag?: string | null;
+  envRoot?: string | null;
+  configRoot?: string | null;
+}
+
+export interface Resolver {
+  root(): Promise<string>;
+  callerProject(): Promise<string>;
+  job(arg: string): Promise<JobAddress>;
+}
+
+/**
+ * Root precedence, in this exact order (§6.1): `--root`, nonempty absolute `ISC_ROOT`,
+ * the config `root` key, then the computed central default. The selected value is
+ * normalized to an absolute path and need not exist. Git derivation is performed at
+ * most once and only when actually required.
+ */
+export function createResolver(input: ResolverInput): Resolver {
+  let git: Promise<GitRoots> | null = null;
+  const gitRoots = () => (git ??= deriveGitRoots(input.cwd));
+
+  const root = async (): Promise<string> => {
+    if (input.rootFlag != null) {
+      if (!isAbsolute(input.rootFlag)) throw fail("VALIDATION", "--root must be an absolute path", { root: input.rootFlag });
+      return resolve(input.rootFlag);
+    }
+    const env = input.envRoot;
+    if (env != null && env.length > 0 && isAbsolute(env)) return resolve(env);
+    if (input.configRoot != null) return input.configRoot;
+    return (await gitRoots()).defaultRoot;
+  };
+
+  const callerProject = async (): Promise<string> => projectFromMainRoot((await gitRoots()).mainRoot);
+
+  const job = async (arg: string): Promise<JobAddress> => {
+    // An absolute --job bypasses root and namespace resolution entirely (§6.1).
+    if (isAbsolute(arg)) {
+      const dir = resolve(arg);
+      const id = basename(dir);
+      const project = basename(dirname(dir));
+      if (!isValidJobId(id)) throw fail("VALIDATION", `job path basename '${id}' is not a valid job ID`, { job: arg });
+      if (!isValidProject(project)) throw fail("VALIDATION", `job path parent '${project}' is not a valid project name`, { job: arg });
+      return { dir, project, id, canonical: `${project}/${id}` };
+    }
+    const slash = arg.indexOf("/");
+    if (slash >= 0) {
+      const project = arg.slice(0, slash);
+      const id = arg.slice(slash + 1);
+      if (!isValidProject(project)) throw fail("VALIDATION", `'${project}' is not a valid project name`, { job: arg });
+      if (!isValidJobId(id)) throw fail("VALIDATION", `'${id}' is not a valid job ID`, { job: arg });
+      const r = await root();
+      return { dir: join(r, project, id), project, id, canonical: `${project}/${id}` };
+    }
+    if (!isValidJobId(arg)) throw fail("VALIDATION", `'${arg}' is not a valid job ID`, { job: arg });
+    // Local addressing still needs the common-.git derivation for the caller namespace.
+    const [r, project] = [await root(), await callerProject()];
+    return { dir: join(r, project, arg), project, id: arg, canonical: `${project}/${arg}` };
+  };
+
+  return { root, callerProject, job };
+}
+
+export type LiveJobResult = { ok: true; state: JobState } | { ok: false; reason: string };
+
+async function isReadableFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The live-job predicate (§5): an unarchived direct child whose name is a valid job
+ * ID, whose `events.jsonl` and `plan.md` are readable regular files, and whose log
+ * contains an accepted `job_open` plus a LATER accepted founding `join` by that
+ * record's creator identity with `start_at:1` and `main` in its groups.
+ *
+ * "Creator identity" is compared as the FULL stored UUID. §5.2 enumerates the
+ * comparisons that use the session component alone — membership, cursor,
+ * authorship-exclusion and HOLD/RELEASE — and this predicate is not among them.
+ * `init` writes both records in one append, so the readings never differ for a
+ * conforming writer; they differ only for an externally edited log.
+ */
+export async function checkLiveJob(dir: string): Promise<LiveJobResult> {
+  if (!isValidJobId(basename(dir))) return { ok: false, reason: "directory name is not a valid job ID" };
+  try {
+    if (!(await stat(dir)).isDirectory()) return { ok: false, reason: "path is not a directory" };
+  } catch {
+    return { ok: false, reason: "job directory does not exist" };
+  }
+  if (!(await isReadableFile(join(dir, "events.jsonl")))) return { ok: false, reason: "events.jsonl is missing or not a readable regular file" };
+  if (!(await isReadableFile(join(dir, "plan.md")))) return { ok: false, reason: "plan.md is missing or not a readable regular file" };
+
+  const state = await replayFile(join(dir, "events.jsonl"));
+  const open = state.openRecord;
+  if (!open) return { ok: false, reason: "log contains no accepted job_open record" };
+  const founding = state.events.find(
+    (e) => e.kind === "join" && e.seq > open.seq && e.by === open.by && e.start_at === 1 && (e.groups ?? []).includes("main"),
+  );
+  if (!founding) return { ok: false, reason: "log contains no accepted founding join by the job creator with start_at 1" };
+  return { ok: true, state };
+}
+
+export interface JobDirRef {
+  project: string;
+  id: string;
+  dir: string;
+}
+
+/**
+ * Enumerate candidate job directories under a root, excluding every `_archive`.
+ * An absent root is an empty successful no-op that creates nothing (§6.1, §8.3).
+ * Invalid direct-child NAMES are logged and skipped here; directories with valid
+ * names that fail the live-job predicate are the caller's to report.
+ */
+export async function enumerateJobDirs(root: string, log: (m: string) => void): Promise<JobDirRef[]> {
+  const out: JobDirRef[] = [];
+  let projects;
+  try {
+    projects = await readdir(root, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const pe of projects) {
+    if (!pe.isDirectory()) continue;
+    if (!isValidProject(pe.name)) {
+      log(`isc: skipping '${join(root, pe.name)}': not a valid project namespace name`);
+      continue;
+    }
+    const pdir = join(root, pe.name);
+    let jobs;
+    try {
+      jobs = await readdir(pdir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const je of jobs) {
+      if (!je.isDirectory() || je.name === "_archive") continue;
+      if (!isValidJobId(je.name)) {
+        log(`isc: skipping '${join(pdir, je.name)}': not a valid job ID`);
+        continue;
+      }
+      out.push({ project: pe.name, id: je.name, dir: join(pdir, je.name) });
+    }
+  }
+  return out;
+}
+
+export const archiveDirOf = (jobDir: string): string => join(dirname(jobDir), "_archive");
+export const archivePathOf = (jobDir: string): string => join(archiveDirOf(jobDir), `${basename(jobDir)}.tar.gz`);

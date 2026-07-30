@@ -77,6 +77,30 @@ export const RE_TS =
 export function isValidJobId(s: string): boolean {
   return RE_JOB_ID.test(s) && !RE_RESERVED_DEVICE.test(s);
 }
+
+/**
+ * Full event-timestamp validity: the §5.1 lexical grammar PLUS semantic calendar
+ * validity, so `2026-02-30` is rejected even though it matches the pattern.
+ *
+ * §6.4 lists "semantic calendar validity" among the relations the runtime enforces
+ * beyond the schema, and — unlike the neighbouring entries it explicitly scopes to
+ * "new command input" — leaves it unqualified. Since §6.4's event definitions also
+ * govern `--json` OUTPUT, a replay that admitted an impossible date would emit
+ * schema-conforming but semantically invalid output, and would push a `Date.parse`
+ * NaN into `--since`, last-activity ordering and archive dormancy. Rejecting at the
+ * shape boundary contains that damage, which is what tolerant reading is for.
+ *
+ * Years are proleptic Gregorian; year 0000 is divisible by 400 and therefore a leap year.
+ */
+export function isValidTs(ts: string): boolean {
+  if (!RE_TS.test(ts)) return false;
+  const y = Number(ts.slice(0, 4));
+  const m = Number(ts.slice(5, 7));
+  const d = Number(ts.slice(8, 10));
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return d <= (daysInMonth[m - 1] as number);
+}
 export const isValidProject = (s: string): boolean => RE_PROJECT.test(s);
 export const isValidUuid = (s: string): boolean => RE_UUID.test(s);
 export const isValidSession = (s: string): boolean => RE_SESSION.test(s);
@@ -137,11 +161,10 @@ export type ShapeResult =
 /**
  * Validate one parsed JSON object against §5.1 after unknown fields are ignored (§5.2).
  *
- * `ts` is checked LEXICALLY only. §5.2 defines shape validity over "required fields,
- * types, lexical forms, and sequence bounds"; semantic calendar validity is a runtime
- * relation §6.4 assigns to command input. A conforming writer only ever emits real
- * instants, so the readings differ only for externally mutated files, where tolerant
- * reading is the governing principle.
+ * Two constraints here go beyond what §6.4's JSON Schema can express, and both are
+ * applied at REPLAY rather than only at write admission, because §6.4's event
+ * definitions also govern `--json` output: `tag === tag.toUpperCase()` over the full
+ * Unicode value, and semantic calendar validity of `ts` (see `isValidTs`).
  */
 export function validateShape(o: Record<string, unknown>): ShapeResult {
   const unknown = Object.keys(o).filter((k) => !VOCABULARY.has(k)).sort();
@@ -150,7 +173,7 @@ export function validateShape(o: Record<string, unknown>): ShapeResult {
   if (!isSafeSeq(o.seq)) return fail("seq is not a safe integer in 1..Number.MAX_SAFE_INTEGER");
   if (typeof o.kind !== "string" || !KINDS.includes(o.kind as Kind)) return fail("kind is not one of the seven event kinds");
   const kind = o.kind as Kind;
-  if (typeof o.ts !== "string" || !RE_TS.test(o.ts)) return fail("ts does not match the event timestamp grammar");
+  if (typeof o.ts !== "string" || !isValidTs(o.ts)) return fail("ts is not a valid event timestamp");
   if (typeof o.by !== "string" || !isValidUuid(o.by)) return fail("by is not a valid ISC UUID");
 
   const allowed = new Set<string>([...COMMON, ...KIND_FIELDS[kind]]);
