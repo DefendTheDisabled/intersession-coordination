@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Test scratch roots (tests create isolated ISC roots under here)
+tests/.tmp/
+
+# Windows reserved device names (breaks OpenCode snapshot system)
+nul
+con
+aux
+prn
+com[1-9]
+lpt[1-9]

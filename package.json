@@ -1,0 +1,20 @@
+{
+  "name": "isc",
+  "version": "0.1.0",
+  "description": "InterSession Coordination - peer coordination between parallel OpenCode sessions through a shared plan and a notified append-only message log",
+  "type": "module",
+  "main": "src/plugin-entry.ts",
+  "private": true,
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit",
+    "isc": "bun run src/cli/isc.ts",
+    "lines": "bun run scripts/measure-lines.ts"
+  },
+  "devDependencies": {
+    "@opencode-ai/plugin": "^1.18.10",
+    "@types/bun": "latest",
+    "ajv": "^8.17.1",
+    "typescript": "^5.7.0"
+  }
+}
