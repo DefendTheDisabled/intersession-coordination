@@ -19,6 +19,7 @@ import { configPath, type IscConfig, loadConfig, renderConfigFile } from "../cor
 import { IscError } from "../core/errors.js";
 import { tsToInstant } from "../core/model.js";
 import { archivePathOf, checkLiveJob, deriveGitRoots, enumerateJobDirs } from "../core/paths.js";
+import { installTemplates } from "./installer.js";
 
 const exists = async (p: string): Promise<boolean> => {
   try { await access(p); return true; } catch { return false; }
@@ -89,6 +90,14 @@ export function resolveSessionId(messages: HostMessage[]): string | null {
 export const iscPlugin = async (input: PluginInputLike): Promise<Record<string, unknown>> => {
   const { renderNotice, scanRoot } = await import("./notice.js");
   const cliPath = fileURLToPath(new URL("../cli/isc.ts", import.meta.url));
+
+  // Deploy the agent-facing skill first, and deliberately OUTSIDE the configuration
+  // block (§13.1). ISC registers zero tools, so the skill is its entire agent-facing
+  // surface — a malformed isc.jsonc must not be able to leave it uninstalled.
+  for (const r of installTemplates()) {
+    if (r.action === "failed") log(`isc: could not install ${r.target}: ${r.error}`);
+    else if (r.action !== "skipped") log(`isc: ${r.action} ${r.target}`);
+  }
 
   let cfg: IscConfig | null = null;
   try {

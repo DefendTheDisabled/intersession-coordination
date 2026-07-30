@@ -19,7 +19,6 @@
  * from the template rather than edited in place.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -61,11 +60,13 @@ const body = extractAppendixB(specText);
 const physicalLines = body.split("\n").length - 1;
 
 if (process.argv.includes("--install")) {
-  const xdg = process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config");
-  const dest = join(xdg, "opencode", "skills", "sub-intersession-coordination", "SKILL.md");
-  await mkdir(dirname(dest), { recursive: true });
-  await writeFile(dest, body, "utf8");
-  console.log(`isc: installed ${dest} (${physicalLines} physical lines)`);
+  // Delegates to the SAME installer the plugin runs at initialization, so there is
+  // exactly one installation implementation. This mode exists for CI and manual
+  // verification; the plugin is the normal path and needs no manual step.
+  const { installTemplates } = await import("../src/plugin/installer.js");
+  for (const r of installTemplates()) {
+    console.log(`isc: ${r.action} ${r.target}${r.error ? ` — ${r.error}` : ""}`);
+  }
 } else if (process.argv.includes("--check")) {
   let current: string;
   try {
