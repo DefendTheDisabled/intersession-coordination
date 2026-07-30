@@ -630,7 +630,13 @@ async function cmdClose(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
     if (job.state.closed) {
       const closeSeq = job.state.closeSeq;
       const head = await headHasCloseSeq(addr.dir, closeSeq);
-      if (head === "unavailable") { emit(`already closed at seq ${closeSeq}; git unavailable`); return; }
+      if (head === "unavailable") {
+        // §10.5 requires one stderr warning per AFFECTED INVOCATION. headHasCloseSeq
+        // has no warn channel, so the obligation is discharged here.
+        warn(`isc: job-local Git is unavailable for ${addr.canonical}; skipping the close recovery snapshot`);
+        emit(`already closed at seq ${closeSeq}; git unavailable`);
+        return;
+      }
       if (head === "present") { emit(`already closed at seq ${closeSeq}; git already-committed`); return; }
       await commitBoundary(addr.dir, `ISC close: ${addr.canonical}`, [`ISC-UUID: ${me.by}`], warn);
       emit(`already closed at seq ${closeSeq}; git committed-recovery`);
@@ -693,6 +699,13 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
     try {
       done.push(await archiveJob(c.dir, days, warn));
     } catch (err) {
+      // A concurrent initialization-time archiver may have completed this
+      // transition first. Once it has, the job is no longer live, and §10.2 makes
+      // that a SUCCESSFUL SKIP rather than an error that aborts the batch.
+      if (err instanceof IscError && err.code === "NOT_FOUND") {
+        warn(`isc: skipping ${c.canonical}: already archived by a concurrent pass`);
+        continue;
+      }
       // Earlier successes remain committed and are named on stderr; the buffered
       // stdout is discarded by the nonzero exit path (§6.3.12).
       for (const d of done) warn(`isc: archived ${d}`);

@@ -214,10 +214,25 @@ describe("terminal archive eligibility (§10, AC17)", () => {
     expect(evaluateEligibility(replay(terminalLog(5)), 1).eligible).toBe(true);
   });
 
+  /**
+   * Both guards are defensive: replay only ever sets `lastActivityTs` from an accepted
+   * record, and `isValidTs` rejects an impossible calendar date at shape validation. They
+   * are kept because this value authorizes deleting live bytes, and the states are
+   * therefore constructed directly.
+   *
+   * Worth recording, because it is NOT what `model.ts` documents: `Date.parse` does not
+   * return NaN for an impossible date. Under Bun 1.3.5 it silently ROLLS OVER an
+   * out-of-range day — `2026-02-30…` parses to 2026-03-02 and `2026-04-31…` to
+   * 2026-05-01 — and only an out-of-range month yields NaN. `isValidTs`'s calendar check
+   * is consequently the sole thing standing between an impossible date and a wrong
+   * instant, for every RE_TS-shaped string.
+   */
   test("an undateable last activity is conservatively ineligible rather than maximally old", () => {
     const state = replay(terminalLog(500));
     expect(evaluateEligibility({ ...state, lastActivityTs: null }, 1).eligible).toBe(false);
-    expect(evaluateEligibility({ ...state, lastActivityTs: "2026-02-30T00:00:00.000-06:00" }, 1).eligible).toBe(false);
+    expect(evaluateEligibility({ ...state, lastActivityTs: null }, 1).reason).toMatch(/no valid record to date/);
+    expect(evaluateEligibility({ ...state, lastActivityTs: "whenever" }, 1).eligible).toBe(false);
+    expect(evaluateEligibility({ ...state, lastActivityTs: "whenever" }, 1).reason).toMatch(/not a parseable instant/);
   });
 
   test("a clock-skewed future last activity is ineligible", () => {
@@ -298,10 +313,10 @@ describe("archive and restore round trip (§10.1-§10.3, AC16)", () => {
     expect(await exists(join(dir, "sub", ".lock"))).toBe(false);
     expect(await exists(join(dir, ".plan.md.isc-tmp-1a2b"))).toBe(false);
 
-    const log = await new Promise<string>((res) =>
+    const history = await new Promise<string>((res) =>
       execFile("git", [`--git-dir=${join(dir, ".git")}`, "log", "--format=%s"], { windowsHide: true }, (_e, so) => res(String(so))),
     );
-    expect(log.trim()).toBe("ISC close: proj/job-a");
+    expect(history.trim()).toBe("ISC close: proj/job-a");
   });
 });
 

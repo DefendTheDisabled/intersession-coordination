@@ -16,8 +16,12 @@ export function run(file: string, args: string[], cwd?: string): Promise<RunResu
   return new Promise((resolve) => {
     execFile(file, args, { cwd, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
       const e = err as NodeJS.ErrnoException | null;
+      // On a spawn failure `err.code` is a STRING errno such as "ENOENT", not an exit
+      // status, so it must never be surfaced as `code`. Callers distinguish absence
+      // through `missing`; everything else reports a real nonzero status.
+      const raw: unknown = e ? (e as unknown as { code?: unknown }).code : 0;
       resolve({
-        code: e ? ((e as unknown as { code?: number }).code as number) ?? 1 : 0,
+        code: typeof raw === "number" ? raw : e ? 1 : 0,
         stdout: String(stdout),
         stderr: String(stderr),
         missing: e?.code === "ENOENT",

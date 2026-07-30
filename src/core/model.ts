@@ -240,8 +240,14 @@ export function nowTs(d: Date = new Date()): string {
 }
 
 /**
- * Parse an event timestamp to an instant. Returns NaN for a lexically valid but
- * semantically impossible calendar date (e.g. 2026-02-30), which stored-record shape
- * validity tolerates; comparison sites decide conservatively.
+ * Parse an event timestamp to an instant.
+ *
+ * CAUTION: this does NOT reject impossible calendar dates. `Date.parse` ROLLS OVER —
+ * `2026-02-30T…` yields March 2 and `2026-04-31T…` yields May 1, not NaN — and
+ * `RE_TS` already bars months above 12, so no RE_TS-shaped string ever parses to NaN.
+ * `isValidTs` is therefore the sole barrier between an impossible date and a silently
+ * wrong instant. Every caller must validate with `isValidTs` before comparing;
+ * stored records are already gated by `validateShape`, and `--since` is gated at
+ * admission.
  */
 export const tsToInstant = (ts: string): number => Date.parse(ts);

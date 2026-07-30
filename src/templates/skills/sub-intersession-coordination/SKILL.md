@@ -29,7 +29,7 @@ Interlink and ISC compose: interlink can *launch* a peer session, ISC coordinate
 
 `init` and `join` always require your full ISC UUID: `--uuid <agent>@<originating-project>:<session-id>`. The project component identifies where you come from, not necessarily where the job lives. If `ISC_CLI` is unset, invoke `bun run <ISC-package-root>/src/cli/isc.ts <command>` and supply explicit identity where required. Post-join `write`, `list`, **every** `read`, `dismiss`, `leave`, `close`, `edit`, and `edit-done` take `--uuid <full-uuid-or-session-id>`. Only `status`, `view`, `watch`, `archive`, and `restore` never take identity.
 
-**Find the job.** `isc status` with no `--job` lists every job under the root with its project namespace — use it when you do not know which project hosts your job. Then `--job <id>` addresses your own project's namespace, and `--job <project>/<id>` addresses another's. `isc status --job <project>/<id>` reports its resolved absolute directory; use that tool-output path for ordinary file operations.
+**Find the job.** `isc status` with no `--job` lists every live job under the root with its project namespace — use it when you do not know which project hosts your job. Then `--job <id>` addresses your own project's namespace, and `--job <project>/<id>` addresses another's. `isc status --job <project>/<id>` reports its resolved absolute directory; use that tool-output path for ordinary file operations.
 
 Jobs live at `<root>/<hosting-project>/<job-id>/`. `events.jsonl` is append-only and only ISC writes it; `plan.md` and other protocol markdown are edited with ordinary tools under the gate below. `.git/` is recovery history, not coordination authority.
 
@@ -136,7 +136,7 @@ Lead with the tag. Put the decision or blocker in the **subject** — a peer who
 
 When a matter genuinely needs depth, write a relay file and post its path (load `/sub-relay-files` first). Do not paste reports into coordination messages, and do not make durable relay artifacts the default path for transient traffic.
 
-Post `--tag FRICTION` when coordination costs you something — a message you missed, something you could not say cleanly, a moment you had to guess. At job close these become a revision list drawn from use.
+Post `--tag FRICTION` when coordination costs you something — a message you missed, something you could not say cleanly, a moment you had to guess. Nothing collects them for you: run `isc list --tag FRICTION` before closing. They are the raw material for revising ISC itself.
 
 **When coordination cannot resolve it**, post `--tag USER` **and tell the user directly in your session return.** Your peer holds no authority you lack, and the log alone will not reach the user in time.
 
