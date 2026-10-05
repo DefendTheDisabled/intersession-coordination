@@ -1,9 +1,14 @@
 /**
- * ISC plugin — SPEC-ISC v0.5 §8, §9 (creation side), §10.4.
+ * ISC plugin — SPEC-ISC v0.6 §8, §9 (creation side), §10.4.
  *
  * REGISTERS ZERO TOOLS. A requirement, not a default (§8): agents learn ISC by
  * loading the skill, which teaches the CLI, so non-participating sessions incur no
  * ISC tool surface or prompt-token cost.
+ *
+ * Two notice deliveries. Request-only (§8.2–§8.5): a notice appended to each model
+ * request while messages are unread, never saved. Stored (§8.6): when the transform
+ * input says the serving model refuses request-only notices, one notice per new
+ * unread arrival is stored in session history through the host's notice writer.
  *
  * Host dependency is pinned at OpenCode commit a818d0ee3751939061b83b4ba34ca4daed0d1636
  * (§8.1). The constructed notice message is deliberately NARROWER than the declared
@@ -20,6 +25,7 @@ import { IscError } from "../core/errors.js";
 import { tsToInstant } from "../core/model.js";
 import { archivePathOf, checkLiveJob, deriveGitRoots, enumerateJobDirs } from "../core/paths.js";
 import { installTemplates } from "./installer.js";
+import { isCovered, type NoticeStoreRequest, noticeKey, readTransformInput, unreadSet } from "./stored-notice.js";
 
 const exists = async (p: string): Promise<boolean> => {
   try { await access(p); return true; } catch { return false; }
@@ -127,8 +133,21 @@ export const iscPlugin = async (input: PluginInputLike): Promise<Record<string, 
 
   /** Sessions whose immediately following transform must inject nothing (§8.2). */
   const suppressNextTransform = new Set<string>();
+  /** Per session, the unread set ISC's last stored notice covered in this process (§8.6). */
+  const announced = new Map<string, Set<string>>();
 
   return {
+    // §8.6 (5): `/undo` deletes messages one by one and publishes `message.removed` for
+    // each. A deleted notice frees its key, so forget what was announced and let the
+    // key decide. The host neither awaits nor catches this hook: it does its work
+    // before any await, and optional chaining keeps it from throwing.
+    event: async (hookInput: { event?: { type?: unknown; properties?: { sessionID?: unknown } } }): Promise<void> => {
+      const e = hookInput?.event;
+      if (e?.type === "message.removed" && typeof e.properties?.sessionID === "string") {
+        announced.delete(e.properties.sessionID);
+      }
+    },
+
     "shell.env": async (
       hookInput: { cwd: string; sessionID?: string; callID?: string },
       output: { env: Record<string, string> },
@@ -148,7 +167,7 @@ export const iscPlugin = async (input: PluginInputLike): Promise<Record<string, 
     },
 
     "experimental.chat.messages.transform": async (
-      _hookInput: unknown,
+      hookInput: unknown,
       output: { messages: HostMessage[] },
     ): Promise<void> => {
       // Hook exceptions propagate to the host and can affect the session. Containing
@@ -156,6 +175,33 @@ export const iscPlugin = async (input: PluginInputLike): Promise<Record<string, 
       // source finding — it is NOT a stated SPEC contract.
       try {
         if (!cfg || !cfg.notice.enabled) return;
+        const host = readTransformInput(hookInput);
+        if (host.refuse) {
+          // Stored delivery (§8.6). Never touches output.messages: the host would
+          // undo an undeclared addition before the request is sent (CP-ctx-065 H8).
+          const sessionID = host.sessionID;
+          if (typeof sessionID !== "string" || sessionID.length === 0) {
+            log("isc: transform skipped: the transform input carries no session ID");
+            return;
+          }
+          if (suppressNextTransform.has(sessionID)) {
+            suppressNextTransform.delete(sessionID);
+            return;
+          }
+          const jobs = await scanRoot(cfg.root, sessionID, log);
+          const unread = unreadSet(jobs);
+          if (unread.size === 0 || isCovered(unread, announced.get(sessionID))) return;
+          // A missing writer throws here and is logged below; only a stored or
+          // already-existing notice counts as announced, so anything else leaves
+          // the notice due at the next model call. No retry or other handling.
+          const result: unknown = await (host.store as (r: NoticeStoreRequest) => Promise<unknown>)({
+            producer: "isc", key: noticeKey(unread), text: renderNotice(jobs, cfg.notice),
+          });
+          if (result === "stored" || result === "existing") announced.set(sessionID, unread);
+          return;
+        }
+
+        // Request-only delivery, unchanged from v0.5.
         const messages = output?.messages;
         const sessionID = resolveSessionId(messages);
         if (sessionID === null) {

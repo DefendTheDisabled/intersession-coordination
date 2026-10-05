@@ -47,7 +47,7 @@ isc join --job <id> --uuid <agent>@<project>:<session> [--groups a,b] [--start n
 
 > **Would my peer do something different if they knew this?**
 
-If no, don't post. An unread notice re-injects into an **active** peer's context every turn until read, so a needless message costs them repeatedly. Silence is cheap; noise is not.
+If no, don't post. Your message lands in an **active** peer's context, where a needless one keeps costing them. Silence is cheap; noise is not.
 
 ### Who receives what
 

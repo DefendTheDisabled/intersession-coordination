@@ -136,10 +136,10 @@ describe("§8.5 policy functions, tested directly", () => {
 });
 
 describe("plugin surface (§8)", () => {
-  test("registers ZERO tools and exposes exactly the three §8.1 hooks", async () => {
+  test("registers ZERO tools and exposes exactly the four §8.1 hooks", async () => {
     const hooks = await loadPlugin();
     expect(Object.keys(hooks).sort()).toEqual([
-      "experimental.chat.messages.transform", "experimental.session.compacting", "shell.env",
+      "event", "experimental.chat.messages.transform", "experimental.session.compacting", "shell.env",
     ]);
     expect("tool" in hooks).toBe(false);
     for (const k of Object.keys(hooks)) expect(typeof hooks[k]).toBe("function");
