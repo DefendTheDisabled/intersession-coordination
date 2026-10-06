@@ -270,6 +270,16 @@ describe("T6 key determinism (§8.6 (4))", () => {
     expect(noticeKey(unreadSet([j1, j2]))).toBe("unread:bebd22695f88f8e16bc19010eddce9abe73013c55f336f18f6745f12f1a743ee");
   });
 
+  test("mixed-case project names pin code-unit order, not locale collation", () => {
+    // Independently computed: SHA-256 of "Zeta/j1#4\nalpha/j2#10". "Z" (U+005A) sorts
+    // before "a" (U+0061) by code unit; localeCompare would put "alpha" first.
+    const zeta = { canonical: "Zeta/j1", unread: [ev(4)], closed: false, lastActivity: ts(1) };
+    const alpha = { canonical: "alpha/j2", unread: [ev(10)], closed: false, lastActivity: ts(2) };
+    const expected = "unread:da5ff5515fd4219711979b7dc24904ad61846169691cbf99d0583df51fb1ff5f";
+    expect(noticeKey(unreadSet([alpha, zeta]))).toBe(expected);
+    expect(noticeKey(unreadSet([zeta, alpha]))).toBe(expected);
+  });
+
   test("scan order does not matter; one changed sequence does", () => {
     expect(noticeKey(unreadSet([j2, j1]))).toBe(noticeKey(unreadSet([j1, j2])));
     const changed = { ...j1, unread: [ev(9), ev(11)] };
@@ -399,31 +409,90 @@ describe("T9 /undo (§8.6 (5))", () => {
     expect(h.calls).toHaveLength(2);
     expect(h.records).toHaveLength(1);
   });
+
+  test("the accepted residual (§8.6 (5)): a removal after the set shrank re-lists what is still unread once", async () => {
+    await makeJob("demo", "j1", WITH_UNREAD + msg(5));
+    const hooks = await loadPlugin();
+    const h = new FakeHistory();
+    await run(hooks, refuse("ses_b", h));
+    expect(h.calls[0]!.key).toBe(noticeKey(new Set(["demo/j1#4", "demo/j1#5"])));
+
+    await append("demo", "j1", L({ seq: 6, kind: "dismiss", ts: ts(6), by: B, through: 4 }));
+    await run(hooks, refuse("ses_b", h));
+    expect(h.calls).toHaveLength(1); // shrinking alone never makes a notice due
+
+    await hooks.event!(removed("ses_b")); // the original notice survives in history
+    await run(hooks, refuse("ses_b", h));
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[1]!.key).toBe(noticeKey(new Set(["demo/j1#5"])));
+    expect(h.records).toHaveLength(2);
+  });
+
+  test("the removal is handled synchronously, before the host could await the hook", async () => {
+    await makeJob("demo", "j1", WITH_UNREAD);
+    const hooks = await loadPlugin();
+    const h = new FakeHistory();
+    await run(hooks, refuse("ses_b", h));
+    // The host calls the event hook without awaiting it (`void hook.event(...)`), so the
+    // deletion must have happened by the time the call returns, not on a later tick.
+    const spy = spyOn(Map.prototype, "delete");
+    let pending: Promise<void>;
+    let deletedNow: number;
+    try {
+      pending = hooks.event!(removed("ses_b"));
+      deletedNow = spy.mock.calls.filter((c) => c[0] === "ses_b").length;
+    } finally {
+      spy.mockRestore();
+    }
+    await pending;
+    expect(deletedNow).toBe(1);
+    h.records = [];
+    await run(hooks, refuse("ses_b", h));
+    expect(h.records).toHaveLength(1);
+  });
+
+  test("negative: a message.updated event for the session deletes nothing, synchronously or later", async () => {
+    await makeJob("demo", "j1", WITH_UNREAD);
+    const hooks = await loadPlugin();
+    const spy = spyOn(Map.prototype, "delete");
+    let deleted: number;
+    try {
+      await hooks.event!({ event: { type: "message.updated", properties: { sessionID: "ses_b" } } });
+      deleted = spy.mock.calls.filter((c) => c[0] === "ses_b").length;
+    } finally {
+      spy.mockRestore();
+    }
+    expect(deleted).toBe(0);
+  });
 });
 
 describe("T10 older hosts, \"allow\" and unexpected values keep today's request-only path", () => {
   type Step = { compacting: string } | { session: string; messages: () => HostMessage[] };
   const t = (session: string, messages: () => HostMessage[]): Step => ({ session, messages });
   // The transform cases of host-integration.test.ts, as fixtures.
-  const SCENARIOS: { name: string; log: string; steps: Step[] }[] = [
-    { name: "in-place push", log: WITH_UNREAD, steps: [t("ses_b", () => [userMsg("ses_b", "do the thing")])] },
-    { name: "agent inherited", log: WITH_UNREAD, steps: [t("ses_b", () => [userMsg("ses_b", "older", "principal-opus"), syntheticMsg("ses_b", "<reminder/>")])] },
-    { name: "all-synthetic", log: WITH_UNREAD, steps: [t("ses_b", () => [syntheticMsg("ses_b", "<reminder/>")])] },
-    { name: "base without agent", log: WITH_UNREAD, steps: [t("ses_b", () => [userMsg("ses_b", "no agent field")])] },
-    { name: "non-participant and author", log: WITH_UNREAD, steps: [t("ses_never", () => [userMsg("ses_never", "hello")]), t("ses_a", () => [userMsg("ses_a", "hello")])] },
+  // `refuseWrites`: the writer calls each transform step must make under "refuse", where
+  // the session comes from the input, not from the messages.
+  const SCENARIOS: { name: string; log: string; steps: Step[]; refuseWrites: number[] }[] = [
+    { name: "in-place push", log: WITH_UNREAD, steps: [t("ses_b", () => [userMsg("ses_b", "do the thing")])], refuseWrites: [1] },
+    { name: "agent inherited", log: WITH_UNREAD, steps: [t("ses_b", () => [userMsg("ses_b", "older", "principal-opus"), syntheticMsg("ses_b", "<reminder/>")])], refuseWrites: [1] },
+    { name: "all-synthetic", log: WITH_UNREAD, steps: [t("ses_b", () => [syntheticMsg("ses_b", "<reminder/>")])], refuseWrites: [1] },
+    { name: "base without agent", log: WITH_UNREAD, steps: [t("ses_b", () => [userMsg("ses_b", "no agent field")])], refuseWrites: [1] },
+    { name: "non-participant and author", log: WITH_UNREAD, steps: [t("ses_never", () => [userMsg("ses_never", "hello")]), t("ses_a", () => [userMsg("ses_a", "hello")])], refuseWrites: [0, 0] },
     {
       name: "unresolvable sessions", log: WITH_UNREAD,
       steps: [t("ses_b", () => []), t("ses_b", () => [{ info: { id: "x", role: "user" }, parts: [{ type: "text", text: "t" }] }]), t("ses_b", () => [userMsg("ses_b", "a"), userMsg("ses_other", "b")])],
+      refuseWrites: [1, 0, 0],
     },
     {
       name: "compaction suppression", log: WITH_UNREAD,
       steps: [t("ses_b", () => [userMsg("ses_b", "t")]), { compacting: "ses_b" }, t("ses_b", () => [userMsg("ses_b", "t")]), t("ses_b", () => [userMsg("ses_b", "t")])],
+      refuseWrites: [1, 0, 0],
     },
-    { name: "closed job with unread", log: WITH_UNREAD + L({ seq: 5, kind: "job_close", ts: ts(5), by: A }), steps: [t("ses_b", () => [userMsg("ses_b", "t")])] },
+    { name: "closed job with unread", log: WITH_UNREAD + L({ seq: 5, kind: "job_close", ts: ts(5), by: A }), steps: [t("ses_b", () => [userMsg("ses_b", "t")])], refuseWrites: [1] },
   ];
 
   /** Run a scenario; return each transform's output with pushed notice IDs normalized. */
-  async function play(log: string, steps: Step[], input: (session: string) => unknown): Promise<unknown[]> {
+  async function play(log: string, steps: Step[], input: (session: string) => unknown, afterStep?: () => void): Promise<unknown[]> {
     resetCache();
     await rm(root, { recursive: true, force: true });
     await makeJob("demo", "j1", log);
@@ -437,6 +506,7 @@ describe("T10 older hosts, \"allow\" and unexpected values keep today's request-
       const messages = step.messages();
       const before = messages.length;
       await run(hooks, input(step.session), messages);
+      afterStep?.();
       outputs.push(messages.map((m, i) => (i < before ? m : { ...m, info: { ...m.info, id: "<fresh>" } })));
     }
     return outputs;
@@ -458,14 +528,49 @@ describe("T10 older hosts, \"allow\" and unexpected values keep today's request-
     expect(spy.calls).toHaveLength(0);
   });
 
-  test("negative: the same cases under \"refuse\" push nothing, and the participant's write happens", async () => {
-    const h = new FakeHistory();
+  test("negative: the same cases under \"refuse\" push nothing, and write exactly as the input's session requires", async () => {
     for (const sc of SCENARIOS) {
-      const out = await play(sc.log, sc.steps, (s) => refuse(s, h));
+      const h = new FakeHistory();
+      const writes: number[] = [];
+      let seen = 0;
+      const out = await play(sc.log, sc.steps, (s) => refuse(s, h), () => { writes.push(h.calls.length - seen); seen = h.calls.length; });
       const inputs = sc.steps.filter((s) => !("compacting" in s)).map((s) => (s as { messages: () => HostMessage[] }).messages());
-      expect({ case: sc.name, out }).toEqual({ case: sc.name, out: inputs });
+      expect({ case: sc.name, out, writes }).toEqual({ case: sc.name, out: inputs, writes: sc.refuseWrites });
     }
-    expect(h.calls.length).toBeGreaterThan(0);
+  });
+});
+
+describe("§4.1 under \"refuse\" the input's sessionID is the only session authority", () => {
+  test("a valid input session writes even when the messages name no session", async () => {
+    await makeJob("demo", "j1", WITH_UNREAD);
+    const h = new FakeHistory();
+    await run(await loadPlugin(), refuse("ses_b", h), []);
+    expect(h.records).toHaveLength(1);
+  });
+
+  test("negative: a missing, null, non-string or empty input session never falls back to the messages", async () => {
+    await makeJob("demo", "j1", WITH_UNREAD);
+    const hooks = await loadPlugin();
+    const spy = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      for (const bad of [undefined, null, 42, ""]) {
+        const h = new FakeHistory();
+        const input = refuse("ses_b", h);
+        if (bad === undefined) delete input.sessionID;
+        else input.sessionID = bad;
+        const messages = await run(hooks, input, [userMsg("ses_b", "t")]);
+        expect({ bad, calls: h.calls.length, pushed: messages.length }).toEqual({ bad, calls: 0, pushed: 1 });
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("negative: the input's author session is followed even when the messages name a participant", async () => {
+    await makeJob("demo", "j1", WITH_UNREAD);
+    const h = new FakeHistory();
+    await run(await loadPlugin(), refuse("ses_a", h), [userMsg("ses_b", "t")]);
+    expect(h.calls).toHaveLength(0);
   });
 });
 
