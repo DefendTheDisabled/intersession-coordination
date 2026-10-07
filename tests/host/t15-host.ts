@@ -14,8 +14,11 @@
  *                 /undo past that notice + a new prompt stores it again (new record id).
  *   undo-control  as refuse, but ISC's message.removed handler is disabled: the re-store after
  *                 /undo must NOT happen (confusable negative for the undo check).
- *   allow         converted ISC, requestOnly "allow": today's request-only tail on every call;
- *                 no stored record.
+ *                 Storing never consumes: the job log gains no read or dismiss event.
+ *   allow         converted ISC, requestOnly "allow" (or "none": an older host's `{}`): today's
+ *                 request-only tail on every call; no stored record; the plugin appends nothing
+ *                 to the job log. Control: an agent CLI read appends one receipt, after which
+ *                 no notice is sent.
  *   preconv       pre-conversion ISC (v0.5) under "refuse": its pushed notice never reaches the
  *                 provider and the host logs the undone addition (H8); no stored record.
  *
@@ -238,6 +241,10 @@ const isc = (...args: string[]): string => run([process.execPath, "run", CLI, "-
 const messageSeqs = (): number[] =>
   readFileSync(join(iscRoot, "t15", "j1", "events.jsonl"), "utf8").split("\n").filter(Boolean)
     .map((l) => JSON.parse(l) as { kind: string; seq: number }).filter((e) => e.kind === "message").map((e) => e.seq);
+const eventKinds = (): string[] =>
+  readFileSync(join(iscRoot, "t15", "j1", "events.jsonl"), "utf8").split("\n").filter(Boolean)
+    .map((l) => (JSON.parse(l) as { kind: string }).kind);
+const logLines = (): number => eventKinds().length;
 const key = (seqs: number[]): string =>
   `unread:${createHash("sha256").update(seqs.map((s) => `${JOB}#${s}`).sort().join("\n"), "utf8").digest("hex")}`;
 
@@ -343,11 +350,20 @@ try {
     check("plumbing: revert + new prompt removes the reverted turn from history", !(await hasUser("two")) && (await hasUser("one")), "two gone, one kept");
     check("plumbing: and from the next model request", !carries(r3, "two") && carries(r3, "one") && carries(r3, "three"), "one,three only");
   } else if (SCENARIO === "allow") {
+    const n0 = logLines();
     const r1 = view(await prompt(sid, "one"));
     check("allow: request 1 carries the request-only tail notice", r1.tail && r1.bare === 1 && r1.wrapped === 0, r1);
     const r2 = view(await prompt(sid, "two"));
     check("allow: request 2 carries it again (every model call)", r2.tail && r2.bare === 1 && r2.wrapped === 0, r2);
     check("allow: no ISC notice record stored", iscRecords(sid).length === 0, iscRecords(sid).length);
+    check("allow: the plugin appended nothing to the job log (no read, no cursor move)", logLines() === n0, { before: n0, after: logLines() });
+    // Consumption stays the agent's CLI read. Control for the log check: a read is visible there.
+    isc("read", "--job", JOB, "--uuid", sid);
+    const n1 = logLines();
+    check("allow: control: an agent CLI read appends one receipt", n1 === n0 + 1, { before: n0, after: n1 });
+    const r3 = view(await prompt(sid, "three"));
+    check("allow: after the read, no notice is sent", !r3.tail && r3.bare === 0 && r3.wrapped === 0, r3);
+    check("allow: and the plugin still appended nothing", logLines() === n1, logLines());
   } else if (SCENARIO === "preconv") {
     const r1 = view(await prompt(sid, "one"));
     check("preconv: pushed notice never reaches the provider", r1.bare === 0 && r1.wrapped === 0 && !r1.tail, r1);
@@ -394,10 +410,13 @@ try {
     } else {
       check("undo-control: without the removal handler nothing is re-stored", n2b === undefined && after5.length === 1, after5.map((r) => r.key === K1 ? "K1" : r.key));
     }
+    // Storing a notice never consumes: no read or dismiss event (the allow scenario's CLI read is the control).
+    check("no cursor move: the job log holds no read or dismiss event", !eventKinds().some((k) => k === "read" || k === "dismiss"), eventKinds());
     check("no ISC transform failure logged", !/isc: transform failed/.test(stderrText()), "host log scanned");
     // Do-no-harm under the barrier: ISC changes nothing in the message array, so the host
     // undoes nothing. The preconv scenario is this check's positive control.
     check("H8: host undid no change (ISC never touches the array under refuse)", !/undeclared changes undone/i.test(stderrText()), "host log scanned");
+    check("H8: history copied without the JSON fallback (no HistoryNotJson)", !/HistoryNotJson|history copied through JSON/i.test(stderrText()), "host log scanned");
   } else {
     throw new Error(`unknown scenario ${SCENARIO}`);
   }
@@ -411,6 +430,8 @@ try {
 
 const report = { scenario: SCENARIO, requestOnly: MODE, host: HOST, isc: ISC, checks, error: failed, requests: requests.length };
 writeFileSync(join(OUT, "report.json"), JSON.stringify(report, null, 2));
+// The recorded request bodies (role and flattened text), for comparing runs across hosts or plugin builds.
+writeFileSync(join(OUT, "requests.json"), JSON.stringify(requests, null, 2));
 const ok = !failed && checks.length > 0 && checks.every((c) => c.pass);
 console.log(`${ok ? "SCENARIO PASS" : "SCENARIO FAIL"} ${SCENARIO} (${checks.filter((c) => c.pass).length}/${checks.length} checks)`);
 if (existsSync(OUT)) console.log(`artifacts: ${OUT}`);
