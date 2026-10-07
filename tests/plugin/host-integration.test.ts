@@ -1,11 +1,13 @@
 /**
- * Pinned-host integration — SPEC-ISC v0.5 §8.1, §8.2, §8.5. Covers AC20, AC21, AC28
+ * Pinned-host integration — SPEC-ISC v0.6 §8.1, §8.2, §8.5. Covers AC20, AC21, AC28
  * and the Phase 3 gate's step 1.
  *
- * Signatures verified against OpenCode commit a818d0ee3751939061b83b4ba34ca4daed0d1636
- * at packages/plugin/src/index.ts:285 (shell.env), :297 (messages.transform) and
- * :337 (session.compacting), with trigger sites at session/prompt.ts:1330,
- * session/compaction.ts:345-351, tool/shell.ts:418 and plugin/pty-environment.ts:18.
+ * Signatures verified against OpenCode commit edf5e583f9fb1839e08ccaf763c09c2f633aa9de
+ * (v0.5: a818d0ee) at packages/plugin/src/index.ts:267 (event), :334 (shell.env),
+ * :405 (messages.transform) and :460 (session.compacting), with trigger sites at
+ * session/prompt.ts:1299 and :2822, session/compaction.ts:532-551, tool/shell.ts:453,
+ * plugin/pty-environment.ts:18 and plugin/index.ts:276 (event, not awaited).
+ * The real host itself is exercised by tests/host/t15-host.ts (CP-int-001 T15).
  *
  * These tests deliberately construct the MINIMAL message shape §8.5 describes —
  * narrower than the declared SDK `Message`/`Part` types — because that narrowness is

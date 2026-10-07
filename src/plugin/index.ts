@@ -10,8 +10,8 @@
  * input says the serving model refuses request-only notices, one notice per new
  * unread arrival is stored in session history through the host's notice writer.
  *
- * Host dependency is pinned at OpenCode commit a818d0ee3751939061b83b4ba34ca4daed0d1636
- * (§8.1). The constructed notice message is deliberately NARROWER than the declared
+ * Host dependency is pinned at OpenCode commit edf5e583f9fb1839e08ccaf763c09c2f633aa9de
+ * (§8.1; v0.5 pinned a818d0ee). The constructed notice message is deliberately NARROWER than the declared
  * SDK `Message`/`Part` types require, because the pinned conversion path reads only
  * role, id, and text. That is a real compatibility fragility and is covered by
  * integration tests — the cast at the push site is not evidence of anything.
