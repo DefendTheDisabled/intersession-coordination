@@ -11,7 +11,7 @@
  * NOT automated here.
  *
  *   bun run scripts/sync-skill.ts           # write the template from the SPEC
- *   bun run scripts/sync-skill.ts --check   # verify without writing (exit 1 on drift)
+ *   bun run scripts/sync-skill.ts --check [--spec <path>] # verify; explicit path for linked worktrees
  *   bun run scripts/sync-skill.ts --install # copy the template to the deployed skills dir
  *
  * Installation copies ONLY the SKILL.md template (§13.1, AC31). The deployed skill is
@@ -23,7 +23,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PKG = fileURLToPath(new URL("..", import.meta.url));
-const SPEC = join(PKG, "..", "Artifacts_Agents", "SPEC", "SPEC-ISC.md");
+const specFlag = process.argv.indexOf("--spec");
+const explicitSpec = specFlag < 0 ? undefined : process.argv[specFlag + 1];
+if (specFlag >= 0 && (!explicitSpec || explicitSpec.startsWith("--"))) throw new Error("--spec requires a SPEC path");
+const SPEC = explicitSpec ?? join(PKG, "..", "Artifacts_Agents", "SPEC", "SPEC-ISC.md");
 const TEMPLATE = join(PKG, "src", "templates", "skills", "sub-intersession-coordination", "SKILL.md");
 
 /**
@@ -46,7 +49,7 @@ export function extractAppendixB(specText: string): string {
   for (let i = lines.length - 1; i > start; i--) {
     if (lines[i]?.trim() !== "---") continue;
     const next = lines.slice(i + 1).find((l) => l.trim().length > 0);
-    if (next?.startsWith("*This SPEC")) { end = i; break; }
+    if (/^\*This (?:v\d+(?:\.\d+)* )?SPEC/.test(next ?? "")) { end = i; break; }
   }
   if (end < 0) throw new Error("could not locate the SPEC's closing separator after Appendix B");
 

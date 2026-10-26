@@ -372,7 +372,7 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   const { addr } = await liveJob(resolver, p);
   await withJobLock(addr.dir, warn, async (job) => {
     if (job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed and rejects writes`, { job: addr.canonical });
-    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true, process.env.OPENCODE_SESSION_ID);
     const [res] = await job.append((seq) => ({
       seq, kind: "message", ts: nowTs(), by: me.by, group, tag,
       ...(subject !== null ? { subject } : {}), body,
@@ -385,7 +385,7 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
 
 async function cmdList(p: Parsed, resolver: Resolver): Promise<void> {
   const { addr, state } = await liveJob(resolver, p);
-  const me = resolveParticipant(state, opt(p, "--uuid"), process.env.ISC_SESSION, false);
+  const me = resolveParticipant(state, opt(p, "--uuid"), process.env.ISC_SESSION, false, process.env.OPENCODE_SESSION_ID);
   const group = opt(p, "--group");
   const from = opt(p, "--from");
   const tag = opt(p, "--tag");
@@ -429,7 +429,7 @@ async function cmdRead(p: Parsed, resolver: Resolver): Promise<void> {
   const { addr, state } = await liveJob(resolver, p);
   const selective = seqRaw !== null || idsRaw !== null || group !== null;
   const consuming = !selective && !noAdvance;
-  const me = resolveParticipant(state, opt(p, "--uuid"), process.env.ISC_SESSION, consuming);
+  const me = resolveParticipant(state, opt(p, "--uuid"), process.env.ISC_SESSION, consuming, process.env.OPENCODE_SESSION_ID);
   // Provisional: for a consuming read this is re-captured under the append lock, so
   // the reported value is the true pre-receipt cursor even when another process
   // sharing this session advanced it in between.
@@ -475,7 +475,7 @@ async function cmdRead(p: Parsed, resolver: Resolver): Promise<void> {
     // Re-derive the unread set under the lock: the receipt's `through` must equal the
     // highest THEN-CURRENT unread message, and a peer may have appended since replay.
     await withJobLock(addr.dir, warn, async (job) => {
-      const live = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+      const live = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true, process.env.OPENCODE_SESSION_ID);
       // The authoritative pre-receipt cursor is the one observed under the lock.
       cursorBefore = live.participant.cursor;
       cursorAfter = cursorBefore;
@@ -511,7 +511,7 @@ async function cmdDismiss(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
   }
   const { addr } = await liveJob(resolver, p);
   await withJobLock(addr.dir, warn, async (job) => {
-    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true, process.env.OPENCODE_SESSION_ID);
     const before = me.participant.cursor;
     if (through > job.state.highWater) {
       throw fail("VALIDATION", `--through ${through} exceeds the event high-water mark ${job.state.highWater}`, { value: through, highWater: job.state.highWater });
@@ -534,7 +534,7 @@ async function cmdDismiss(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
 async function cmdLeave(p: Parsed, resolver: Resolver): Promise<void> {
   const { addr } = await liveJob(resolver, p);
   await withJobLock(addr.dir, warn, async (job) => {
-    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, false);
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, false, process.env.OPENCODE_SESSION_ID);
     if (!me.participant.active) {
       emit(`already departed; nothing appended`);
       emit(`${activeOthers(job.state, me.sessionId).length} active participant(s) remain`);
@@ -707,7 +707,7 @@ async function cmdClose(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   const { addr } = await liveJob(resolver, p);
 
   await withJobLock(addr.dir, warn, async (job) => {
-    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true, process.env.OPENCODE_SESSION_ID);
 
     if (job.state.closed) {
       const closeSeq = job.state.closeSeq;
@@ -821,7 +821,7 @@ async function cmdEdit(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promis
 
   await withJobLock(addr.dir, warn, async (job) => {
     if (job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed; no new claim is permitted`, { job: addr.canonical });
-    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true, process.env.OPENCODE_SESSION_ID);
     // §6.3.14 requires rechecking that the TARGET is unchanged under the lock, not
     // just re-reading its bytes: it may have been replaced since validation, including
     // by a symlink the predicate would have rejected.
@@ -876,7 +876,7 @@ async function cmdEditDone(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pr
 
   await withJobLock(addr.dir, warn, async (job) => {
     if (job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed; no release is permitted`, { job: addr.canonical });
-    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true);
+    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true, process.env.OPENCODE_SESSION_ID);
     // Recheck the target under the lock (§6.3.15), for the same reason as `edit`.
     const locked = await resolveProtocolFile(addr.dir, need(p, "--file"));
     if (locked.abs !== target.abs) {

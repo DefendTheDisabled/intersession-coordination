@@ -1,5 +1,5 @@
 /**
- * Centralized exit-code mapping — SPEC-ISC v0.5 §6.5.
+ * Centralized exit-code mapping — SPEC-ISC §6.5; CP-int-003.
  *
  * "Implementations do not invent per-command symbols." Every failure in ISC is
  * raised as an `IscError` carrying one of these six symbols, and exactly one place
@@ -35,8 +35,9 @@ export const fail = (
 
 /**
  * A filesystem operation that fails AFTER a path passed its stated existence and
- * readability checks is `INTERNAL` (§6.5). Callers that have not yet performed those
- * checks must map absence to `NOT_FOUND` themselves rather than routing through here.
+ * readability checks is `INTERNAL` (§6.5), except confirmed job-directory absence at
+ * append-lock acquisition (`NOT_FOUND`). Before those checks, callers map absence
+ * to `NOT_FOUND` themselves rather than routing through here.
  */
 export function internal(op: string, err: unknown): IscError {
   const msg = err instanceof Error ? err.message : String(err);

@@ -1,5 +1,5 @@
 /**
- * ISC UUID and participant resolution — SPEC-ISC v0.5 §6.2.
+ * ISC UUID and participant resolution — SPEC-ISC §6.2, §8.7.3.
  *
  * Membership comparisons use the session component (§5.2), so a supplied full UUID is
  * CHECKED against the roster rather than used to select from it — which is why a stale
@@ -33,14 +33,15 @@ export function requireFullUuid(supplied: string | null | undefined, command: st
 }
 
 /**
- * Resolve a post-join identity from `--uuid` (full or session form) or `ISC_SESSION`.
- * Explicit `--uuid` takes precedence over the environment.
+ * Resolve `--uuid` (full or session), else ISC_SESSION, else OPENCODE_SESSION_ID.
+ * Keep host fallback here so CLI callers cannot disagree on precedence (§8.7).
  */
 export function resolveParticipant(
   state: JobState,
   supplied: string | null | undefined,
   envSession: string | null | undefined,
   requireActive: boolean,
+  hostSession?: string | null,
 ): Identity {
   // Explicit --uuid takes precedence over ISC_SESSION whenever it is PRESENT — including
   // when it is empty. Falling through to the environment on an empty explicit value
@@ -48,9 +49,9 @@ export function resolveParticipant(
   if (supplied != null && supplied.length === 0) {
     throw fail("VALIDATION", "--uuid was supplied with an empty value", { uuid: supplied });
   }
-  const raw = supplied != null ? supplied : envSession;
+  const raw = supplied != null ? supplied : envSession ?? hostSession;
   if (raw == null || raw.length === 0) {
-    throw fail("USAGE", "no participant identity: supply --uuid <uuid|session> or set ISC_SESSION");
+    throw fail("USAGE", "no participant identity: supply --uuid <uuid|session> or set ISC_SESSION or OPENCODE_SESSION_ID");
   }
 
   const full = isValidUuid(raw);

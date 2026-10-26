@@ -12,6 +12,7 @@ import { commitBoundary, gitAvailable, headHasCloseSeq, initJobRepo } from "../.
 
 const A = "Principal-Opus@proj:ses_a";
 const B = "Principal-GPT@proj:ses_b";
+const CLAIM = ".lock.isc-tmp-break-2147483647-1700000000";
 const ts = (i: number): string => `2026-07-28T09:${String(i).padStart(2, "0")}:00.000-06:00`;
 const L = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`;
 
@@ -140,17 +141,21 @@ describe("boundary commits with Git available (§10.5, AC36)", () => {
     expect(body.startsWith(`ISC edit-done: plan.md\n\nISC-UUID: ${A}\n${reason}\n`)).toBe(true);
   });
 
-  test("the snapshot excludes .lock and front-matter temporaries and includes concurrent bytes from other participants", async () => {
+  test("the snapshot excludes .lock, front-matter temporaries and a break claim, and includes concurrent bytes", async () => {
     const dir = await newJob();
     await initJobRepo(dir, noop);
     await writeFile(join(dir, ".lock"), "4321", "utf8");
     await writeFile(join(dir, ".plan.md.isc-tmp-9"), "partial", "utf8");
+    await writeFile(join(dir, CLAIM), "2147483647\n", "utf8");
     // A different participant's file, written before this actor's boundary commit.
     await writeFile(join(dir, "user-notes.txt"), "written by the other session\n", "utf8");
 
     await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop);
     const tracked = (await git([`--git-dir=${join(dir, ".git")}`, `--work-tree=${dir}`, "ls-files"])).stdout.trim().split("\n").sort();
     expect(tracked).toEqual([".gitignore", "events.jsonl", "plan.md", "user-notes.txt"]);
+    const gd = `--git-dir=${join(dir, ".git")}`, wt = `--work-tree=${dir}`;
+    expect((await git([gd, wt, "check-ignore", "-q", CLAIM], dir)).code).toBe(0);
+    expect((await git([gd, wt, "check-ignore", "-q", "user-notes.txt"], dir)).code).toBe(1);
   });
 
   test("deterministic -c identity succeeds where a repository with no configured committer otherwise fails", async () => {

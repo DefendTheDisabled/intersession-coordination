@@ -12,7 +12,7 @@ import { archiveJob, evaluateEligibility, restoreJob } from "../../src/core/arch
 import { IscError } from "../../src/core/errors.js";
 import { commitBoundary, initJobRepo } from "../../src/core/git.js";
 import { nowTs } from "../../src/core/model.js";
-import { archivePathOf } from "../../src/core/paths.js";
+import { archivePathOf, checkLiveJob } from "../../src/core/paths.js";
 import { replay } from "../../src/core/replay.js";
 import { withJobLock } from "../../src/core/store.js";
 
@@ -24,6 +24,7 @@ const tsDaysAgo = (d: number): string => nowTs(new Date(Date.now() - d * DAY));
 
 const noop = () => {};
 const collect = (out: string[]) => (m: string) => void out.push(m);
+const CLAIM = ".lock.isc-tmp-break-2147483647-1700000000";
 
 const TAR = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 
@@ -259,6 +260,7 @@ describe("archive and restore round trip (§10.1-§10.3, AC16)", () => {
     await writeFile(join(dir, "sub", "deep", ".lock"), "222", "utf8");
     await writeFile(join(dir, ".plan.md.isc-tmp-1a2b"), "incomplete replacement", "utf8");
     await writeFile(join(dir, "sub", ".nested.md.isc-tmp-9"), "incomplete replacement", "utf8");
+    await writeFile(join(dir, CLAIM), "2147483647\n", "utf8");
 
     // Near misses that MUST survive: neither is a `.lock` basename or a dotted temporary.
     await writeFile(join(dir, "keep.lock.md"), "keep me\n", "utf8");
@@ -299,6 +301,7 @@ describe("archive and restore round trip (§10.1-§10.3, AC16)", () => {
     const basenames = members.map((m) => m.replace(/\/+$/, "").split("/").pop() as string);
     expect(basenames.filter((b) => b === ".lock")).toEqual([]);
     expect(basenames.filter((b) => /^\..*\.isc-tmp-/.test(b))).toEqual([]);
+    expect(basenames).not.toContain(CLAIM);
 
     // ---- restore ----
     const dest = await restoreJob(dir, noop);
@@ -312,6 +315,7 @@ describe("archive and restore round trip (§10.1-§10.3, AC16)", () => {
     expect(Buffer.compare(await readFile(join(dir, "sub", "deep", "payload.bin")), BINARY)).toBe(0);
     expect(await exists(join(dir, "sub", ".lock"))).toBe(false);
     expect(await exists(join(dir, ".plan.md.isc-tmp-1a2b"))).toBe(false);
+    expect(await exists(join(dir, CLAIM))).toBe(false);
 
     const history = await new Promise<string>((res) =>
       execFile("git", [`--git-dir=${join(dir, ".git")}`, "log", "--format=%s"], { windowsHide: true }, (_e, so) => res(String(so))),
@@ -489,4 +493,147 @@ describe("archive transition gates (§10.2, AC17)", () => {
     // The archive predates the lock, so the lock never reaches the archived tree.
     expect((await listMembers(archivePathOf(dir))).some((m) => m.endsWith("/.lock"))).toBe(false);
   });
+});
+
+describe("CP-int-003 U-9 positive acquisition absence", () => {
+  test("U-9 confirmed-absent job is NOT_FOUND with exact details and no callback (R-4)", async () => {
+    const root = await newRoot(), dir = await makeJob(root, terminalLog(5));
+    await rm(dir, { recursive: true, force: true });
+    let entered = false;
+    const err = await withJobLock(dir, noop, async () => { entered = true; }).catch((e) => e);
+    expect(err).toBeInstanceOf(IscError); expect(err.code).toBe("NOT_FOUND");
+    expect(err.message).toContain(dir); expect(err.details).toEqual({ job: dir });
+    expect(entered).toBe(false); expect(await exists(dir)).toBe(false);
+  });
+  test("U-9 ENOTDIR in an ancestor also confirms the directory cannot resolve", async () => {
+    const root = await newRoot(); await writeFile(join(root, "proj"), "not a directory");
+    const dir = join(root, "proj", "job-a");
+    const err = await withJobLock(dir, noop, async () => {}).catch((e) => e);
+    expect(err.code).toBe("NOT_FOUND"); expect(err.details).toEqual({ job: dir });
+  });
+  test("U-9 a regular file at the job path stats PRESENT and therefore stays INTERNAL", async () => {
+    const root = await newRoot(); await mkdir(join(root, "proj"));
+    const dir = join(root, "proj", "job-a"); await writeFile(dir, "not a directory");
+    const err = await withJobLock(dir, noop, async () => {}).catch((e) => e);
+    expect(err.code).toBe("INTERNAL"); expect(err.message).toContain("append-lock acquisition failed");
+  });
+});
+
+// Process-wide filesystem module mocks are confined to this child, never the suite's process.
+const WORKER = join(import.meta.dir, "..", "helpers", "archive-race-worker.ts");
+const OWNER_MARK = "isc archive-race-worker: parent-owned scratch\n";
+type Facts = Record<string, any>;
+async function seedWorker(order = false) {
+  const scratch = await mkdtemp(join(tmpdir(), "isc-race-")); roots.push(scratch);
+  await writeFile(join(scratch, "OWNER"), OWNER_MARK);
+  const root = join(scratch, "root"), log = terminalLog(5);
+  const dirA = await makeJob(root, log, "job-a");
+  const dirB = order ? "" : await makeJob(root, log, "job-b");
+  let late = "";
+  if (order) {
+    await mkdir(join(dirA, "sub")); await writeFile(join(dirA, "sub", "note.md"), "# note\n");
+    await writeFile(join(dirA, CLAIM), "2147483647\n");
+    // A really breaks an earlier dead instance; the late residue names that instance.
+    const lock = join(dirA, ".lock"); await writeFile(lock, "2147483647\n");
+    const old = new Date(Date.now() - 120_000); await utimes(lock, old, old);
+    late = `.lock.isc-tmp-break-2147483647-${(await stat(lock, { bigint: true })).mtimeNs / 1_000_000_000n}`;
+  }
+  return { scratch, root, log, dirA, dirB, late };
+}
+async function runWorker(mode: string, scratch: string, ...extra: string[]): Promise<Facts> {
+  const child = await new Promise<{ code: number; stdout: string; stderr: string; killed: boolean }>((resolve) => {
+    execFile(process.execPath, ["--no-env-file", "run", WORKER, mode, scratch, ...extra],
+      { cwd: join(import.meta.dir, "../.."), windowsHide: true, timeout: 45_000, maxBuffer: 4 << 20 },
+      (err, stdout, stderr) => resolve({ code: err ? Number((err as unknown as { code?: number }).code ?? 1) : 0,
+        stdout: String(stdout), stderr: String(stderr), killed: Boolean((err as { killed?: boolean } | null)?.killed) }));
+  });
+  let facts: Facts = {};
+  try { facts = JSON.parse(await readFile(join(scratch, "result.json"), "utf8")); } catch { /* fail below */ }
+  if (child.killed || child.code !== 0 || facts.ok !== true || facts.faults?.length) {
+    throw new Error(`archive worker ${mode} failed: ${JSON.stringify(facts)}\n${child.stderr}${child.stdout}`);
+  }
+  return facts;
+}
+async function expectFaithful(dir: string, log: string, nested = false) {
+  const out = await newRoot(), id = "job-a";
+  expect((await tar(["-xzf", archivePathOf(dir), "-C", out])).code).toBe(0);
+  const extracted = join(out, id);
+  expect(await readFile(join(extracted, "events.jsonl"), "utf8")).toBe(log);
+  expect(await readFile(join(extracted, "plan.md"), "utf8")).toBe("# plan\n");
+  if (nested) expect(await readFile(join(extracted, "sub", "note.md"), "utf8")).toBe("# note\n");
+  expect(await exists(join(extracted, CLAIM))).toBe(false);
+  expect((await listMembers(archivePathOf(dir))).some((n) => n.endsWith("/.lock"))).toBe(false);
+}
+function expectLockLast(f: Facts) {
+  const s = f.state;
+  if (s.eventsAtLockRemoval || s.appendOpens || s.calledBack || s.legacyRecursiveRm) {
+    console.error("CP-int-003 U-10 observed countercase", JSON.stringify(f));
+  }
+  expect(s.eventsAtLockRemoval).toBe(false); // functional R-6 discriminator, not just call shape
+  expect(s.appendOpens).toBe(0); expect(s.calledBack).toBe(false);
+  expect(s.legacyRecursiveRm).toBe(false); expect(s.published).toBe(true); expect(s.holdTimedOut).toBe(false);
+  expect(f.final.eventsExists).toBe(false);
+}
+describe("CP-int-003 U-9/U-10 instrumented real-filesystem schedules", () => {
+  test("U-9 two passes reach acquisition after precheck; loser skips both archived jobs (R-4)", async () => {
+    const { scratch, root, log, dirA, dirB } = await seedWorker();
+    const f = await runWorker("race", scratch);
+    expect(f.gate.map((g: Facts) => g.outcome)).toEqual(["ok", "ENOENT"]);
+    expect(f.gate[1].frames.some((s: string) => s.includes("store.ts"))).toBe(true);
+    expect(f.atGate).toMatchObject({ jobA: true, finalA: false, lockA: false });
+    expect(f.atGate.archive.filter((n: string) => n.endsWith(".tar.gz.part"))).toHaveLength(2);
+    expect(f.afterFirst).toMatchObject({ jobA: false, jobB: false, finalA: true, finalB: true, lockA: false });
+    expect(f.logs.p1).toEqual([`isc: archived ${archivePathOf(dirA)}`, `isc: archived ${archivePathOf(dirB)}`]);
+    expect(f.logs.p2).toEqual(["isc: skipping proj/job-a: already archived by a concurrent pass", "isc: skipping proj/job-b: already archived by a concurrent pass"]);
+    expect([f.status1, f.status2]).toEqual(["fulfilled", "fulfilled"]); expect(f.faults).toEqual([]);
+    expect(await readdir(join(root, "proj"))).toEqual(["_archive"]);
+    expect(await readdir(join(root, "proj", "_archive"))).toEqual(["job-a.tar.gz", "job-b.tar.gz"]);
+    await expectFaithful(dirA, log);
+    // The second archive has its own top-level member name.
+    const out = await newRoot(); expect((await tar(["-xzf", archivePathOf(dirB), "-C", out])).code).toBe(0);
+    expect(await readFile(join(out, "job-b", "events.jsonl"), "utf8")).toBe(log);
+  }, 60_000);
+  test("U-9 disappearance after precheck WITHOUT a final archive stops the batch", async () => {
+    const { scratch, root, dirA, dirB } = await seedWorker(), f = await runWorker("vanish-no-archive", scratch);
+    expect(f.gate.map((g: Facts) => g.outcome)).toEqual(["ENOENT"]);
+    expect(f.afterVanish).toMatchObject({ jobA: false, finalA: false, jobB: true });
+    expect(f.logs.p1).toHaveLength(1); expect(f.logs.p1[0]).toContain(`archive pass stopped at ${dirA}: no live job`);
+    expect(await exists(dirB)).toBe(true); expect(await exists(archivePathOf(dirA))).toBe(false); expect(await exists(archivePathOf(dirB))).toBe(false);
+    expect(await readdir(join(root, "proj", "_archive"))).toEqual([]);
+  }, 60_000);
+  for (const code of ["EACCES", "EPERM"]) test(`U-9 ${code} with present directory and final archive stays INTERNAL, never skipped`, async () => {
+    const { scratch, root, dirA, dirB } = await seedWorker(), f = await runWorker("open-denied", scratch, code);
+    expect(f.gate.map((g: Facts) => g.outcome)).toEqual([code]); expect(f.atGate).toMatchObject({ jobA: true, finalA: true });
+    expect(f.logs.p1).toHaveLength(1); expect(f.logs.p1[0]).toContain(`archive pass stopped at ${dirA}: append-lock acquisition failed`);
+    expect(f.logs.p1[0]).toContain(code); expect(await exists(dirA)).toBe(true); expect(await exists(dirB)).toBe(true);
+    expect(await exists(archivePathOf(dirB))).toBe(false);
+    expect(await readdir(join(root, "proj", "_archive"))).toEqual(["job-a.tar.gz"]);
+  }, 60_000);
+  for (const mode of ["ownership-lost", "repair-missing", "rmdir-success", "late-claim-residue"]) test(`U-10 ${mode}: successful earlier removals permit no append or recreated log (R-6)`, async () => {
+    const { scratch, log, dirA, late } = await seedWorker(true), f = await runWorker(mode, scratch, late);
+    expectLockLast(f);
+    if (mode === "late-claim-residue") {
+      expect(f.state.launched).toBe(false); expect(f.archiver.outcome).toBe("INTERNAL"); expect(f.final.entries).toEqual([late]);
+    } else {
+      expect(f.state.created).toBe(true); expect(f.state.eventsAtCreate).toBe(false);
+      expect(f.contenderOutcome).toBe(mode === "ownership-lost" ? "LOCKED" : "INTERNAL");
+      expect(f.archiver.outcome).toBe(mode === "rmdir-success" ? "SUCCESS" : "INTERNAL");
+      if (mode === "rmdir-success") expect(f.final.entries).toBeNull();
+      else {
+        expect(f.state).toMatchObject({ parked: true, ownershipPassed: mode === "repair-missing", aRemovedBLock: true });
+        expect(f.final.entries).toEqual([]); expect((await checkLiveJob(dirA)).ok).toBe(false);
+      }
+    }
+    await expectFaithful(dirA, log, true);
+  }, 60_000);
+  test("U-10 earlier removal failure preserves both paths and permits a later append to the retained log", async () => {
+    const { scratch, log, dirA } = await seedWorker(true), f = await runWorker("remove-entry-error", scratch);
+    expect(f.state.legacyRecursiveRm).toBe(false); expect(f.archiver.outcome).toBe("INTERNAL");
+    expect(f.archiver.message).toMatch(/published.*could not be removed/); expect(f.final.eventsExists).toBe(true);
+    expect(f.final.entries).toContain("events.jsonl"); expect(f.final.entries).not.toContain(".lock");
+    expect(f.contenderOutcome).toBe("SUCCESS"); expect(f.state.calledBack).toBe(true); expect(f.state.appendOpens).toBe(1);
+    expect(f.finalEvents.startsWith(log)).toBe(true);
+    const appended = f.finalEvents.slice(log.length).trim().split("\n"); expect(appended).toHaveLength(1);
+    expect(JSON.parse(appended[0])).toMatchObject({ seq: 7, kind: "leave" }); await expectFaithful(dirA, log, true);
+  }, 60_000);
 });

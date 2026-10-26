@@ -25,7 +25,7 @@ Interlink and ISC compose: interlink can *launch* a peer session, ISC coordinate
 
 ## Workflow
 
-**Invoke** as `bun run "$ISC_CLI" <command>` — quoted, since the path may contain spaces. Written `isc <command>` below for brevity. The plugin exports `ISC_CLI`, `ISC_ROOT`, and `ISC_SESSION` on the agent-shell path. After joining, identity-requiring commands normally resolve you from `ISC_SESSION` with no flag.
+**Invoke** as `bun run "$ISC_CLI" <command>` — quoted, since the path may contain spaces. Written `isc <command>` below for brevity. The plugin exports `ISC_CLI`, `ISC_ROOT`, and `ISC_SESSION` on the agent-shell path; on OpenCode v2 it exports `ISC_CLI` and `ISC_ROOT`, and the CLI takes your session from `OPENCODE_SESSION_ID`. After joining, identity-requiring commands normally resolve you with no flag.
 
 `init` and `join` always require your full ISC UUID: `--uuid <agent>@<originating-project>:<session-id>`. The project component identifies where you come from, not necessarily where the job lives. If `ISC_CLI` is unset, invoke `bun run <ISC-package-root>/src/cli/isc.ts <command>` and supply explicit identity where required. Post-join `write`, `list`, **every** `read`, `dismiss`, `leave`, `close`, `edit`, and `edit-done` take `--uuid <full-uuid-or-session-id>`. Only `status`, `view`, `watch`, `archive`, and `restore` never take identity.
 

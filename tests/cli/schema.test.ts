@@ -19,9 +19,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const BUN = "C:\\Users\\Sean\\AppData\\Roaming\\npm\\node_modules\\bun\\bin\\bun.exe";
+const BUN = process.execPath; // subprocesses use the runtime selected for this suite
 const CLI = join(import.meta.dir, "..", "..", "src", "cli", "isc.ts");
-const SPEC = join(import.meta.dir, "..", "..", "..", "Artifacts_Agents", "SPEC", "SPEC-ISC.md");
+const SPEC = process.env.ISC_SPEC_PATH ?? join(import.meta.dir, "..", "..", "..", "Artifacts_Agents", "SPEC", "SPEC-ISC.md");
 const A = "Principal-Opus@demo:ses_alpha";
 const B = "Principal-GPT@demo:ses_beta";
 

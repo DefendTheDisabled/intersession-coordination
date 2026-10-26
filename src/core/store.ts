@@ -1,13 +1,13 @@
 /**
- * Append lock, owner liveness, tail repair, and the append path.
- * SPEC-ISC v0.5 §7.1, §7.2. Scoped to trusted-local, cooperating, same-user processes.
+ * Append lock, serialized dead-lock breaking, liveness, tail repair, and append.
+ * SPEC-ISC §7.1, §7.2; CP-int-003. Trusted-local, cooperating, same-user processes.
  *
- * The three correctness mechanisms are: the append lock prevents interleaving,
+ * The three correctness mechanisms are: the lock and break claim prevent interleaving,
  * ownership confirmation prevents displaced writers, and tail repair recovers an
  * interrupted final write. There is no append-size atomicity claim on any platform.
  */
 import { open, readFile, rm, stat, truncate } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fail, internal } from "./errors.js";
 import { type IscEvent, serializeEvent } from "./model.js";
 import { type JobState, replay } from "./replay.js";
@@ -23,7 +23,7 @@ const MAX_ELAPSED_MS = 2000;
  * age alone never makes a lock stale, and §7.1 forbids shortening it — a shorter age
  * only makes displacement of a live but delayed writer more likely.
  */
-const STALE_AGE_MS = 30_000;
+const STALE_AGE_NS = 30_000_000_000n;
 
 const LF = 0x0a;
 
@@ -76,10 +76,15 @@ async function acquire(lockPath: string, warn: Warn): Promise<void> {
   const started = Date.now();
   const me = String(process.pid);
   let lastOwner = "unparseable";
+  let lastClaim: string | undefined;
+  let lastCreateError: unknown;
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS && Date.now() - started <= MAX_ELAPSED_MS; attempt++) {
+    lastClaim = undefined;
+    lastCreateError = undefined;
+    let fh;
     try {
-      const fh = await open(lockPath, "wx");
+      fh = await open(lockPath, "wx");
       try {
         await fh.writeFile(`${me}\n`, "utf8");
         await fh.sync();
@@ -88,38 +93,88 @@ async function acquire(lockPath: string, warn: Warn): Promise<void> {
       }
       return;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw internal("append-lock acquisition", err);
-    }
-
-    let mtimeMs = 0;
-    try {
-      mtimeMs = (await stat(lockPath)).mtimeMs;
-    } catch {
-      continue; // the lock vanished between attempts; retry immediately
-    }
-    lastOwner = await readOwner(lockPath);
-
-    if (Date.now() - mtimeMs > STALE_AGE_MS) {
-      if (lastOwner === "unparseable") throw lockedError(lockPath, "unparseable");
-      if (!isPositivelyDead(Number(lastOwner))) throw lockedError(lockPath, lastOwner);
-
-      // Re-confirm the SAME dead owner immediately before removing it. A concurrent
-      // breaker may already have removed this lock and created its own replacement;
-      // an unconditional remove would displace that live owner, which is the failure
-      // §7.1 rules out when it requires concurrent breakers to still serialize.
-      let stillStale = false;
-      try {
-        stillStale = (await stat(lockPath)).mtimeMs === mtimeMs && (await readOwner(lockPath)) === lastOwner;
-      } catch {
-        stillStale = false;
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+        const job = dirname(lockPath);
+        const present = await stat(job).catch((e) => ["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "") ? null : undefined);
+        if (present === null) throw fail("NOT_FOUND", `no live job at ${job}`, { job });
+        if (fh || !present?.isDirectory() || !["EPERM", "EACCES"].includes((err as NodeJS.ErrnoException).code ?? "")) throw internal("append-lock acquisition", err);
+        lastCreateError = err;
       }
-      if (!stillStale) continue; // someone else won the break; re-enter as ordinary contention
+    }
 
-      warn(`isc: breaking append lock ${lockPath}; owner pid ${lastOwner} does not exist`);
-      await rm(lockPath, { force: true });
-      continue; // restart with exclusive-create so concurrent breakers still serialize
+    if (lastCreateError === undefined) {
+      lastOwner = await readOwner(lockPath);
+      let identity;
+      try {
+        identity = await stat(lockPath, { bigint: true });
+      } catch {
+        continue; // the lock vanished between attempts; retry immediately
+      }
+
+      if (BigInt(Date.now()) * 1_000_000n - identity.mtimeNs > STALE_AGE_NS) {
+        if (lastOwner === "unparseable") throw lockedError(lockPath, "unparseable");
+        if (!isPositivelyDead(Number(lastOwner))) throw lockedError(lockPath, lastOwner);
+
+        // All writers must use this rule: only the dead instance's claim holder may check/remove it.
+        const claim = `${lockPath}.isc-tmp-break-${lastOwner}-${identity.mtimeNs / 1_000_000_000n}`;
+        let fh;
+        try {
+          fh = await open(claim, "wx");
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === "ENOENT") continue;
+          if (code === "EEXIST") lastClaim = claim;
+          else if (["EPERM", "EACCES"].includes(code ?? "")) lastCreateError = err;
+          else throw internal("append-lock break claim", err);
+        }
+        if (fh) {
+          let failure: unknown;
+          try {
+            try {
+              await fh.writeFile(`${me}\n`, "utf8");
+              await fh.sync();
+            } catch (err) {
+              failure = err;
+            } finally {
+              try {
+                await fh.close();
+              } catch (err) {
+                failure ??= err;
+                warn(`isc: could not close break claim ${claim}: ${String(err)}`);
+              }
+            }
+            if (failure !== undefined) throw failure;
+            const current = await stat(lockPath, { bigint: true }).catch((err) => {
+              if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+              throw err;
+            });
+            if (current?.mtimeNs === identity.mtimeNs && (await readFile(lockPath, "utf8")).trim() === lastOwner) {
+              warn(`isc: breaking append lock ${lockPath}; owner pid ${lastOwner} does not exist`);
+              await rm(lockPath, { force: true });
+            }
+          } catch (err) {
+            failure ??= err;
+          } finally {
+            await rm(claim, { force: true }).catch((err) => {
+              warn(`isc: could not remove break claim ${claim}: ${String(err)}`);
+            });
+          }
+          if (failure !== undefined) throw internal("breaking an append lock", failure);
+          continue; // ordinary exclusive-create after releasing the claim
+        }
+      }
     }
     await new Promise((r) => setTimeout(r, Math.min(40, 4 + attempt * 2)));
+  }
+  if (lastCreateError !== undefined) throw internal("append-lock acquisition", lastCreateError);
+  if (lastClaim) {
+    const claimant = await readOwner(lastClaim);
+    const claimantGone = claimant !== "unparseable" && isPositivelyDead(Number(claimant));
+    throw fail(
+      "LOCKED", `break claim ${lastClaim} was present for append lock ${lockPath} (owner pid ${lastOwner}; claimant pid ${claimant}; positively gone: ${claimantGone}). ` +
+      "Only one recovery actor may delete the claim, when its creator is reported gone or otherwise once no ISC writer is working on this job.",
+      { lock: lockPath, owner: lastOwner, claim: lastClaim, claimant, claimantGone },
+    );
   }
   throw lockedError(lockPath, lastOwner);
 }

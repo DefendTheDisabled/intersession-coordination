@@ -12,7 +12,7 @@ import { nowTs } from "../../src/core/model.js";
 import { replay } from "../../src/core/replay.js";
 import { repairTail, withJobLock } from "../../src/core/store.js";
 
-const BUN = "C:\\Users\\Sean\\AppData\\Roaming\\npm\\node_modules\\bun\\bin\\bun.exe";
+const BUN = process.execPath; // subprocesses use the runtime selected for this suite
 const A = "Principal-Opus@state-model:ses_a";
 const B = "Principal-GPT@state-model:ses_b";
 const ts = (i: number): string => `2026-07-28T09:${String(i).padStart(2, "0")}:00.000-06:00`;

@@ -8,11 +8,11 @@
  *
  * Both transitions are ordered so that FAILURE IS CONSERVATIVE. Archive verifies before
  * it serializes, serializes before it publishes, and publishes before it removes; if a
- * step fails, the live job is still there. Restore validates the whole member tree
+ * step fails, at least one known-good copy remains. Restore validates the whole member tree
  * before it extracts a single byte, and never overwrites or merges a live destination.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fail, internal } from "./errors.js";
 import { run } from "./exec.js";
@@ -262,8 +262,8 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
     throw fail("INTERNAL", `verification of the temporary archive ${temp} failed: ${listed.reason}`, { archive: temp });
   }
 
-  // A racing archiver that finished while we compressed leaves nothing to lock; taking
-  // the lock first would surface that as an opaque INTERNAL from lock acquisition.
+  // Detect a completed concurrent archive before acquisition and discard its temporary;
+  // acquisition also reports NOT_FOUND if the directory disappears after this check.
   if (!(await pathExists(jobDir))) {
     await discardTemp(temp, warn);
     throw fail("NOT_FOUND", `no live job at ${jobDir}`, { job: jobDir });
@@ -295,10 +295,14 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
         throw internal(`publishing the archive to ${finalPath}`, err);
       }
 
-      // Removing the live source includes this operation's own `.lock` (§10.2 step 5).
-      // `withJobLock`'s release then finds no lock naming this process and does nothing.
+      // Contents go before .lock: a late writer cannot repair/append a vanished log;
+      // final rmdir or cleanup failures can still leave an invalid directory or residue.
       try {
-        await rm(jobDir, { recursive: true, force: true });
+        for (const name of await readdir(jobDir)) {
+          if (name !== ".lock") await rm(join(jobDir, name), { recursive: true, force: true });
+        }
+        await rm(job.lockPath, { force: true });
+        await rmdir(jobDir);
       } catch (err) {
         throw fail(
           "INTERNAL",

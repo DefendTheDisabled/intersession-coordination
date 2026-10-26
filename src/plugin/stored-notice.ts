@@ -1,5 +1,5 @@
 /**
- * Stored unread notice — SPEC-ISC v0.6 §8.6 (CP-int-001).
+ * Stored unread notice — SPEC-ISC §8.6–§8.7 (CP-int-001, CP-int-002).
  *
  * When the serving model refuses request-only notices (CP-ctx-065), ISC stores its
  * unread notice in session history through the writer OpenCode hands to the messages
@@ -56,7 +56,8 @@ export function isCovered(unread: Set<string>, covered: Set<string> | undefined)
  * default sort, so independent of locale and scan order) and joined by LF. Members
  * are ASCII with no `#` inside an address and no line break (§5.2 grammars), so the
  * join is unambiguous. Deterministic, so a restart reuses the key of an unchanged set.
+ * V2 optionally prefixes a non-empty compaction boundary and LF; v1 stays byte-identical.
  */
-export function noticeKey(unread: Set<string>): string {
-  return `unread:${createHash("sha256").update([...unread].sort().join("\n")).digest("hex")}`;
+export function noticeKey(unread: Set<string>, boundary = ""): string {
+  return `unread:${createHash("sha256").update((boundary ? boundary + "\n" : "") + [...unread].sort().join("\n")).digest("hex")}`;
 }

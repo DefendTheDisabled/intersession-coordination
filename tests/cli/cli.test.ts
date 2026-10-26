@@ -14,7 +14,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const BUN = "C:\\Users\\Sean\\AppData\\Roaming\\npm\\node_modules\\bun\\bin\\bun.exe";
+const BUN = process.execPath; // subprocesses use the runtime selected for this suite
 const CLI = join(import.meta.dir, "..", "..", "src", "cli", "isc.ts");
 const A = "Principal-Opus@demo:ses_alpha";
 const B = "Principal-GPT@demo:ses_beta";
@@ -335,5 +335,18 @@ describe("status output contract (§6.3.8, AC37)", () => {
     const r = await isc(["--root", join(root, "nothing-here"), "status", "--json"]);
     expect(r.code).toBe(0);
     expect(JSON.parse(r.stdout)).toMatchObject({ scope: "root", jobs: [], jobCount: 0 });
+  });
+});
+describe("edit target refusal (§5.3, §6.3.14; CP-int-003 lock-break claim)", () => {
+  test("a lock-break claim name is refused as ISC-reserved without a file or log change", async () => {
+    await init();
+    const jobDir = join(root, "demo", "j");
+    const claim = ".lock.isc-tmp-break-2147483647-1700000000";
+    await writeFile(join(jobDir, claim), "2147483647\n", "utf8");
+    const before = await readFile(join(jobDir, "events.jsonl"), "utf8");
+    const r = expectFailure(await isc(R("edit", "--job", "demo/j", "--uuid", "ses_alpha", "--file", claim, "--reason", "claim fixture")), 5);
+    expect(r.stderr).toContain("ISC-reserved temporary name pattern");
+    expect(await readFile(join(jobDir, claim), "utf8")).toBe("2147483647\n");
+    expect(await readFile(join(jobDir, "events.jsonl"), "utf8")).toBe(before);
   });
 });

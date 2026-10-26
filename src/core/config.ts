@@ -185,7 +185,7 @@ export function renderConfigFile(root: string): string {
   // Absolute centralized ISC root; edit this value to relocate storage
   "root": ${JSON.stringify(root)},
 
-  // Unread notice: re-sent each model call until read, or stored once per new arrival when the model refuses request-only notices
+  // Unread notice: tells a session about its unread messages, per request or stored once per new arrival as the host requires
   "notice": { "enabled": ${d.notice.enabled}, "maxItems": ${d.notice.maxItems}, "maxSubjectChars": ${d.notice.maxSubjectChars} },
 
   // Agent-input admission guards: body 200..8000, subject-family minimum 40

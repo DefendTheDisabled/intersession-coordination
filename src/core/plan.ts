@@ -29,7 +29,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fail, IscError } from "./errors.js";
 import { isValidTs, isValidUuid } from "./model.js";
 
-/** The ISC-reserved temporary family; exists only for front-matter replacement. */
+/** ISC-reserved temporaries: front-matter replacements (§5.3) and lock-break claims (§7.1). */
 export const RESERVED_TMP = /^\..*\.isc-tmp-/;
 
 export type BlockParse =

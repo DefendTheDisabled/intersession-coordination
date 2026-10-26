@@ -14,6 +14,7 @@ import {
 const UUID = "Principal-Opus@state-model:ses_a";
 const TS = "2026-07-28T09:00:00.000-06:00";
 const TS2 = "2026-07-28T10:30:00.000-06:00";
+const CLAIM = ".lock.isc-tmp-break-2147483647-1700000000";
 
 const dirs: string[] = [];
 async function newDir(): Promise<string> {
@@ -140,6 +141,7 @@ describe("the shared eligible protocol-file predicate (§5.3, §6.3.14)", () => 
     await writeFile(join(d, ".git", "notes.md"), "", "utf8");
     await writeFile(join(d, "readme.txt"), "", "utf8");
     await writeFile(join(d, ".plan.md.isc-tmp-1-abc"), "", "utf8");
+    await writeFile(join(d, CLAIM), "", "utf8");
     return d;
   }
 
@@ -162,6 +164,13 @@ describe("the shared eligible protocol-file predicate (§5.3, §6.3.14)", () => 
   test("reserved temporaries, non-markdown files, directories, and traversal are rejected", async () => {
     const d = await job();
     expect(await codeOf(() => resolveProtocolFile(d, ".plan.md.isc-tmp-1-abc"))).toBe("VALIDATION");
+    // The claim has no .md: prove it reaches the reserved-family branch, not merely the extension check.
+    expect(RESERVED_TMP.test(CLAIM)).toBe(true);
+    const messageOf = async (rel: string): Promise<string> => ((await resolveProtocolFile(d, rel).catch((e: unknown) => e)) as IscError).message;
+    expect(await codeOf(() => resolveProtocolFile(d, CLAIM))).toBe("VALIDATION");
+    expect(await messageOf(CLAIM)).toContain("ISC-reserved temporary name pattern");
+    expect(await messageOf("readme.txt")).toContain("not a markdown file");
+    expect(await messageOf("readme.txt")).not.toContain("ISC-reserved");
     expect(await codeOf(() => resolveProtocolFile(d, "readme.txt"))).toBe("VALIDATION");
     expect(await codeOf(() => resolveProtocolFile(d, "notes"))).toBe("VALIDATION");
     expect(await codeOf(() => resolveProtocolFile(d, join("..", "outside.md")))).toBe("NOT_FOUND");
