@@ -18,17 +18,18 @@ import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
 import { requireFullUuid, resolveParticipant } from "../core/identity.js";
 import {
-  cpLength, type IscEvent, isValidGroupValue, isValidTs, nowTs, sessionOf, tsToInstant,
+  CLAIM_CLASSES, type ClaimClass, cpLength, type IscEvent, isSafeSeq, isValidGroupValue, isValidSession, isValidTs, isValidUuid, nowTs, sessionOf, tsToInstant,
 } from "../core/model.js";
 import {
   archivePathOf, checkLiveJob, createResolver, type JobAddress, type Resolver,
 } from "../core/paths.js";
 import { isEligibleName, parseBlock, renderAvailable, renderEditing, replaceSpan, resolveProtocolFile } from "../core/plan.js";
-import { type JobState, replay, unreadFor } from "../core/replay.js";
-import { withJobLock } from "../core/store.js";
+import { type JobState, ownClaim, replay, unreadFor } from "../core/replay.js";
+import { appendQueue, joinQueue, nextQueue, observeQueue, queueActor, queueCanRoll, queueFamily, QUEUE_ID, queueView, waitForTurn } from "../core/queue.js";
+import { type LockedJob, withJobLock } from "../core/store.js";
 
 // ---------------------------------------------------------------------------
-// Command surface — exactly fifteen, plus universal --help (§6.3)
+// Command surface — exactly nineteen, plus universal --help (§6.3, CP-int-004)
 // ---------------------------------------------------------------------------
 
 interface CmdSpec {
@@ -51,11 +52,15 @@ const COMMANDS: Record<string, CmdSpec> = {
   status: { purpose: "Report one job, or every job under the root.", flags: { "--job": true, "--json": false } },
   view: { purpose: "Render the plan and all events as markdown.", flags: { "--job": true, "--out": true } },
   watch: { purpose: "Follow new events in the invoking terminal.", flags: { "--job": true, "--group": true } },
-  close: { purpose: "End the job; refuses while any file is claimed.", flags: { "--job": true, "--uuid": true, "--note": true } },
+  close: { purpose: "End the job; refuses open file/machine claims or a pending load warning.", flags: { "--job": true, "--uuid": true, "--note": true } },
   archive: { purpose: "Compress terminal, dormant jobs.", flags: { "--job": true, "--check": false } },
   restore: { purpose: "Make an archived job readable again.", flags: { "--job": true } },
   edit: { purpose: "Claim a protocol markdown file and announce it.", flags: { "--job": true, "--file": true, "--reason": true, "--uuid": true } },
   "edit-done": { purpose: "Release a claim, announce completion, then recovery-commit.", flags: { "--job": true, "--file": true, "--uuid": true, "--force": false, "--reason": true } },
+  hold: { purpose: "Queue whole-machine work; load class needs a false-failure evidence pointer in the purpose.", flags: { "--job": true, "--uuid": true, "--class": true, "--eta": true, "--director": true, "--json": false }, positional: "<purpose>" },
+  wait: { purpose: "Block for your turn; only a grant exits successfully.", flags: { "--job": true, "--uuid": true, "--timeout": true, "--json": false } },
+  release: { purpose: "Release your turn, or another claim with --force --reason.", flags: { "--job": true, "--uuid": true, "--claim": true, "--force": false, "--reason": true, "--json": false } },
+  queue: { purpose: "Inspect the whole-machine queue without changing it.", flags: { "--job": true, "--json": false } },
 };
 
 const USAGE_LINES: Record<string, string> = {
@@ -74,6 +79,10 @@ const USAGE_LINES: Record<string, string> = {
   restore: "restore --job <id|project/id|abs-path>",
   edit: "edit --job <id|project/id|abs-path> --file <path> --reason \"<summary>\" [--uuid <uuid|session>]",
   "edit-done": "edit-done --job <id|project/id|abs-path> --file <path> [--uuid <uuid|session>] [--force --reason \"<why>\"]",
+  hold: "hold [--job <addr>] --uuid <agent@project:session> --class gpu|timing|memory|disk|load --eta <minutes> [--director <uuid|session>] [--json] \"<purpose>\"",
+  wait: "wait [--job <addr>] [--uuid <uuid|session>] --timeout <minutes> [--json]",
+  release: "release [--job <addr>] [--uuid <uuid|session>] [--claim <job-id#seq|seq> --force --reason \"<why>\"] [--json]",
+  queue: "queue [--job <addr>] [--json]",
 };
 
 // ---------------------------------------------------------------------------
@@ -251,6 +260,10 @@ function detailOf(e: IscEvent): string {
     case "join": return `groups ${(e.groups ?? []).join(",")} start_at ${e.start_at}`;
     case "job_open": return e.title ?? "—";
     case "job_close": return e.note ?? "—";
+    case "claim": return `${e.class} ${e.eta}m — ${e.note}${e.director ? `; director ${e.director}` : ""}${e.host_pid ? `; host pid ${e.host_pid}` : ""}`;
+    case "wait": return `claim ${e.claim}; waiter pid ${e.pid}`;
+    case "start": return `claim ${e.claim}`;
+    case "release": return `claim ${e.claim}${e.reason ? ` — ${e.reason}` : ""}`;
     default: return "—";
   }
 }
@@ -269,7 +282,7 @@ function messageBlock(e: IscEvent): string[] {
 // Commands
 // ---------------------------------------------------------------------------
 
-async function cmdInit(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+async function cmdInit(p: Parsed, resolver: Resolver, cfg: ConfigValues, quiet = false): Promise<void> {
   const uuid = requireFullUuid(opt(p, "--uuid"), "init");
   const title = opt(p, "--title");
   if (title !== null) {
@@ -305,8 +318,10 @@ async function cmdInit(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promis
       (seq) => ({ seq, kind: "join", ts: nowTs(), by: uuid, groups: ["main"], start_at: 1 }),
     ),
   );
-  emit(`created ${addr.canonical} at ${addr.dir}`);
-  emit(`job_open seq ${res[0]!.seq}, join seq ${res[1]!.seq}`);
+  if (!quiet) {
+    emit(`created ${addr.canonical} at ${addr.dir}`);
+    emit(`job_open seq ${res[0]!.seq}, join seq ${res[1]!.seq}`);
+  }
 }
 
 async function cmdJoin(p: Parsed, resolver: Resolver): Promise<void> {
@@ -701,12 +716,13 @@ async function scanClaims(jobDir: string): Promise<{ rel: string; editor: string
   return claims.sort((a, b) => a.rel.localeCompare(b.rel));
 }
 
-async function cmdClose(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+async function cmdClose(p: Parsed, resolver: Resolver, cfg: ConfigValues, held?: LockedJob, quiet = false): Promise<void> {
   const note = opt(p, "--note");
   if (note !== null) admit(note, cfg.message.maxSubjectChars, "note");
   const { addr } = await liveJob(resolver, p);
 
-  await withJobLock(addr.dir, warn, async (job) => {
+  const say = quiet ? (_text: string) => {} : emit;
+  const close = async (job: LockedJob) => {
     const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true, process.env.OPENCODE_SESSION_ID);
 
     if (job.state.closed) {
@@ -716,18 +732,25 @@ async function cmdClose(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
         // §10.5 requires one stderr warning per AFFECTED INVOCATION. headHasCloseSeq
         // has no warn channel, so the obligation is discharged here.
         warn(`isc: job-local Git is unavailable for ${addr.canonical}; skipping the close recovery snapshot`);
-        emit(`already closed at seq ${closeSeq}; git unavailable`);
+        say(`already closed at seq ${closeSeq}; git unavailable`);
         return;
       }
-      if (head === "present") { emit(`already closed at seq ${closeSeq}; git already-committed`); return; }
+      if (head === "present") { say(`already closed at seq ${closeSeq}; git already-committed`); return; }
       // Report the outcome the commit ACTUALLY produced: Git or <job>/.git can become
       // unavailable between inspection and commit, and claiming a snapshot that was
       // never created would misreport recovery state.
       const outcome = await commitBoundary(addr.dir, `ISC close: ${addr.canonical}`, [`ISC-UUID: ${me.by}`], warn);
-      emit(`already closed at seq ${closeSeq}; git ${outcome === "committed" ? "committed-recovery" : "unavailable"}`);
+      say(`already closed at seq ${closeSeq}; git ${outcome === "committed" ? "committed-recovery" : "unavailable"}`);
       return;
     }
 
+    if (job.state.claims.length) {
+      const claims = job.state.claims.map((c) => ({ claim: c.record.seq, by: c.record.by }));
+      throw fail("LOCKED", `open machine claims: ${claims.map((c) => `${c.claim} by ${c.by}`).join(", ")}`, { claims });
+    }
+    if (job.state.pendingWarning) {
+      throw fail("LOCKED", "pending leftover-load warning: a claimant must start and release first", { warning: job.state.pendingWarning });
+    }
     const claims = await scanClaims(addr.dir);
     if (claims.length > 0) {
       for (const c of claims) warn(`isc: claimed: ${c.rel} by ${c.editor}`);
@@ -738,10 +761,11 @@ async function cmdClose(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
       seq, kind: "job_close", ts: nowTs(), by: me.by, ...(note !== null ? { note } : {}),
     }));
     const git = await commitBoundary(addr.dir, `ISC close: ${addr.canonical}`, [`ISC-UUID: ${me.by}`], warn);
-    emit(`closed ${addr.canonical} at seq ${res!.seq}`);
-    if (note !== null) emit(`note: ${note}`);
-    emit(`git: ${git}`);
-  });
+    say(`closed ${addr.canonical} at seq ${res!.seq}`);
+    if (note !== null) say(`note: ${note}`);
+    say(`git: ${git}`);
+  };
+  if (held) await close(held); else await withJobLock(addr.dir, warn, close);
 }
 
 async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
@@ -914,14 +938,113 @@ async function cmdEditDone(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pr
 }
 
 // ---------------------------------------------------------------------------
-// Entry point
+// Whole-machine queue commands — CP-int-004 §3.4
 // ---------------------------------------------------------------------------
 
+async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+  const identity = { supplied: opt(p, "--uuid"), envSession: process.env.ISC_SESSION, hostSession: process.env.OPENCODE_SESSION_ID };
+  const limit = cfg.message.maxSubjectChars;
+  let fields: Partial<IscEvent> = {};
+  let timeout = 0;
+  const target = opt(p, "--claim");
+  const force = has(p, "--force");
+  const reason = opt(p, "--reason");
+  if (p.command === "hold") {
+    requireFullUuid(identity.supplied, "hold");
+    const category = need(p, "--class") as ClaimClass;
+    const eta = intArg(need(p, "--eta"), "--eta");
+    if (!CLAIM_CLASSES.includes(category) || eta > 1440) throw fail("VALIDATION", "hold requires a valid class and --eta in 1..1440 minutes");
+    if (!p.positionals.length) throw fail("USAGE", "hold requires a purpose");
+    const note = admit(p.positionals.join(" "), limit, "purpose");
+    if (!note.length) throw fail("VALIDATION", "purpose must be nonempty");
+    const director = opt(p, "--director");
+    if (director !== null && !isValidUuid(director) && !isValidSession(director)) throw fail("VALIDATION", "director must be a full UUID or session ID");
+    const host = process.env.ISC_HOST_PID ?? "";
+    fields = { class: category, eta, note, ...(director !== null ? { director } : {}),
+      ...(/^[0-9]+$/.test(host) && isSafeSeq(Number(host)) ? { host_pid: Number(host) } : {}) };
+  } else if (p.command === "wait") {
+    timeout = intArg(need(p, "--timeout"), "--timeout");
+    if (timeout > 240) throw fail("VALIDATION", "--timeout must be in 1..240 minutes");
+  } else if (p.command === "release") {
+    if ((target !== null) !== force || force !== (reason !== null)) throw fail("USAGE", "--claim, --force and --reason must be supplied together");
+    if (reason !== null) {
+      if (!reason.length) throw fail("VALIDATION", "release reason must be nonempty");
+      admit(reason, limit, "reason");
+    }
+    if (target !== null) {
+      const parts = target.split("#");
+      if (parts.length > 2) throw fail("VALIDATION", "claim must be job-id#seq or a sequence");
+      if (parts.length === 2) {
+        const addressed = opt(p, "--job");
+        if (addressed && (await resolver.job(addressed)).id !== parts[0]) throw fail("VALIDATION", "qualified claim does not match --job");
+        if (!addressed) p.flags.set("--job", `global/${parts[0]}`);
+      }
+      fields.claim = intArg(parts.at(-1)!, "--claim");
+    }
+  }
+  let addr = opt(p, "--job") ? await resolver.job(opt(p, "--job")!) : undefined;
+  const root = addr ? dirname(dirname(addr.dir)) : await resolver.root();
+  const check = () => queueFamily(root);
+  const create = (id: string) => cmdInit({ command: "init", positionals: [], flags: new Map([["--job", join(root, "global", id)], ["--uuid", identity.supplied!]]) }, resolver, cfg, true);
+  const family = await check();
+  if (!addr) {
+    const current = family.current ?? (p.command === "hold" ? await nextQueue(root, create) : null);
+    if (!current) throw fail("NOT_FOUND", family.existed ? "machine queue has no open job" : "machine queue not open yet");
+    addr = await resolver.job(current.dir);
+  }
+  const followsFamily = addr.project === "global" && QUEUE_ID.test(addr.id);
+  let result: Record<string, unknown> | null;
+  for (;;) {
+    p.flags.set("--job", addr.dir);
+    const { state } = await liveJob(resolver, p);
+    if (state.closed && p.command !== "hold" && p.command !== "queue") throw fail("NOT_FOUND", `machine queue job is closed: ${addr.canonical}`);
+    if (p.command === "queue") result = queueView(state);
+    else if (p.command === "wait") result = await waitForTurn(addr.dir, identity, timeout * 60_000, warn, undefined, check);
+    else result = await withJobLock(addr.dir, warn, async (job) => {
+      await check();
+      if (job.state.closed) return null;
+      if (p.command === "hold") await joinQueue(job, identity.supplied!);
+      const me = queueActor(job.state, identity);
+      if (p.command === "hold") {
+        await observeQueue(job, me.by);
+        if (followsFamily && queueCanRoll(job.state)) { await cmdClose(p, resolver, cfg, job, true); return null; }
+        const event = await appendQueue(job, me.by, "claim", fields);
+        const view = queueView(job.state);
+        return { claim: event.seq, place: view.claims.findIndex((c) => c.claim === event.seq) + 1,
+          holder: view.claims[0] ?? null, next: `run isc wait --job ${addr!.canonical} --timeout <minutes>` };
+      }
+      const c = target === null ? ownClaim(job.state, me.sessionId) : job.state.claims.find((c) => c.record.seq === fields.claim);
+      if (!c) throw fail("NOT_FOUND", "no open claim to release");
+      if (force && sessionOf(c.record.by) === me.sessionId) throw fail("VALIDATION", "release your own claim without --claim --force --reason");
+      const event = await appendQueue(job, me.by, "release", { claim: c.record.seq, ...(reason !== null ? { reason } : {}) });
+      return { claim: c.record.seq, seq: event.seq, by: event.by, reason: event.reason ?? null,
+        started: c.start !== null, startedAt: c.start?.ts ?? null };
+    });
+    if (result) break;
+    if (!followsFamily || p.command !== "hold") throw fail(p.command === "hold" ? "VALIDATION" : "NOT_FOUND", `machine queue job is closed: ${addr.canonical}`);
+    addr = await resolver.job((await nextQueue(root, create)).dir);
+  }
+  const ref = (seq: number) => `${addr.id}#${seq}`;
+  if (typeof result.claim === "number") result.claimRef = ref(result.claim);
+  for (const c of (result.claims ?? []) as { claim: number; claimRef?: string }[]) c.claimRef = ref(c.claim);
+  if (result.holder) { const c = result.holder as { claim: number; claimRef?: string }; c.claimRef = ref(c.claim); }
+  if (has(p, "--json")) { emit(JSON.stringify({ command: p.command, job: addr.dir, ...result })); return; }
+  if (p.command === "queue") {
+    const view = result as ReturnType<typeof queueView>;
+    for (const c of view.claims) emit(`[${ref(c.claim)}] ${c.by}; director ${c.director ?? "unspecified"}; ${c.class} ${c.eta}m — ${c.note}; ${c.state}; ${c.waiting}; process ${c.process}${c.pending ? `; pending: ${c.pending}` : ""}`);
+    emit(`${view.recordCount} records${view.rolloverDue ? "; rollover due" : ""}`);
+  } else emit(`${p.command}: ${JSON.stringify(result)}`);
+  if (p.command === "release" && result.started) emit(`claim ${result.claimRef} was running since ${result.startedAt}${force ? "; releasing does not stop its work" : ""}`);
+  if (result.warning) emit(`WARNING: check for leftover load — ${JSON.stringify(result.warning)}`);
+}
+
+// Entry point
 const HANDLERS: Record<string, (p: Parsed, r: Resolver, c: ConfigValues) => Promise<void>> = {
   init: cmdInit, join: (p, r) => cmdJoin(p, r), write: cmdWrite, list: (p, r) => cmdList(p, r),
   read: (p, r) => cmdRead(p, r), dismiss: cmdDismiss, leave: (p, r) => cmdLeave(p, r),
   status: (p, r) => cmdStatus(p, r), view: (p, r) => cmdView(p, r), watch: (p, r) => cmdWatch(p, r),
   close: cmdClose, archive: cmdArchive, restore: (p, r) => cmdRestore(p, r), edit: cmdEdit, "edit-done": cmdEditDone,
+  hold: cmdQueue, wait: cmdQueue, release: cmdQueue, queue: cmdQueue,
 };
 
 async function main(argv: string[]): Promise<number> {

@@ -6,7 +6,7 @@ const target = resolve(process.argv[2] ?? "");
 const base = "C:\\ai-work\\testing\\_test-runs\\";
 if (!process.argv[2] || !target.toLowerCase().startsWith(base.toLowerCase())) throw new Error("pass a fresh staging root under testing/_test-runs");
 mkdirSync(target); // exclusive: never replace another test's packet set
-writeFileSync(join(target, "test-root-owner.json"), JSON.stringify({ owner: "Partner-GPT ses_e8e2a4f79ffeKyIqX9Vijwv5D3",
+writeFileSync(join(target, "test-root-owner.json"), JSON.stringify({ owner: "Partner-GPT ses_e880c7c9bffewSEjgOUMm1QSfb",
   purpose: "CP-int-002 reproducible test-only wrapper copies", credentials: "none", created: new Date().toISOString() }) + "\n");
 const repo = resolve(import.meta.dir, "../../.."), packet = join(repo, "packet/v2");
 const template = readFileSync(join(import.meta.dir, "wrapper.ts"), "utf8").replaceAll('"../../../src/', '"./src/');

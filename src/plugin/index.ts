@@ -19,7 +19,7 @@
 import { fileURLToPath } from "node:url";
 import { installTemplates } from "./installer.js";
 import { initializationArchivePass, resolveConfig } from "./startup.js";
-import { isCovered, type NoticeStoreRequest, noticeKey, readTransformInput, unreadSet } from "./stored-notice.js";
+import { isCovered, type NoticeStoreRequest, noticeKey, noticeSet, readTransformInput } from "./stored-notice.js";
 
 /**
  * Minimal structural views of the host shapes ISC actually touches (§8.1).
@@ -104,7 +104,7 @@ export const iscPlugin = async (input: PluginInputLike): Promise<Record<string, 
 
   /** Sessions whose immediately following transform must inject nothing (§8.2). */
   const suppressNextTransform = new Set<string>();
-  /** Per session, the unread set ISC's last stored notice covered in this process (§8.6). */
+  /** Per session, the message/queue identities covered by the last stored notice in this process. */
   const announced = new Map<string, Set<string>>();
 
   return {
@@ -129,7 +129,8 @@ export const iscPlugin = async (input: PluginInputLike): Promise<Record<string, 
       if (typeof hookInput?.sessionID === "string" && hookInput.sessionID.length > 0) {
         output.env.ISC_SESSION = hookInput.sessionID;
         output.env.ISC_CLI = cliPath;
-      }
+        output.env.ISC_HOST_PID = String(process.pid);
+      } else output.env.ISC_HOST_PID = ""; // Override inherited agent-shell values on PTYs.
     },
 
     "experimental.session.compacting": async (hookInput: { sessionID: string }): Promise<void> => {
@@ -160,15 +161,15 @@ export const iscPlugin = async (input: PluginInputLike): Promise<Record<string, 
             return;
           }
           const jobs = await scanRoot(cfg.root, sessionID, log);
-          const unread = unreadSet(jobs);
-          if (unread.size === 0 || isCovered(unread, announced.get(sessionID))) return;
+          const members = noticeSet(jobs);
+          if (members.size === 0 || isCovered(members, announced.get(sessionID))) return;
           // A missing writer throws here and is logged below; only a stored or
           // already-existing notice counts as announced, so anything else leaves
           // the notice due at the next model call. No retry or other handling.
           const result: unknown = await (host.store as (r: NoticeStoreRequest) => Promise<unknown>)({
-            producer: "isc", key: noticeKey(unread), text: renderNotice(jobs, cfg.notice),
+            producer: "isc", key: noticeKey(members), text: renderNotice(jobs, cfg.notice),
           });
-          if (result === "stored" || result === "existing") announced.set(sessionID, unread);
+          if (result === "stored" || result === "existing") announced.set(sessionID, members);
           return;
         }
 

@@ -3,18 +3,20 @@ import { createHash } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
-const pin = "f4570e46c9ea5344c3cfab5b2e9df99a6180afd6";
+const pin = "8408fe5178787b83a9abb0d1d26c4c2acea2f482";
+const sharedHost = "C:\\ai-work\\DTD\\_agent-worktrees\\opencode-pr\\opencode_main\\v2-harness-host\\worktree";
 const harness = "C:\\ai-work\\DTD\\opencode-pr\\Artifacts_Agents\\scripts\\house08\\cotenancy";
+const anchor = "ct-8408-good"; // control receipt anchoring the seven ct-8408-* calibration controls for `pin`
 const repo = resolve(import.meta.dir, "../../.."), prefix = process.argv[2], staging = resolve(process.argv[3] ?? "");
 const modes = (process.argv[4] ?? "shipped,good,lock,reseed,global,noCleanup,forward").split(",");
 const items: Record<string, string[]> = { lock: ["identity", "locks"], reseed: ["identity", "locks"], global: ["singleton"], noCleanup: ["resources"], forward: ["resources"] };
 if (!prefix || !/^[a-z0-9-]+$/.test(prefix) || !staging.toLowerCase().startsWith("c:\\ai-work\\testing\\_test-runs\\") ||
     modes.some((m) => !["shipped", "good", ...Object.keys(items)].includes(m))) throw new Error("pass a fresh label prefix, owned staging root and optional modes CSV");
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
-if (json(join(staging, "test-root-owner.json")).owner !== "Partner-GPT ses_e8e2a4f79ffeKyIqX9Vijwv5D3") throw new Error("staging owner differs");
+if (json(join(staging, "test-root-owner.json")).owner !== "Partner-GPT ses_e880c7c9bffewSEjgOUMm1QSfb") throw new Error("staging owner differs");
 const save = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
 const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex").toUpperCase();
-const calibration = json(join(harness, "receipts/ct-f457-good/result.json"));
+const calibration = json(join(harness, "receipts", anchor, "result.json"));
 const calibrationChecks = calibration.harness.map((entry: any) => {
   const path = resolve(harness, entry.file), rel = relative(resolve(harness, "../.."), path);
   if (rel.startsWith("..") || rel.includes(":") || entry.file.split(/[\\/]/).some((p: string) => /^\.env/i.test(p) || /^(auth|service-local)\.json$/i.test(p)) ||
@@ -22,7 +24,9 @@ const calibrationChecks = calibration.harness.map((entry: any) => {
   return { file: entry.file, expected: entry.sha256, actual: hash(path) };
 });
 const hashesMatch = (rows: typeof calibrationChecks) => rows.length === 18 && new Set(rows.map((r: any) => r.file)).size === 18 && rows.every((r: any) => r.actual === r.expected);
-if (calibration.code_commit !== pin || !hashesMatch(calibrationChecks)) throw new Error("harness drift: run all seven calibration controls before proceeding");
+if (calibration.label !== anchor || calibration.code_commit !== pin || calibration.launcher?.pin !== pin ||
+    String(calibration.code).toLowerCase() !== sharedHost.toLowerCase()) throw new Error("calibration anchor is not bound to the expected host pin");
+if (!hashesMatch(calibrationChecks)) throw new Error("harness drift: run all seven calibration controls before proceeding");
 const confusable = calibrationChecks.map((r: any, n: number) => n ? r : { ...r, actual: (r.actual[0] === "0" ? "1" : "0") + r.actual.slice(1) });
 if (hashesMatch(confusable)) throw new Error("source-hash discriminator accepted one changed file");
 
@@ -73,13 +77,14 @@ function collect(source: string, target: string): void {
 
 mkdirSync(join(import.meta.dir, "receipts"), { recursive: true });
 const out = join(import.meta.dir, "receipts", prefix); mkdirSync(out, { recursive: false });
-save(join(out, "calibration-binding.json"), { source: "d7e5d4d", calibration: "fa4fc448", code_commit: pin, checks: calibrationChecks, oppositeCaseRejected: true });
+save(join(out, "calibration-binding.json"), { anchor, anchorResultSha256: hash(join(harness, "receipts", anchor, "result.json")), host: sharedHost, code_commit: pin,
+  anchorLauncher: calibration.launcher, checks: calibrationChecks, oppositeCaseRejected: true });
 copyFileSync(join(staging, "derivation.json"), join(out, "derivation.json"));
 const runs: any[] = [];
 try {
   for (const mode of modes) {
     const label = `${prefix}-${mode.toLowerCase()}`, args = ["pwsh", "-NoProfile", "-File", join(harness, "Invoke-PluginCoTenancy.ps1"),
-      "-Plugin", mode === "shipped" ? join(repo, "packet/v2") : join(staging, mode), "-Label", label];
+      "-Plugin", mode === "shipped" ? join(repo, "packet/v2") : join(staging, mode), "-Label", label, "-Code", sharedHost];
     if (mode !== "shipped") args.push("-Manifest", join(import.meta.dir, "manifest.json"));
     const child = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

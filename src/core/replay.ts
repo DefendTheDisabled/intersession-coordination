@@ -9,6 +9,7 @@
 import { readFile } from "node:fs/promises";
 import {
   type IscEvent,
+  hostExitReason,
   isSafeSeq,
   sessionOf,
   validateShape,
@@ -53,7 +54,22 @@ export interface JobState {
   /** True when the raw text is nonempty and does not end with `\n` (§7.2). */
   unterminatedTail: boolean;
   warnings: ReplayWarning[];
+  /** Open queue claims, in sequence order (CP-int-004 §3.2). */
+  claims: QueueClaim[];
+  pendingWarning: GrantWarning | null;
 }
+
+export interface GrantWarning { claim: IscEvent; release: IscEvent }
+export interface QueueClaim {
+  record: IscEvent;
+  becameHolderAt: string | null;
+  start: IscEvent | null;
+  waits: IscEvent[];
+  grantWarning: GrantWarning | null;
+}
+
+export const ownClaim = (st: JobState, session: string): QueueClaim | undefined =>
+  st.claims.find((c) => sessionOf(c.record.by) === session);
 
 /** `Unread(P)` — messages above P's cursor, in P's groups, authored by another session (§5.4). */
 export function unreadFor(state: JobState, p: Participant): IscEvent[] {
@@ -127,6 +143,7 @@ export function replay(raw: string | Buffer): JobState {
     opened: false, openRecord: null, closed: false, closeSeq: 0,
     highWater: 0, highestMessageSeq: 0, lastActivityTs: null,
     unterminatedTail: unterminated, warnings: [],
+    claims: [], pendingWarning: null,
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -186,7 +203,7 @@ export function replay(raw: string | Buffer): JobState {
 }
 
 /** Stateful replay preconditions (§5.2). Returns a rejection reason, or null to accept. */
-function precondition(st: JobState, e: IscEvent, priorReserved: number): string | null {
+export function precondition(st: JobState, e: IscEvent, priorReserved = st.highWater): string | null {
   const sess = sessionOf(e.by);
   const p = st.bySession.get(sess);
   const active = p !== undefined && p.active;
@@ -219,7 +236,26 @@ function precondition(st: JobState, e: IscEvent, priorReserved: number): string 
       return active ? null : "author is not an active participant";
     case "job_close":
       if (st.closed) return "the job is already closed";
+      if (st.claims.length) return "the job has open queue claims";
+      if (st.pendingWarning) return "the job has a pending leftover-load warning; a claimant must start and release first";
       return active ? null : "author is not an active participant";
+    case "claim":
+      if (st.closed) return "the job is closed";
+      if (!active) return "author is not an active participant";
+      return ownClaim(st, sess) ? "session already has an open claim" : null;
+    case "wait":
+    case "start":
+    case "release": {
+      if (!active) return "author is not an active participant";
+      const c = st.claims.find((c) => c.record.seq === e.claim);
+      if (!c) return "claim is not open";
+      const own = sessionOf(c.record.by) === sess;
+      if (e.kind === "release") return !own && !e.reason ? "releasing another session's claim requires a reason" : null;
+      if (!own) return "only the claimant's session may wait or start";
+      if (c.start) return "claim has already started";
+      if (e.kind === "start" && st.claims[0] !== c) return "only the holder may start";
+      return null;
+    }
   }
   return null;
 }
@@ -272,6 +308,28 @@ function apply(st: JobState, e: IscEvent): void {
       st.closed = true;
       st.closeSeq = e.seq;
       break;
+    case "claim":
+      st.claims.push({ record: e, becameHolderAt: st.claims.length ? null : e.ts, start: null, waits: [], grantWarning: null });
+      break;
+    case "wait":
+      st.claims.find((c) => c.record.seq === e.claim)!.waits.push(e);
+      break;
+    case "start": {
+      const c = st.claims.find((c) => c.record.seq === e.claim)!;
+      c.start = e;
+      c.grantWarning = st.pendingWarning;
+      st.pendingWarning = null;
+      break;
+    }
+    case "release": {
+      const i = st.claims.findIndex((c) => c.record.seq === e.claim);
+      const c = st.claims[i]!;
+      if (c.start) st.pendingWarning = c.record.host_pid !== undefined && e.reason === hostExitReason(c.record.host_pid, true)
+        ? { claim: c.record, release: e } : null;
+      st.claims.splice(i, 1);
+      if (i === 0 && st.claims[0]) st.claims[0].becameHolderAt = e.ts;
+      break;
+    }
   }
 }
 

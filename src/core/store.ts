@@ -44,7 +44,7 @@ export interface LockedJob {
 }
 
 /** Probe whether the OS positively establishes that a PID does NOT exist. */
-function isPositivelyDead(pid: number): boolean {
+export function isPositivelyDead(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid < 1) return false;
   try {
     process.kill(pid, 0);

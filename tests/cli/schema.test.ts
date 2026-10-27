@@ -47,13 +47,13 @@ beforeAll(async () => {
 });
 
 interface Run { code: number; stdout: string; stderr: string }
-function isc(args: string[]): Promise<Run> {
+function isc(args: string[], script = CLI): Promise<Run> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "",
     TEMP: process.env.TEMP ?? "", XDG_CONFIG_HOME: xdg,
   };
   return new Promise((resolve, reject) => {
-    const c = spawn(BUN, ["run", CLI, ...args], { cwd, env, windowsHide: true });
+    const c = spawn(BUN, ["--no-env-file", "run", script, ...args], { cwd, env, windowsHide: true });
     let stdout = ""; let stderr = "";
     c.stdout.on("data", (d) => { stdout += String(d); });
     c.stderr.on("data", (d) => { stderr += String(d); });
@@ -85,10 +85,10 @@ afterEach(async () => {
 });
 
 describe("the SPEC schema is extractable and compiles", () => {
-  test("it is Draft 2020-12 with the four documented output shapes", async () => {
+  test("it is Draft 2020-12 with the eight documented output shapes", async () => {
     const schema = extractSchema(await readFile(SPEC, "utf8")) as Record<string, unknown>;
     expect(schema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
-    expect((schema.oneOf as unknown[])).toHaveLength(4);
+    expect((schema.oneOf as unknown[])).toHaveLength(8);
   });
 
   test("it rejects a payload that hand-written assertions would pass", () => {
@@ -96,6 +96,10 @@ describe("the SPEC schema is extractable and compiles", () => {
     // assertion-by-assertion test cannot catch.
     expect(() => conforms({ command: "list", job: "/j", events: [], shown: 0, cursor: 0, unread: 0, extra: 1 })).toThrow();
     expect(() => conforms({ command: "list", job: "/j", events: [], shown: 0, cursor: 0, unread: 0 })).not.toThrow();
+  });
+
+  test("queue schemas reject a command token without the required coordination facts", () => {
+    for (const command of ["hold", "wait", "release", "queue"]) expect(() => conforms({ command })).toThrow();
   });
 });
 
@@ -138,6 +142,40 @@ describe("real CLI --json output conforms to §6.4", () => {
   test("statusJobOutput and statusRootOutput", async () => {
     conforms(JSON.parse((await isc(R("status", "--job", "demo/j", "--json"))).stdout));
     conforms(JSON.parse((await isc(R("status", "--json"))).stdout));
+  });
+
+  test("queue outputs and all four queue event alternatives conform to the same published schema", async () => {
+    const args = (command: string, session?: string, ...rest: string[]) => R(command, "--job", "demo/j", ...(session ? ["--uuid", session] : []), "--json", ...rest);
+    for (const session of ["ses_alpha", "ses_beta"]) {
+      const h = await isc(args("hold", session === "ses_alpha" ? A : B, "--class", "timing", "--eta", "10", "--director", A, "schema work"));
+      expect(h.code).toBe(0); conforms(JSON.parse(h.stdout));
+    }
+    const queued = await isc(args("wait", "ses_beta", "--timeout", "1"), join(import.meta.dir, "../helpers/queue-fast-cli.ts"));
+    expect(queued.code).toBe(4); expect(queued.stdout).toBe("");
+    const start = await isc(args("wait", "ses_alpha", "--timeout", "1")); expect(start.code).toBe(0); conforms(JSON.parse(start.stdout));
+    const queue = await isc(args("queue")); expect(queue.code).toBe(0); conforms(JSON.parse(queue.stdout));
+    const release = await isc(args("release", "ses_alpha")); expect(release.code).toBe(0); conforms(JSON.parse(release.stdout));
+    const listed = await isc(args("list", "ses_beta")); expect(listed.code).toBe(0);
+    const payload = JSON.parse(listed.stdout); conforms(payload);
+    for (const kind of ["claim", "wait", "start", "release"]) expect(payload.events.some((e: { kind: string }) => e.kind === kind)).toBe(true);
+  });
+
+  test("releaseOutput pairs started with its timestamp for own and forced release", async () => {
+    for (const forced of [false, true]) for (const started of [false, true]) {
+      const h = await isc(R("hold", "--job", "demo/j", "--uuid", A, "--class", "timing", "--eta", "1", "--json", "schema work"));
+      expect(h.code).toBe(0);
+      const claim = JSON.parse(h.stdout).claim;
+      if (started) expect((await isc(R("wait", "--job", "demo/j", "--uuid", "ses_alpha", "--timeout", "1", "--json"))).code).toBe(0);
+      const identity = forced ? ["--uuid", "ses_beta", "--claim", String(claim), "--force", "--reason", "schema release"] : ["--uuid", "ses_alpha"];
+      const r = await isc(R("release", "--job", "demo/j", ...identity, "--json"));
+      expect(r.code).toBe(0);
+      const payload = JSON.parse(r.stdout);
+      conforms(payload); expect(payload.started).toBe(started);
+      expect(payload.startedAt === null).toBe(!started);
+      expect(() => conforms({ ...payload, started: !started })).toThrow();
+      const missing = { ...payload }; delete missing.startedAt;
+      expect(() => conforms(missing)).toThrow();
+    }
   });
 
   test("an empty selection still conforms", async () => {

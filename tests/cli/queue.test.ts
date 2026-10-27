@@ -1,0 +1,492 @@
+/** CP-int-004 public commands, real child-process cancellation, and the success-only recipe. */
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { hostExitReason, type IscEvent, nowTs, serializeEvent } from "../../src/core/model.js";
+import { replay } from "../../src/core/replay.js";
+
+const PKG = join(import.meta.dir, "../..");
+const CLI = join(PKG, "src/cli/isc.ts"), FAST = join(PKG, "tests/helpers/queue-fast-cli.ts");
+const ROLL = join(PKG, "tests/helpers/queue-rollover-cli.ts");
+const A = "A@demo:ses_a", B = "B@demo:ses_b", D = "Director@demo:ses_d";
+const JOB = "global/host-queue-1";
+let root: string, job: string, xdg: string;
+const children = new Set<ChildProcessWithoutNullStreams>();
+type Result = { code: number; stdout: string; stderr: string };
+function start(args: string[], env: Record<string, string> = {}, script = CLI) {
+  const child = spawn(process.execPath, ["--no-env-file", "run", script, "--root", root, ...args], {
+    cwd: root, windowsHide: true, env: { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", TEMP: tmpdir(), XDG_CONFIG_HOME: xdg, ...env },
+  });
+  children.add(child);
+  let stdout = "", stderr = "";
+  child.stdout.on("data", (s) => { stdout += String(s); }); child.stderr.on("data", (s) => { stderr += String(s); });
+  const done = new Promise<Result>((resolve, reject) => {
+    child.on("error", reject); child.on("close", (code) => { children.delete(child); resolve({ code: code ?? -1, stdout, stderr }); });
+  });
+  return { child, done, output: () => stdout };
+}
+const run = (args: string[], env: Record<string, string> = {}, script = CLI) => start(args, env, script).done;
+const log = async () => replay(await readFile(join(job, "events.jsonl")));
+const json = (r: Result) => { expect(r.code).toBe(0); return JSON.parse(r.stdout); };
+function error(r: Result, code: number) {
+  expect(r.code).toBe(code); expect(r.stdout).toBe("");
+  return JSON.parse(r.stderr.trimEnd().split("\n").at(-1)!).error;
+}
+const hold = (session = "ses_a", extra: string[] = [], env: Record<string, string> = {}) =>
+  run(["hold", "--uuid", ({ ses_a: A, ses_b: B, ses_d: D } as Record<string, string>)[session] ?? session, "--class", "gpu", "--eta", "10", "--json", ...extra, "whole-machine work"], env);
+async function until(check: () => boolean | Promise<boolean>, label: string) {
+  for (let i = 0; i < 300; i++) { if (await check()) return; await Bun.sleep(10); }
+  throw new Error(`child checkpoint not reached: ${label}`);
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "isc-cp004-cli-")); xdg = join(root, "config");
+  job = join(root, "global", "host-queue-1");
+  await mkdir(job, { recursive: true }); await mkdir(xdg);
+  await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "ses_e880c7c9bffewSEjgOUMm1QSfb", kind: "queue-cli-test" }));
+  const events: IscEvent[] = [
+    { seq: 1, kind: "job_open", ts: nowTs(), by: A },
+    ...[A, B, D].map((by, i) => ({ seq: i + 2, kind: "join" as const, ts: nowTs(), by, groups: ["main"], start_at: 1 })),
+  ];
+  await writeFile(join(job, "events.jsonl"), events.map((e) => serializeEvent(e) + "\n").join(""));
+  await writeFile(join(job, "plan.md"), "# Queue fixture\n");
+});
+afterEach(async () => {
+  for (const child of [...children]) {
+    const closed = new Promise<void>((r) => child.once("close", () => r())); child.kill(); await closed;
+  }
+  await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+});
+
+test("hold defaults to the global family; queue is identity-free, read-only and reports qualified claims", async () => {
+  const h = json(await hold("ses_a", ["--director", D]));
+  expect(h).toMatchObject({ command: "hold", job, claim: 5, claimRef: "host-queue-1#5", place: 1, next: expect.stringContaining("isc wait --job global/host-queue-1") });
+  expect(h.holder).toMatchObject({ claim: 5, by: A, class: "gpu", eta: 10, director: D, note: "whole-machine work", state: "turn unused 0m" });
+  json(await hold("ses_b"));
+  const before = await readFile(join(job, "events.jsonl"));
+  const q = json(await run(["queue", "--json"]));
+  expect(q).toMatchObject({ command: "queue", job, recordCount: 6, rolloverDue: false, warning: null });
+  expect(q.claims.map((c: { by: string }) => c.by)).toEqual([A, B]);
+  expect(await readFile(join(job, "events.jsonl"))).toEqual(before);
+  const human = await run(["queue"]); expect(human.code).toBe(0);
+  for (const s of [A, B, D, "6 records", "gpu 10m", "not waiting", "process unknown"]) expect(human.stdout).toContain(s);
+});
+
+test("explicit --job addresses a non-family field queue without creating an absent one", async () => {
+  const other = join(root, "demo", "field"); await mkdir(other, { recursive: true });
+  await writeFile(join(other, "plan.md"), ""); await writeFile(join(other, "events.jsonl"), await readFile(join(job, "events.jsonl")));
+  const h = json(await hold("ses_a", ["--job", "demo/field"])); expect(h.job).toBe(other);
+  expect((await log()).claims).toHaveLength(0);
+  error(await run(["hold", "--job", "demo/absent", "--uuid", A, "--class", "gpu", "--eta", "1", "--json", "x"]), 3);
+});
+
+test("default queue commands cannot open the first family job", async () => {
+  await rm(join(root, "global"), { recursive: true });
+  for (const args of [["hold", "--uuid", A, "--class", "gpu", "--eta", "1", "x"],
+    ["wait", "--uuid", "ses_a", "--timeout", "1"], ["release", "--uuid", "ses_a"], ["queue"]]) {
+    expect(error(await run([...args, "--json"]), 3).message).toBe("machine queue not open yet");
+  }
+  expect(await stat(join(root, "global")).catch(() => null)).toBeNull();
+});
+
+test("hold on an explicitly closed non-family field job is VALIDATION under CP3.4", async () => {
+  const field = join(root, "global", "field-queue-1"); await mkdir(field);
+  await writeFile(join(field, "plan.md"), ""); await writeFile(join(field, "events.jsonl"), await readFile(join(job, "events.jsonl")));
+  expect((await run(["close", "--job", "global/field-queue-1", "--uuid", "ses_a"])).code).toBe(0);
+  const result = await hold("ses_a", ["--job", "global/field-queue-1"]);
+  expect(error(result, 5).code).toBe("VALIDATION");
+  expect((await log()).claims).toEqual([]);
+});
+
+test("all four queue commands refuse multiple open family jobs without writing", async () => {
+  const other = join(root, "global", "host-queue-2"); await mkdir(other);
+  await writeFile(join(other, "plan.md"), "");
+  const before = await readFile(join(job, "events.jsonl")); await writeFile(join(other, "events.jsonl"), before);
+  for (const args of [["hold", "--uuid", A, "--class", "gpu", "--eta", "1", "x"],
+    ["wait", "--uuid", "ses_a", "--timeout", "1"], ["release", "--uuid", "ses_a"], ["queue"]]) {
+    const e = error(await run([...args, "--json"]), 5);
+    expect(e.message).toContain("global/host-queue-1"); expect(e.message).toContain("global/host-queue-2");
+    expect(e.details.jobs).toEqual(expect.arrayContaining([job, other]));
+  }
+  expect(await readFile(join(job, "events.jsonl"))).toEqual(before); expect(await readFile(join(other, "events.jsonl"))).toEqual(before);
+});
+
+test("hold rolls over via normal close/init, respects archived names, and emits one JSON value", async () => {
+  await mkdir(join(root, "global", "_archive"));
+  await writeFile(join(root, "global", "_archive", "host-queue-7.tar.gz"), "reserved name only");
+  const h = json(await run(["hold", "--uuid", A, "--class", "timing", "--eta", "1", "--json", "next job"], {}, ROLL));
+  expect(h).toMatchObject({ job: join(root, "global", "host-queue-8"), claim: 3, claimRef: "host-queue-8#3" });
+  expect((await log()).closed).toBe(true); expect((await log()).claims).toEqual([]);
+  expect((await log()).events.at(-1)?.kind).toBe("job_close");
+  const fresh = replay(await readFile(join(h.job, "events.jsonl")));
+  expect(fresh.warnings).toEqual([]); expect(fresh.participants.map((p) => p.by)).toEqual([A]);
+  expect(fresh.claims[0]!.record.by).toBe(A);
+});
+
+test("a pending leftover-load warning keeps the next claim in the old job before a later rollover", async () => {
+  const raw = await readFile(join(job, "events.jsonl"), "utf8");
+  await writeFile(join(job, "events.jsonl"), raw + [
+    { seq: 5, kind: "claim", ts: nowTs(), by: A, class: "gpu", eta: 1, note: "previous load", host_pid: 701 },
+    { seq: 6, kind: "start", ts: nowTs(), by: A, claim: 5 },
+    { seq: 7, kind: "release", ts: nowTs(), by: A, claim: 5, reason: hostExitReason(701, true) },
+  ].map((e) => JSON.stringify(e) + "\n").join(""));
+  const h = json(await run(["hold", "--uuid", B, "--class", "gpu", "--eta", "1", "--json", "check old load"], {}, ROLL));
+  expect(h.job).toBe(job); expect((await log()).closed).toBe(false);
+  const grant = json(await run(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"]));
+  expect(grant.warning.claim.seq).toBe(5); expect((await log()).pendingWarning).toBeNull();
+  json(await run(["release", "--uuid", "ses_b", "--json"]));
+  const later = json(await run(["hold", "--uuid", A, "--class", "gpu", "--eta", "1", "--json", "later hold"], {}, ROLL));
+  expect(later.job).toBe(join(root, "global", "host-queue-2")); expect((await log()).closed).toBe(true);
+});
+
+test("Q-R10 manual close refuses a pending warning without appending; a warned start and release permit a successor", async () => {
+  const file = join(job, "events.jsonl"), raw = await readFile(file, "utf8");
+  await writeFile(file, raw + [
+    { seq: 5, kind: "claim", ts: nowTs(), by: A, class: "gpu", eta: 1, note: "previous load", host_pid: 701 },
+    { seq: 6, kind: "start", ts: nowTs(), by: A, claim: 5 },
+    { seq: 7, kind: "release", ts: nowTs(), by: A, claim: 5, reason: hostExitReason(701, true) },
+  ].map((e) => JSON.stringify(e) + "\n").join(""));
+  const before = await readFile(file);
+  const refused = await run(["close", "--job", JOB, "--uuid", "ses_a"]);
+  expect(refused.code, "Q-R10 pending warning close was not refused").toBe(4); expect(refused.stdout).toBe("");
+  expect(refused.stderr).toContain("pending leftover-load warning"); expect(refused.stderr).toContain("a claimant must start and release first");
+  expect(await readFile(file)).toEqual(before); expect((await log()).closed).toBe(false); expect((await log()).warnings).toEqual([]);
+  const held = json(await hold("ses_b")); expect(held.job).toBe(job);
+  const grant = json(await run(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"]));
+  expect(grant.warning.claim.seq).toBe(5); expect((await log()).pendingWarning).toBeNull();
+  expect((await run(["close", "--job", JOB, "--uuid", "ses_a"])).code).toBe(4); // must release the started claim too
+  json(await run(["release", "--uuid", "ses_b", "--json"]));
+  expect((await run(["close", "--job", JOB, "--uuid", "ses_a"])).code).toBe(0);
+  const next = json(await hold()); expect(next.job).toBe(join(root, "global", "host-queue-2"));
+  expect(json(await run(["wait", "--uuid", "ses_a", "--timeout", "1", "--json"])).warning).toBeNull();
+});
+
+test("explicit inspection of a closed queue remains read-only while default, wait and release stay unavailable", async () => {
+  expect((await run(["close", "--job", JOB, "--uuid", "ses_a"])).code).toBe(0);
+  const before = await readFile(join(job, "events.jsonl"));
+  const view = json(await run(["queue", "--job", JOB, "--json"]));
+  expect(view).toMatchObject({ command: "queue", job, claims: [], warning: null, recordCount: 5 });
+  expect((await run(["queue", "--job", JOB])).stdout).toContain("5 records");
+  error(await run(["queue", "--json"]), 3);
+  error(await run(["wait", "--job", JOB, "--uuid", "ses_a", "--timeout", "1", "--json"]), 3);
+  error(await run(["release", "--job", JOB, "--uuid", "ses_a", "--json"]), 3);
+  expect(await readFile(join(job, "events.jsonl"))).toEqual(before); expect((await log()).closed).toBe(true);
+});
+
+test("claim-first holds stay in the old job; close-first concurrent holds converge in the successor", async () => {
+  json(await hold());
+  const blocked = json(await run(["hold", "--uuid", B, "--class", "gpu", "--eta", "1", "--json", "after claim"], {}, ROLL));
+  expect(blocked.job).toBe(job); expect((await log()).closed).toBe(false);
+  json(await run(["release", "--uuid", "ses_a", "--json"])); json(await run(["release", "--uuid", "ses_b", "--json"]));
+  const args = (uuid: string) => ["hold", "--uuid", uuid, "--class", "gpu", "--eta", "1", "--json", "close first"];
+  const [a, b] = await Promise.all([run(args(A), {}, ROLL), run(args(B), {}, ROLL)]);
+  const x = json(a), y = json(b);
+  expect(x.job).toBe(join(root, "global", "host-queue-2")); expect(y.job).toBe(x.job); expect(y.claim).not.toBe(x.claim);
+  const state = replay(await readFile(join(x.job, "events.jsonl")));
+  expect(state.warnings).toEqual([]); expect(state.claims.map((c) => c.record.by).sort()).toEqual([A, B].sort());
+}, 15_000);
+
+test("a qualified old claim never releases the successor's same-numbered claim", async () => {
+  const old = json(await hold()); json(await run(["release", "--uuid", "ses_a", "--json"]));
+  expect((await run(["close", "--job", JOB, "--uuid", "ses_a"])).code).toBe(0);
+  const next = join(root, "global", "host-queue-2"); await mkdir(next); await writeFile(join(next, "plan.md"), "");
+  const original = (await log()).events.slice(0, 4);
+  await writeFile(join(next, "events.jsonl"), original.map((e) => serializeEvent(e) + "\n").join("") + serializeEvent({ seq: 5, kind: "claim", by: B, ts: nowTs(), class: "gpu", eta: 1, note: "new claim five" }) + "\n");
+  const before = await readFile(join(next, "events.jsonl"));
+  const failed = error(await run(["release", "--uuid", "ses_d", "--claim", old.claimRef, "--force", "--reason", "old cancellation", "--json"]), 3);
+  expect(failed.message).toContain("closed"); expect(await readFile(join(next, "events.jsonl"))).toEqual(before);
+  error(await run(["release", "--job", "global/host-queue-2", "--uuid", "ses_d", "--claim", old.claimRef, "--force", "--reason", "conflicting target", "--json"]), 5);
+  expect(json(await run(["release", "--uuid", "ses_d", "--claim", "5", "--force", "--reason", "current cancellation", "--json"])).claimRef).toBe("host-queue-2#5");
+});
+
+test("hold validates the five classes, estimate range, purpose and director with empty stdout on errors", async () => {
+  for (const cls of ["gpu", "timing", "memory", "disk", "load"]) {
+    const r = json(await run(["hold", "--uuid", A, "--class", cls, "--eta", "1440", "--json", "x"]));
+    expect(r.holder.class).toBe(cls); json(await run(["release", "--uuid", "ses_a", "--json"]));
+  }
+  for (const args of [["--class", "bad", "--eta", "1", "x"], ["--class", "gpu", "--eta", "0", "x"],
+    ["--class", "gpu", "--eta", "1441", "x"], ["--class", "gpu", "--eta", "1.5", "x"],
+    ["--class", "gpu", "--eta", "1", ""], ["--class", "gpu", "--eta", "1", "--director", "bad id", "x"]]) {
+    expect(error(await run(["hold", "--uuid", A, "--json", ...args]), 5).code).toBe("VALIDATION");
+  }
+  for (const args of [["--eta", "1", "x"], ["--class", "gpu", "x"], ["--class", "gpu", "--eta", "1"]]) error(await run(["hold", "--uuid", A, "--json", ...args]), 2);
+  json(await run(["hold", "--uuid", A, "--class", "memory", "--eta", "1", "--json", "🦉".repeat(120)]));
+  error(await hold(), 5);
+  json(await run(["release", "--uuid", "ses_a", "--json"]));
+  error(await run(["hold", "--uuid", A, "--class", "memory", "--eta", "1", "--json", "🦉".repeat(121)]), 5);
+});
+
+test("hold requires full UUID and joins/reactivates; other mutations retain identity precedence", async () => {
+  error(await hold("ses_never"), 5);
+  error(await run(["hold", "--class", "gpu", "--eta", "1", "--json", "x"]), 2);
+  error(await run(["hold", "--class", "gpu", "--eta", "1", "--json", "x"], { OPENCODE_SESSION_ID: "ses_a" }), 2);
+  json(await hold());
+  json(await run(["release", "--uuid", "ses_a", "--json"], { ISC_SESSION: "ses_b" }));
+  json(await hold("ses_b"));
+  json(await run(["release", "--json"], { ISC_SESSION: "ses_b" }));
+  expect((await run(["leave", "--job", JOB, "--uuid", "ses_b"])).code).toBe(0);
+  json(await hold("ses_b")); expect((await log()).bySession.get("ses_b")?.active).toBe(true);
+  const joined = json(await hold("New@other:ses_new")); expect(joined.holder.by).toBe(B);
+  expect((await log()).bySession.get("ses_new")?.by).toBe("New@other:ses_new");
+});
+
+test("manual fallback clears ISC_HOST_PID; failing to clear an inherited dead PID demonstrates the documented hazard", async () => {
+  json(await hold("ses_a", [], { ISC_HOST_PID: "" }));
+  expect((await log()).claims[0]?.record.host_pid).toBeUndefined();
+  json(await run(["release", "--uuid", "ses_a", "--json"]));
+  for (const invalid of ["0", "-1", "1.5", "NaN", "9007199254740992", " 12 "]) {
+    json(await hold("ses_a", [], { ISC_HOST_PID: invalid }));
+    expect((await log()).claims[0]?.record.host_pid).toBeUndefined();
+    json(await run(["release", "--uuid", "ses_a", "--json"]));
+  }
+  const dead = spawnSync(process.execPath, ["--no-env-file", "-e", "process.exit(0)"], { windowsHide: true });
+  expect(dead.status).toBe(0); expect(dead.pid).toBeGreaterThan(0);
+  json(await hold("ses_a", [], { ISC_HOST_PID: String(dead.pid) }));
+  expect((await log()).claims[0]?.record.host_pid).toBe(dead.pid);
+  // A new observer removes that coordination claim although the manual caller never established ownership of this PID.
+  json(await hold("ses_b"));
+  const s = await log(); expect(s.claims.map((c) => c.record.by)).toEqual([B]);
+  expect(s.events.at(-2)?.reason).toBe(`host process ${dead.pid} exited`);
+});
+
+test("a new hold runs the death sweep and carries a started-death warning to the next wait", async () => {
+  await mkdir(join(xdg, "opencode"));
+  await writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ message: { maxSubjectChars: 40 } }));
+  const dead = spawnSync(process.execPath, ["--no-env-file", "-e", "process.exit(0)"], { windowsHide: true });
+  const raw = await readFile(join(job, "events.jsonl"), "utf8");
+  await writeFile(join(job, "events.jsonl"), raw + [
+    { seq: 5, kind: "claim", ts: nowTs(), by: A, class: "gpu", eta: 1, note: "old work", host_pid: dead.pid },
+    { seq: 6, kind: "start", ts: nowTs(), by: A, claim: 5 },
+  ].map((e) => JSON.stringify(e) + "\n").join(""));
+  json(await hold("ses_b"));
+  const w = json(await run(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"]));
+  expect(w.warning.claim.note).toBe("old work"); expect(w.warning.release.reason).toContain("leftover load");
+  expect(w.warning.release.reason.length).toBeGreaterThan(40); // Generated observer reasons are exempt.
+  const retry = json(await run(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"]));
+  expect(retry.warning).toEqual(w.warning); expect(retry.alreadyStarted).toBe(true);
+});
+
+test("forced release requires all three flags, targets another open claim, records the reason and refuses duplicates", async () => {
+  const h = json(await hold());
+  for (const flags of [["--claim", String(h.claim)], ["--force"], ["--reason", "x"], ["--claim", String(h.claim), "--force"]]) {
+    error(await run(["release", "--uuid", "ses_d", "--json", ...flags]), 2);
+  }
+  error(await run(["release", "--uuid", "ses_a", "--claim", String(h.claim), "--force", "--reason", "x", "--json"]), 5);
+  error(await run(["release", "--uuid", "ses_d", "--claim", String(h.claim), "--force", "--reason", "", "--json"]), 5);
+  const r = json(await run(["release", "--uuid", "ses_d", "--claim", String(h.claim), "--force", "--reason", "cancel subagent", "--json"]));
+  expect(r).toMatchObject({ command: "release", claim: h.claim, by: D, reason: "cancel subagent" });
+  error(await run(["release", "--uuid", "ses_d", "--claim", String(h.claim), "--force", "--reason", "again", "--json"]), 3);
+  const e = error(await run(["wait", "--uuid", "ses_a", "--timeout", "1", "--json"]), 3);
+  expect(e.message).toContain(`released by ${D}: cancel subagent`);
+});
+
+test("release JSON reports started state and timestamp for own and forced releases", async () => {
+  for (const forced of [false, true]) for (const started of [false, true]) {
+    const h = json(await hold());
+    const grant = started ? json(await run(["wait", "--uuid", "ses_a", "--timeout", "1", "--json"])) : null;
+    const args = forced ? ["--uuid", "ses_d", "--claim", String(h.claim), "--force", "--reason", "director stops work"] : ["--uuid", "ses_a"];
+    const r = json(await run(["release", ...args, "--json"]));
+    expect(r).toMatchObject({ command: "release", claim: h.claim, started, startedAt: grant?.startedAt ?? null });
+    expect(r.by).toBe(forced ? D : A);
+    expect((await log()).pendingWarning).toBeNull(); // Force is not a process-exit release.
+  }
+});
+
+test("fresh wait says to hold first and labels the last release as historical", async () => {
+  const help = "no open claim; run 'isc hold' first";
+  expect(error(await run(["wait", "--uuid", "ses_a", "--timeout", "1", "--json"]), 3).message).toBe(help);
+  const first = json(await hold());
+  json(await run(["release", "--uuid", "ses_a", "--json"]));
+  expect(error(await run(["wait", "--uuid", "ses_a", "--timeout", "1", "--json"]), 3).message)
+    .toBe(`${help}; your last claim ${first.claimRef} was released by ${A}: released`);
+  const last = json(await hold());
+  json(await run(["release", "--uuid", "ses_d", "--claim", String(last.claim), "--force", "--reason", "later cancellation", "--json"]));
+  expect(error(await run(["wait", "--uuid", "ses_a", "--timeout", "1", "--json"]), 3).message)
+    .toBe(`${help}; your last claim ${last.claimRef} was released by ${D}: later cancellation`);
+});
+
+test("human release cautions about continuing work only for a forced started claim", async () => {
+  for (const forced of [false, true]) for (const started of [false, true]) {
+    const h = json(await hold());
+    const grant = started ? json(await run(["wait", "--uuid", "ses_a", "--timeout", "1", "--json"])) : null;
+    const args = forced ? ["--uuid", "ses_d", "--claim", String(h.claim), "--force", "--reason", "stop subagent"] : ["--uuid", "ses_a"];
+    const r = await run(["release", ...args]);
+    expect(r.code).toBe(0);
+    const output = JSON.parse(r.stdout.split("\n")[0]!.slice("release: ".length));
+    expect(output).toMatchObject({ started, startedAt: grant?.startedAt ?? null });
+    if (started) expect(r.stdout).toContain(`claim ${h.claimRef} was running since ${grant.startedAt}`);
+    else expect(r.stdout).not.toContain("was running since");
+    expect(r.stdout.includes("releasing does not stop its work")).toBe(forced && started);
+  }
+});
+
+test("wait requires a 1..240 minute timeout and returns structured LOCKED with the queue on timeout", async () => {
+  json(await hold()); json(await hold("ses_b"));
+  for (const value of ["0", "241", "1.5", "x"]) error(await run(["wait", "--uuid", "ses_b", "--timeout", value, "--json"]), 5);
+  error(await run(["wait", "--uuid", "ses_b", "--json"]), 2);
+  const e = error(await run(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"], {}, FAST), 4);
+  expect(e).toMatchObject({ code: "LOCKED", details: { claim: 6, place: 2, recordCount: 7 } });
+  expect(e.details.claims[0]).toMatchObject({ claim: 5, by: A, state: "turn unused 0m" });
+});
+
+test("close names every open claim and only succeeds after they are all released", async () => {
+  json(await hold()); json(await hold("ses_b"));
+  const r = await run(["close", "--job", JOB, "--uuid", "ses_a"]);
+  expect(r.code).toBe(4); expect(r.stdout).toBe("");
+  for (const s of ["5", "6", A, B]) expect(r.stderr).toContain(s);
+  expect((await log()).closed).toBe(false);
+  json(await run(["release", "--uuid", "ses_a", "--json"])); json(await run(["release", "--uuid", "ses_b", "--json"]));
+  expect((await run(["close", "--job", JOB, "--uuid", "ses_a"])).code).toBe(0);
+  expect((await log()).closed).toBe(true);
+  const successor = json(await hold()); expect(successor.job).toBe(join(root, "global", "host-queue-2"));
+});
+
+test("list, view and watch render each new kind while message filtering and unread stay unchanged", async () => {
+  const h = json(await hold()); json(await hold("ses_b"));
+  error(await run(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"], {}, FAST), 4);
+  json(await run(["wait", "--uuid", "ses_a", "--timeout", "1", "--json"]));
+  json(await run(["release", "--uuid", "ses_a", "--json"]));
+  const listing = json(await run(["list", "--job", JOB, "--uuid", "ses_b", "--json"]));
+  expect(new Set(listing.events.map((e: IscEvent) => e.kind))).toEqual(new Set(["job_open", "join", "claim", "wait", "start", "release"]));
+  expect(listing.unread).toBe(0);
+  const grouped = json(await run(["list", "--job", JOB, "--uuid", "ses_b", "--group", "main", "--json"])); expect(grouped.events).toEqual([]);
+  const view = await run(["view", "--job", JOB]); expect(view.code).toBe(0);
+  for (const s of ["claim", "gpu 10m", "waiter pid", "start", "release", `claim ${h.claim}`]) expect(view.stdout).toContain(s);
+  const watch = start(["watch", "--job", JOB]);
+  await until(() => watch.output().includes("release"), "watch replays queue kinds");
+  watch.child.kill(); await watch.done;
+  expect(watch.output()).toContain("waiter pid");
+});
+
+test("killing a real wait before grant preserves the claim; rerun waits in the same place", async () => {
+  json(await hold()); json(await run(["wait", "--uuid", "ses_a", "--timeout", "1", "--json"]));
+  const b = json(await hold("ses_b"));
+  const wait = start(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"]);
+  await until(async () => (await log()).events.some((e) => e.kind === "wait") && !(await stat(join(job, ".lock")).catch(() => null)), "waiting process has dropped its append lock");
+  expect(json(await run(["queue", "--json"])).claims[1].waiting).toBe("waiting");
+  wait.child.kill(); await wait.done;
+  expect(json(await run(["queue", "--json"])).claims[1].waiting).toBe("not waiting");
+  expect((await log()).claims[1]?.record.seq).toBe(b.claim);
+  error(await run(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"], {}, FAST), 4);
+  json(await run(["release", "--uuid", "ses_a", "--json"]));
+  const granted = json(await run(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"]));
+  expect(granted.claim).toBe(b.claim); expect(granted.alreadyStarted).toBe(false);
+});
+
+test("killing a real child after its start but before grant output is recoverable without another append", async () => {
+  const h = json(await hold());
+  const child = spawn(process.execPath, ["--no-env-file", "run", join(PKG, "tests/helpers/queue-start-and-park.ts"), job, "ses_a"], { cwd: root, env: { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", TEMP: tmpdir() }, windowsHide: true });
+  children.add(child);
+  let output = ""; child.stdout.on("data", (s) => { output += s; });
+  const done = new Promise<void>((r) => child.on("close", () => { children.delete(child); r(); }));
+  await until(() => output.includes("START_RECORDED"), "start committed before output");
+  child.kill(); await done;
+  const before = await readFile(join(job, "events.jsonl"));
+  const w = json(await run(["wait", "--uuid", "ses_a", "--timeout", "1", "--json"]));
+  expect(w).toMatchObject({ claim: h.claim, result: "granted", alreadyStarted: true });
+  expect(await readFile(join(job, "events.jsonl"))).toEqual(before);
+});
+
+test("two real same-session waits converge on the same start after the holder releases", async () => {
+  json(await hold()); json(await run(["wait", "--uuid", "ses_a", "--timeout", "1", "--json"])); json(await hold("ses_b"));
+  const one = start(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"]), two = start(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"]);
+  await until(async () => (await log()).events.filter((e) => e.kind === "wait").length === 2, "both waiters queued");
+  json(await run(["release", "--uuid", "ses_a", "--json"]));
+  const [a, b] = await Promise.all([one.done, two.done]);
+  expect(json(a).start).toBe(json(b).start);
+  expect((await log()).events.filter((e) => e.kind === "start" && e.by === B)).toHaveLength(1);
+}, 15_000);
+
+test("the skill's separate-call recipe requires a grant and warning inspection before work", async () => {
+  const command = (session: string): Promise<Result> => {
+    const argv = [process.execPath, "--no-env-file", "run", FAST, "--root", root, "wait", "--uuid", session, "--timeout", "1", "--json"];
+    const quoted = argv.map((s) => `"${s.replaceAll('"', '\\"')}"`).join(" ");
+    const isWindows = process.platform === "win32";
+    // Encode the PowerShell script: native argv quoting is not PowerShell source quoting.
+    const encoded = Buffer.from(`& ${quoted}; exit $LASTEXITCODE`, "utf16le").toString("base64");
+    const child = spawn(isWindows ? "pwsh" : "/bin/sh", isWindows
+      ? ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+      : ["-c", quoted],
+    { cwd: root, env: { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", TEMP: tmpdir(), XDG_CONFIG_HOME: xdg,
+      ...(isWindows ? { PATHEXT: ".COM;.EXE;.BAT;.CMD" } : {}) }, windowsHide: true }); // Without .EXE pwsh detaches natives and loses their exit codes.
+    children.add(child);
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (s) => { stdout += s; }); child.stderr.on("data", (s) => { stderr += s; });
+    return new Promise((resolve, reject) => {
+      child.on("error", reject); child.on("close", (code) => { children.delete(child); resolve({ code: code ?? -1, stdout, stderr }); });
+    });
+  };
+  let workCalls = 0;
+  const workAfterReading = async (waited: Result, leftoverLoadChecked = false) => {
+    if (waited.code !== 0) return false;
+    const grant = JSON.parse(waited.stdout);
+    if (grant.result !== "granted" || (grant.warning && !leftoverLoadChecked)) return false;
+    // A separate process/call with its own timeout, after the returned grant is inspected.
+    const work = spawn(process.execPath, ["--no-env-file", "-e", "console.log('WORK')"], { cwd: root, windowsHide: true });
+    children.add(work);
+    let stdout = "", stderr = "";
+    work.stdout.on("data", (s) => { stdout += s; }); work.stderr.on("data", (s) => { stderr += s; });
+    // Bun 1.3.14's spawnSync(timeout) spuriously ETIMEDOUT mid-file; use the same
+    // settled async process path as the real CLI calls, with a separate work budget.
+    const timer = setTimeout(() => work.kill(), 5000);
+    let result: Result;
+    try {
+      result = await new Promise<Result>((resolve, reject) => {
+        work.on("error", reject); work.on("close", (code) => { children.delete(work); resolve({ code: code ?? -1, stdout, stderr }); });
+      });
+    } finally { clearTimeout(timer); }
+    expect(result.code).toBe(0); expect(result.stdout.trim()).toBe("WORK"); workCalls++;
+    return true;
+  };
+  json(await hold()); const granted = await command("ses_a"); expect(granted.code).toBe(0);
+  expect(granted.stdout).toContain('"result":"granted"'); expect(granted.stdout).not.toContain("WORK");
+  expect(await workAfterReading(granted)).toBe(true);
+  json(await hold("ses_b")); const queued = await command("ses_b"); expect(queued).toMatchObject({ code: 4 }); expect(queued.stdout).not.toContain("WORK");
+  expect(queued.stderr).toContain("LOCKED");
+  expect(await workAfterReading(queued)).toBe(false);
+  const claim = (await log()).claims[1]!.record.seq;
+  json(await run(["release", "--uuid", "ses_d", "--claim", String(claim), "--force", "--reason", "stop", "--json"]));
+  const released = await command("ses_b"); expect(released.code).toBe(3); expect(released.stdout).not.toContain("WORK");
+  expect(released.stderr).toContain("NOT_FOUND");
+  expect(await workAfterReading(released)).toBe(false);
+  expect(workCalls).toBe(1);
+
+  json(await run(["release", "--uuid", "ses_a", "--json"]));
+  const dead = spawnSync(process.execPath, ["--no-env-file", "-e", "process.exit(0)"], { windowsHide: true });
+  expect(dead.status).toBe(0);
+  const seq = (await log()).highWater + 1, path = join(job, "events.jsonl");
+  const previous = await readFile(path, "utf8");
+  await writeFile(path, previous + [
+    { seq, kind: "claim", ts: nowTs(), by: A, class: "gpu", eta: 1, note: "warning fixture", host_pid: dead.pid },
+    { seq: seq + 1, kind: "start", ts: nowTs(), by: A, claim: seq },
+  ].map((e) => JSON.stringify(e) + "\n").join(""));
+  json(await hold("ses_b"));
+  const warned = await command("ses_b"); expect(warned.code).toBe(0);
+  expect(await workAfterReading(warned)).toBe(false); expect(workCalls).toBe(1);
+  const grant = JSON.parse(warned.stdout);
+  expect(grant.warning.claim.host_pid).toBe(dead.pid);
+  expect(grant.warning.release.reason).toContain("check for leftover load");
+  // The controlled fixture child exited without launching children; the client now authorizes work.
+  expect(await workAfterReading(warned, true)).toBe(true); expect(workCalls).toBe(2);
+}, 15_000);
+
+test("static skill conformance: nineteen commands, success gate, manual clearing, scope and no retired tags", async () => {
+  const text = await readFile(join(PKG, "src/templates/skills/sub-intersession-coordination/SKILL.md"), "utf8");
+  expect(text.split("\n").length - 1).toBeLessThanOrEqual(200);
+  expect(text).toContain("Nineteen, plus");
+  for (const command of ["init", "join", "write", "list", "read", "dismiss", "leave", "status", "view", "watch", "close", "archive", "restore", "edit", "edit-done", "hold", "wait", "release", "queue"]) expect(text).toContain(`\`${command}`);
+  for (const phrase of ["whole-machine queue", "more than about 4 GB", "about 2 GB", "false failures", "Run work only after wait succeeds", "LOCKED", "NOT_FOUND", "Never poll", "ISC_HOST_PID = ''", "async subagent", "leftover-load warning"]) expect(text).toContain(phrase);
+  const tags = text.slice(text.indexOf("## Tags"), text.indexOf("## Waiting for the whole machine"));
+  expect(tags).not.toContain("`HOLD`"); expect(tags).not.toContain("`RELEASE`");
+  expect(text).not.toContain("## Contending for the host");
+  expect(text).toContain("as its own shell call"); expect(text).toContain("separate call with its own timeout");
+  for (const phrase of ["longer than the CLI wait, in milliseconds", "2100000", "Directors give their session ID",
+    "release ends the record, not the work", "keep the turn, do not start heavy work", "ParentProcessId",
+    "empty descendant list alone is not clearance", "append lock is held", "repeated lock error",
+    "Do not post messages in the queue job", "Release before leaving", "Windows, not WSL"]) expect(text).toContain(phrase);
+  for (const phrase of ["global/host-queue-<n>", "no separate join step", "notice is information, not a grant",
+    "On **either** path", "--job <project>/<job> --timeout 1", "up to an hour", "job-id#seq"]) expect(text).toContain(phrase);
+  expect(text).not.toContain("&& <work-command>");
+});

@@ -149,7 +149,7 @@ describe("plugin surface (§8)", () => {
 });
 
 describe("shell.env qualification (§8.2, AC28)", () => {
-  test("the session-bearing agent-shell shape receives ISC_ROOT, ISC_SESSION and absolute ISC_CLI", async () => {
+  test("the session-bearing agent-shell shape receives ISC_ROOT, ISC_SESSION, ISC_HOST_PID and absolute ISC_CLI", async () => {
     const hooks = await loadPlugin();
     const out = { env: {} as Record<string, string> };
     await (hooks["shell.env"] as (i: unknown, o: unknown) => Promise<void>)(
@@ -157,18 +157,20 @@ describe("shell.env qualification (§8.2, AC28)", () => {
     );
     expect(out.env.ISC_ROOT).toBe(root);
     expect(out.env.ISC_SESSION).toBe("ses_b");
+    expect(out.env.ISC_HOST_PID).toBe(String(process.pid));
     expect(out.env.ISC_CLI?.endsWith(join("src", "cli", "isc.ts"))).toBe(true);
     expect(out.env.ISC_CLI?.startsWith("/") || /^[A-Za-z]:/.test(out.env.ISC_CLI as string)).toBe(true);
   });
 
-  test("both PTY shapes receive ISC_ROOT only", async () => {
+  test("both PTY shapes receive ISC_ROOT and blank even an inherited ISC_HOST_PID", async () => {
     const hooks = await loadPlugin();
     for (const input of [{ cwd: root }, { cwd: root, callID: "c" }]) {
-      const out = { env: {} as Record<string, string> };
+      const out = { env: { ISC_HOST_PID: "424242" } as Record<string, string> };
       await (hooks["shell.env"] as (i: unknown, o: unknown) => Promise<void>)(input, out);
       expect(out.env.ISC_ROOT).toBe(root);
       expect("ISC_SESSION" in out.env).toBe(false);
       expect("ISC_CLI" in out.env).toBe(false);
+      expect(out.env.ISC_HOST_PID).toBe("");
     }
   });
 });

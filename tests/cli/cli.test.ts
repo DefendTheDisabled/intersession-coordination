@@ -66,18 +66,18 @@ const init = () => isc(R("init", "--job", "demo/j", "--uuid", A, "--title", "T")
 const joinB = (...extra: string[]) => isc(R("join", "--job", "demo/j", "--uuid", B, ...extra));
 
 describe("help affordance (§6.3, AC29)", () => {
-  test("bare --help lists all fifteen commands and exits SUCCESS outside a Git repository", async () => {
+  test("bare --help lists all nineteen commands and exits SUCCESS outside a Git repository", async () => {
     const r = await isc(["--help"]);
     expect(r.code).toBe(0);
     for (const c of ["init", "join", "write", "list", "read", "dismiss", "leave", "status",
-      "view", "watch", "close", "archive", "restore", "edit", "edit-done"]) {
+      "view", "watch", "close", "archive", "restore", "edit", "edit-done", "hold", "wait", "release", "queue"]) {
       expect(r.stdout).toContain(c);
     }
   });
 
   test("<command> --help works for every command, with no --uuid and no root resolution", async () => {
     for (const c of ["init", "join", "write", "list", "read", "dismiss", "leave", "status",
-      "view", "watch", "close", "archive", "restore", "edit", "edit-done"]) {
+      "view", "watch", "close", "archive", "restore", "edit", "edit-done", "hold", "wait", "release", "queue"]) {
       const r = await isc([c, "--help"]);
       expect(r.code).toBe(0);
       expect(r.stdout).toContain(c);

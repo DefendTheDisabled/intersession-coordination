@@ -30,6 +30,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { encodedEnvProbe, envProbeSource } from "../helpers/t15-env-probe.js";
 
 type Mode = "allow" | "refuse" | "none";
 const argv = process.argv.slice(2);
@@ -319,6 +320,28 @@ const stderrText = (): string => {
 // ---------- scenarios ----------
 let failed = false;
 try {
+  // CP-int-004 C-10. Separate probe session: these shell calls cannot change the
+  // notice scenarios' message history or model-request count. Written, not a live gate receipt.
+  if (SCENARIO !== "preconv") {
+    const probe = (await api("POST", "/session", {})) as { id: string };
+    const agentFile = join(OUT, "agent-shell-env.json");
+    const script = encodedEnvProbe(agentFile);
+    await api("POST", `/session/${probe.id}/shell`, {
+      agent: "build", model: { providerID: "test", modelID: "test-model" },
+      command: `${process.platform === "win32" ? "& " : ""}"${process.execPath}" --no-env-file -e "${script}"`,
+    });
+    const observed = async (file: string): Promise<{ host: string | null } | null> => {
+      for (let n = 0; n < 400 && !existsSync(file); n++) await Bun.sleep(25);
+      return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
+    };
+    const agent = await observed(agentFile);
+    check("shell.env: agent receives this OpenCode host's ISC_HOST_PID", agent?.host === String(host.proc.pid), { expected: host.proc.pid, observed: agent });
+    const terminalFile = join(OUT, "terminal-shell-env.json");
+    await api("POST", "/pty", { command: process.execPath, args: ["--no-env-file", "-e", envProbeSource(terminalFile)],
+      cwd: project, env: { ISC_HOST_PID: "424242" }, title: "T15 CP-int-004 PID probe" });
+    const terminal = await observed(terminalFile);
+    check("shell.env: terminal omits or blanks a deliberately inherited ISC_HOST_PID", terminal !== null && terminal.host !== "424242" && (terminal.host === "" || terminal.host === null), terminal);
+  }
   const session = (await api("POST", "/session", {})) as { id: string };
   const sid = session.id;
   isc("init", "--job", JOB, "--uuid", PEER, "--title", "T15");

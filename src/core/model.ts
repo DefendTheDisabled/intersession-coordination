@@ -7,9 +7,13 @@
  * accepted record stable across configuration changes (AC30).
  */
 
-export type Kind = "job_open" | "join" | "message" | "read" | "dismiss" | "leave" | "job_close";
+export type Kind = "job_open" | "join" | "message" | "read" | "dismiss" | "leave" | "job_close" | "claim" | "wait" | "start" | "release";
 
-export const KINDS: readonly Kind[] = ["job_open", "join", "message", "read", "dismiss", "leave", "job_close"];
+export const KINDS: readonly Kind[] = ["job_open", "join", "message", "read", "dismiss", "leave", "job_close", "claim", "wait", "start", "release"];
+export const CLAIM_CLASSES = ["gpu", "timing", "memory", "disk", "load"] as const;
+export type ClaimClass = typeof CLAIM_CLASSES[number];
+export const hostExitReason = (pid: number, started: boolean): string =>
+  `host process ${pid} exited${started ? " while running; check for leftover load" : ""}`;
 
 /** One event record. Kind-specific fields are optional here; `validateShape` enforces the §5.1 tables. */
 export interface IscEvent {
@@ -27,6 +31,12 @@ export interface IscEvent {
   through?: number;
   reason?: string;
   note?: string;
+  class?: ClaimClass;
+  eta?: number;
+  director?: string;
+  host_pid?: number;
+  claim?: number;
+  pid?: number;
 }
 
 /** Common envelope fields, in stored order. */
@@ -46,6 +56,10 @@ const KIND_FIELDS: Record<Kind, readonly string[]> = {
   dismiss: ["through", "reason"],
   leave: [],
   job_close: ["note"],
+  claim: ["class", "eta", "note", "director", "host_pid"],
+  wait: ["claim", "pid"],
+  start: ["claim"],
+  release: ["claim", "reason"],
 };
 
 /** Fields that must be present on a stored record. `defaulted` fields (§5.1) are always stored. */
@@ -57,6 +71,10 @@ const KIND_REQUIRED: Record<Kind, readonly string[]> = {
   dismiss: ["through"],
   leave: [],
   job_close: [],
+  claim: ["class", "eta", "note"],
+  wait: ["claim", "pid"],
+  start: ["claim"],
+  release: ["claim"],
 };
 
 const VOCABULARY = new Set<string>([...COMMON, ...Object.values(KIND_FIELDS).flat()]);
@@ -166,7 +184,7 @@ export function validateShape(o: Record<string, unknown>): ShapeResult {
   const fail = (error: string): ShapeResult => ({ ok: false, error, unknown });
 
   if (!isSafeSeq(o.seq)) return fail("seq is not a safe integer in 1..Number.MAX_SAFE_INTEGER");
-  if (typeof o.kind !== "string" || !KINDS.includes(o.kind as Kind)) return fail("kind is not one of the seven event kinds");
+  if (typeof o.kind !== "string" || !KINDS.includes(o.kind as Kind)) return fail("kind is not one of the eleven event kinds");
   const kind = o.kind as Kind;
   if (typeof o.ts !== "string" || !isValidTs(o.ts)) return fail("ts is not a valid event timestamp");
   if (typeof o.by !== "string" || !isValidUuid(o.by)) return fail("by is not a valid ISC UUID");
@@ -186,6 +204,13 @@ export function validateShape(o: Record<string, unknown>): ShapeResult {
   if ("through" in o && !isSafeSeq(o.through)) return fail("through is not a safe positive integer");
   if ("group" in o && !isValidGroupValue(o.group)) return fail("group is not a valid group value");
   if ("tag" in o && !isValidStoredTag(o.tag)) return fail("tag is not a valid stored tag");
+  if ("class" in o && !CLAIM_CLASSES.includes(o.class as ClaimClass)) return fail("class is not a whole-machine work category");
+  if ("eta" in o && (!isSafeSeq(o.eta) || o.eta > 1440)) return fail("eta must be integer minutes in 1..1440");
+  if (kind === "claim" && o.note === "") return fail("claim note must be nonempty");
+  if ("director" in o && !(typeof o.director === "string" && (isValidUuid(o.director) || isValidSession(o.director)))) return fail("director is not a full UUID or session ID");
+  for (const k of ["host_pid", "claim", "pid"]) {
+    if (k in o && !isSafeSeq(o[k])) return fail(`${k} must be a positive safe integer`);
+  }
 
   if ("groups" in o) {
     const g = o.groups;

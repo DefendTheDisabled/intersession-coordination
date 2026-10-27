@@ -45,6 +45,13 @@ export function unreadSet(jobs: JobUnread[]): Set<string> {
   return set;
 }
 
+/** Coverage/key identities, not unread messages. Queue identities cannot collide with numeric message sequences. */
+export function noticeSet(jobs: JobUnread[]): Set<string> {
+  const set = unreadSet(jobs);
+  for (const j of jobs) if (j.queueLine) set.add(`${j.canonical}#${j.queueLine.kind}:${j.queueLine.claim}`);
+  return set;
+}
+
 /** Whether `covered` already contains every member of `unread`. A shrinking set is covered. */
 export function isCovered(unread: Set<string>, covered: Set<string> | undefined): boolean {
   for (const m of unread) if (!covered?.has(m)) return false;

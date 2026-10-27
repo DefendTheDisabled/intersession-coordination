@@ -18,7 +18,7 @@ async function check(footer: string) {
     cwd: scratch, stdout: "pipe", stderr: "pipe",
   });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  return { stdout, stderr, code };
+  return { stdout, stderr, code, lines: template.split("\n").length - 1 };
 }
 
 for (const footer of ["*This SPEC is released.*", "*This v0.7 SPEC is a draft for review.*"]) {
@@ -26,7 +26,7 @@ for (const footer of ["*This SPEC is released.*", "*This v0.7 SPEC is a draft fo
     const result = await check(footer);
     expect(result.code).toBe(0);
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain("skill template is in sync with SPEC Appendix B (153 physical lines)");
+    expect(result.stdout).toContain(`skill template is in sync with SPEC Appendix B (${result.lines} physical lines)`);
   });
 }
 

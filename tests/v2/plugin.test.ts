@@ -432,6 +432,7 @@ test("T-8 every shell gets ISC_ROOT and an absolute existing ISC_CLI, never fabr
     expect(isAbsolute(event.env.ISC_CLI!)).toBe(true);
     expect(await Bun.file(event.env.ISC_CLI!).exists()).toBe(true);
     expect(event.env.ISC_SESSION).toBeUndefined();
+    expect(event.env.ISC_HOST_PID).toBe(String(process.pid));
   }
 });
 
@@ -440,13 +441,14 @@ test("T-8 inherited v1 identity is removed without changing the v2 session or un
   const host = await activate();
   const check = await checkLiveJob(dir());
   if (!check.ok) throw new Error(check.reason);
-  const env = { ISC_SESSION: "ses_a", OPENCODE_SESSION_ID: "ses_b", KEEP: "kept" } as Record<string, string | undefined>;
+  const env = { ISC_SESSION: "ses_a", OPENCODE_SESSION_ID: "ses_b", ISC_HOST_PID: "424242", KEEP: "kept" } as Record<string, string | undefined>;
   expect(resolveParticipant(check.state, null, env.ISC_SESSION, true, env.OPENCODE_SESSION_ID).by).toBe(A);
   await host.shellHook!({ env });
   expect("ISC_SESSION" in env).toBe(false);
   expect(env.OPENCODE_SESSION_ID).toBe("ses_b");
   expect(resolveParticipant(check.state, null, env.ISC_SESSION, true, env.OPENCODE_SESSION_ID).by).toBe(B);
   expect(env.KEEP).toBe("kept");
+  expect(env.ISC_HOST_PID).toBe(String(process.pid));
   expect(env.ISC_ROOT).toBe(root);
   expect(isAbsolute(env.ISC_CLI!)).toBe(true);
 });

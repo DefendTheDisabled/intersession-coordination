@@ -1,9 +1,11 @@
-/** CP-int-002 §8.2–8.3 / CP-int-003 T-H12. TEST ONLY; PowerShell owns the isolated service. */
+/** CP-int-002 §8.2–8.3 / CP-int-003 T-H12 / CP-int-004 T-H13. PowerShell owns the private service. */
 import { Database } from "bun:sqlite";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { envProbeSource } from "../../helpers/t15-env-probe.js";
+import { bashQuote, nativeEnvironmentProbe } from "../../helpers/v2-native-env-probe.js";
 
 const [home, out, casesText] = process.argv.slice(2) as [string, string, string];
 const packet = process.env.ISC_HOST_PACKET!, root = process.env.ISC_HOST_ROOT!;
@@ -63,8 +65,9 @@ async function prompt(sid: string, text: string) {
   const c = await idle(sid, admitted.id); assert(c.at(-1).outcome === "succeeded", `prompt did not succeed: ${JSON.stringify(c.at(-1))}`); return c;
 }
 function cli(...args: string[]): string {
-  const env: NodeJS.ProcessEnv = { ...process.env, ISC_ROOT: root }; delete env.ISC_SESSION; delete env.ISC_HOST_PASSWORD;
-  const r = Bun.spawnSync([process.execPath, "run", join(packet, "src", "cli", "isc.ts"), ...args], { env, cwd: projects[0], stdout: "pipe", stderr: "pipe" });
+  const env: NodeJS.ProcessEnv = { ...process.env, ISC_ROOT: root };
+  for (const key of ["ISC_SESSION", "OPENCODE_SESSION_ID", "ISC_HOST_PID", "ISC_HOST_PASSWORD"]) delete env[key];
+  const r = Bun.spawnSync([process.execPath, "--no-env-file", "run", join(packet, "src", "cli", "isc.ts"), ...args], { env, cwd: projects[0], stdout: "pipe", stderr: "pipe" });
   appendFileSync(join(out, "cli.jsonl"), JSON.stringify({ args, exit: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() }) + "\n");
   assert(r.exitCode === 0, `CLI failed: ${args.join(" ")} ${r.stderr.toString()}`); return r.stdout.toString();
 }
@@ -321,6 +324,98 @@ const cases: Record<number, () => Promise<any>> = {
       logAssertions: "PowerShell owner checks captured service stderr after owned shutdown; see c12-log-check.json" };
     save("c12-final.json", evidence); return { ...evidence, receipt: "c12-final.json" };
   },
+  13: async () => {
+    const servicePID = Number(process.env.ISC_HOST_SERVICE_PID);
+    assert(Number.isSafeInteger(servicePID) && servicePID > 0, "C13 missing owner-recorded service PID");
+    for (const key of ["ISC_HOST_PID", "ISC_SESSION", "OPENCODE_SESSION_ID"]) assert(process.env[key] === undefined, `C13 controller inherited ${key}`);
+    const a = await session("ISC C13 queue A", projects[0]), b = await session("ISC C13 queue B", projects[1]);
+    const job = "global/host-queue-1", byA = `alpha@project-a:${a}`, byB = `beta@project-b:${b}`;
+    cli("init", "--job", job, "--uuid", "installer@global:ses_c13_installer");
+    const { replay, unreadFor } = await import(pathToFileURL(join(packet, "src/core/replay.ts")).href);
+    const logPath = join(root, "global", "host-queue-1", "events.jsonl");
+    const state = () => replay(readFileSync(logPath));
+    const quote = bashQuote;
+    // The real shell tool supplies session identity and the service PID; direct CLI calls must not fake either.
+    async function native(sid: string, directory: string, label: string, args: string[]) {
+      const marker = `ISC_${label.toUpperCase().replaceAll("-", "_")}_`, key = (name: string) => marker + name + "=";
+      const executable = quote(process.execPath.replaceAll("\\", "/")); // a Bash command name, not a Windows filesystem argument
+      const env = `${nativeEnvironmentProbe(process.execPath, root, marker)} || exit $?; `;
+      const command = env + `payload=$(${executable} --no-env-file run "$ISC_CLI" ${args.map(quote).join(" ")}); code=$?; printf '${key("EXIT")}%s\\n${key("JSON")}%s\\n' "$code" "$payload"; exit "$code"`;
+      await plan(label, [{ name: "shell", args: { command, workdir: directory, timeout: 120000 } }]); await prompt(sid, label);
+      const output = toolText(label), take = (name: string) => {
+        const values = new Set(output.split(/\r?\n/).filter((line) => line.startsWith(key(name))).map((line) => line.slice(key(name).length)));
+        assert(values.size === 1, `C13 missing or inconsistent ${label} ${name}: ${output}`); return [...values][0]!;
+      };
+      assert(take("EXIT") === "0", `C13 native CLI failed: ${output}`);
+      const data = JSON.parse(take("JSON")), environment = JSON.parse(take("ENV"));
+      assert(environment.root === root && environment.host === String(servicePID) && environment.session === sid && environment.legacy === null, `C13 wrong agent shell environment: ${JSON.stringify(environment)}`);
+      save(`${label}-shell.json`, { sessionID: sid, directory, nativeTool: "shell", output, data, environment });
+      return data;
+    }
+    const heldA = await native(a, projects[0]!, "c13-a-hold", ["hold", "--uuid", byA, "--class", "gpu", "--eta", "1", "--json", "TH13 synthetic A; no heavy work"]);
+    const startedA = await native(a, projects[0]!, "c13-a-start", ["wait", "--job", job, "--timeout", "1", "--json"]);
+    assert(startedA.result === "granted" && !startedA.alreadyStarted && startedA.claim === heldA.claim && startedA.warning === null, "C13 A was not granted its own new claim");
+    const heldB = await native(b, projects[1]!, "c13-b-hold", ["hold", "--uuid", byB, "--class", "gpu", "--eta", "1", "--json", "TH13 synthetic B; no heavy work"]);
+    assert(heldB.place === 2 && heldB.holder.claim === heldA.claim, "C13 B did not queue behind started A");
+    const queued = state(); assert(queued.claims.length === 2 && queued.claims[0].start && !queued.claims[1].start, "C13 queue/start state is wrong");
+    for (const c of queued.claims) assert(c.record.host_pid === servicePID, "C13 claim does not name the one service PID");
+    await plan("c13-b-working"); await prompt(b, "C13 B continues ordinary work without waiting or polling the queue");
+    const before = snapshot(b, "c13-b-queued");
+    assert(!notices(before).length && !waitingNotices(before).length, "C13 queued B got a premature turn notice");
+    const releasedA = await native(a, projects[0]!, "c13-a-release", ["release", "--job", job, "--json"]);
+    assert(releasedA.claim === heldA.claim && releasedA.started && releasedA.by === byA, "C13 A release lost ownership/start facts");
+    const noWake = snapshot(b, "c13-b-before-request");
+    assert(!notices(noWake).length && !waitingNotices(noWake).length, "C13 idle B was notified before its request");
+    const afterRelease = state(), releaseRecord = afterRelease.events.find((e: any) => e.seq === releasedA.seq);
+    assert(releaseRecord?.kind === "release" && afterRelease.claims[0]?.becameHolderAt === releaseRecord.ts, "C13 B did not become holder at A's release");
+    const turnLog = readFileSync(logPath);
+    const deadline = new Date(Date.parse(releaseRecord.ts) + 600_000), hhmm = `${String(deadline.getHours()).padStart(2, "0")}:${String(deadline.getMinutes()).padStart(2, "0")}`;
+    const line = `your machine turn has come (claim ${heldB.claim}, ${job}): run isc wait --job ${job} --timeout 1 by ${hhmm} or it passes to the next claim`;
+    await plan("c13-b-turn"); await prompt(b, "C13 B's next ordinary request after A released");
+    const first = notices(snapshot(b, "c13-b-turn")), firstCalls = requests("c13-b-turn");
+    assert(first.length === 1 && first[0].data.text.includes(line), `C13 next request lacks the exact stored turn/deadline: ${JSON.stringify(first)}`);
+    assert(firstCalls.length === 1 && visible(firstCalls[0], first[0].data.text), "C13 first request did not receive its stored notice");
+    await plan("c13-b-unchanged"); await prompt(b, "C13 unchanged turn is not stored twice");
+    const repeated = snapshot(b, "c13-b-unchanged"), again = notices(repeated);
+    assert(again.length === 1 && again[0].id === first[0].id && again[0].data.metadata.stored_notice.key === first[0].data.metadata.stored_notice.key, "C13 unchanged turn duplicated its stored row/key");
+    assert(!waitingNotices(repeated).length, "C13 unchanged turn left a duplicate waiting notice");
+    const other = snapshot(a, "c13-a-after-b-turn"), wrongTarget = `your machine turn has come (claim ${heldB.claim},`;
+    assert(!notices(other).some((r: any) => r.data.text.includes(wrongTarget)) && !waitingNotices(other).some((r: any) => r.payload.text.includes(wrongTarget)), "C13 B's turn notice reached A");
+    assert(readFileSync(logPath).equals(turnLog) && !state().claims[0]?.start, "C13 notice wrote to the queue or auto-started B");
+    const grantedB = await native(b, projects[1]!, "c13-b-start", ["wait", "--job", job, "--timeout", "1", "--json"]);
+    assert(grantedB.result === "granted" && !grantedB.alreadyStarted && grantedB.claim === heldB.claim && grantedB.claimRef === heldB.claimRef && grantedB.warning === null, "C13 B did not receive its own new clean grant");
+    assert(state().claims[0]?.start?.seq === grantedB.start, "C13 B's reported start is not accepted");
+    const releasedB = await native(b, projects[1]!, "c13-b-release", ["release", "--job", job, "--json"]);
+    assert(releasedB.claim === heldB.claim && releasedB.started && releasedB.by === byB, "C13 B release lost ownership/start facts");
+    const final = state();
+    assert(!final.claims.length && !final.pendingWarning && !final.messages.length && !final.warnings.length, "C13 final queue is not clean/non-message state");
+    for (const p of final.participants) assert(!unreadFor(final, p).length, "C13 queue records entered unread");
+    save("c13-events.json", final.events);
+    const probeFile = join(home, "c13-terminal-env.json"); let terminal: any, terminalError: unknown;
+    try {
+      terminal = (await api("POST", "/api/pty", { command: process.execPath, args: ["--no-env-file", "-e", envProbeSource(probeFile)], cwd: projects[1], title: "ISC C13 own environment probe" }, projects[1])).data;
+      assert(terminal?.id && terminal.pid > 0, "C13 terminal was not created");
+      const exited = await until("C13 terminal exit", async () => {
+        const info = (await api("GET", `/api/pty/${terminal.id}`, undefined, projects[1])).data;
+        return info.status === "exited" ? info : false;
+      });
+      const environment = existsSync(probeFile) ? JSON.parse(readFileSync(probeFile, "utf8")) : null;
+      save("c13-terminal.json", { created: terminal, exited, environment, servicePID });
+      assert(exited.exitCode === 0 && environment !== null, "C13 terminal probe did not settle and write its result");
+      assert(environment.host === null, "C13 terminal inherited ISC_HOST_PID");
+    } catch (error) { terminalError = error; throw error; }
+    finally {
+      if (terminal?.id) try { await api("DELETE", `/api/pty/${terminal.id}`, undefined, projects[1]); }
+      catch (error) { save("c13-terminal-cleanup-error.json", { id: terminal.id, error: String(error) }); if (!terminalError) throw error; }
+    }
+    const inventory = await Promise.all(projects.map(async (dir) => (await api("GET", "/api/plugin", undefined, dir)).data.filter((p: any) => p.id === "isc")));
+    save("c13-inventory.json", inventory);
+    assert(inventory.every((p) => p.length === 1 && resolve(p[0].source.path).toLowerCase() === resolve(packet, "server.ts").toLowerCase()), "C13 Locations did not load the one candidate packet entry");
+    return { a, b, locations: projects, servicePID, job, heldA, startedA, heldB, releasedA, grantedB, releasedB,
+      stored: first[0].id, key: first[0].data.metadata.stored_notice.key, turnLine: line, becameHolderAt: releaseRecord.ts,
+      timeoutUnit: "milliseconds: host8408 tool/plugin/shell.ts:59–61 and shell.ts:392; 2100000=35min (source, not a 35min wait)",
+      terminal: "c13-terminal.json", receipts: ["c13-events.json", "c13-b-before-request.json", "c13-b-turn.json", "c13-b-unchanged.json", "c13-a-after-b-turn.json", "c13-inventory.json"] };
+  },
 };
 
 try {
@@ -337,8 +432,7 @@ try {
     catch (error) { entry.error = String(error); entry.stack = (error as Error).stack; throw error; }
     finally { entry.finished = new Date().toISOString(); save("walk.json", result); }
   }
-  // Descriptive only: same scale as CP §10's example, but entirely synthetic.
-  // This is not a timing criterion or a measurement of the production job.
+  // Functional scale fixture only. Unasked timing measurements would require host admission under ruling11568.
   const bench = join(home, "scan-root"), jobDir = join(bench, "scale", "fixture"); mkdirSync(jobDir, { recursive: true });
   const { nowTs } = await import(pathToFileURL(join(packet, "src/core/model.ts")).href);
   const ts = nowTs(), by = "p0@scale:ses_scale0";
@@ -348,10 +442,9 @@ try {
   const log = events.map((e) => JSON.stringify(e) + "\n").join("");
   writeFileSync(join(jobDir, "events.jsonl"), log); writeFileSync(join(jobDir, "plan.md"), "");
   const { scanRoot, resetCache } = await import(pathToFileURL(join(packet, "src/plugin/notice.ts")).href); resetCache();
-  const ms: number[] = [];
-  for (let i = 0; i < 4; i++) { const start = performance.now(); const jobs = await scanRoot(bench, "ses_scale1", () => {}); ms.push(performance.now() - start); assert(jobs.length === 1, "synthetic scan fixture not recognized"); }
-  result.scan = { synthetic: true, events: 6700, participants: 58, bytes: Buffer.byteLength(log), cold_ms: ms[0], warm_ms: ms.slice(1), criterion: null, loadAffected: true };
-  save("scan-timing.json", result.scan);
+  const jobs = await scanRoot(bench, "ses_scale1", () => {}); assert(jobs.length === 1, "synthetic scan fixture not recognized");
+  result.scan = { synthetic: true, events: 6700, participants: 58, bytes: Buffer.byteLength(log), jobs: jobs.length, timingMeasured: false };
+  save("scan-functional.json", result.scan);
   const hooks = jsonLines("hooks.jsonl");
   assert(hooks.length && hooks.every((h) => h.equal), "hook-entry/exit fields differ across ISC");
   assert(!jsonLines("observer-errors.jsonl").length, "observer failed");

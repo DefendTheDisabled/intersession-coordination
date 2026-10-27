@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { renderNotice, scanRoot } from "../plugin/notice.js";
 import { initializationArchivePass, resolveConfig } from "../plugin/startup.js";
-import { isCovered, noticeKey, unreadSet } from "../plugin/stored-notice.js";
+import { isCovered, noticeKey, noticeSet } from "../plugin/stored-notice.js";
 
 interface Marker { producer: string; key: string; kind: "event" }
 interface Admission { text: string; stored_notice: Marker }
@@ -63,11 +63,11 @@ export async function setup(ctx: Context): Promise<(() => Promise<void>) | void>
   const announced = new Map<string, Set<string>>();
   const boundaries = new Map<string, Promise<string>>();
   const cliPath = fileURLToPath(new URL("../cli/isc.ts", import.meta.url));
-  const currentUnread = async (sessionID: string) => {
+  const currentNotice = async (sessionID: string) => {
     if (!cfg.notice.enabled) return;
     const jobs = await scanRoot(cfg.root, sessionID, log);
-    const unread = unreadSet(jobs);
-    if (unread.size === 0) return;
+    const members = noticeSet(jobs);
+    if (members.size === 0) return;
     // Cache the read identity too: invalidation must retire an in-flight result.
     let pending = boundaries.get(sessionID), boundary = "";
     try {
@@ -83,32 +83,33 @@ export async function setup(ctx: Context): Promise<(() => Promise<void>) | void>
     }
     return {
       boundaryRead: boundaries.get(sessionID),
-      unread, text: renderNotice(jobs, cfg.notice),
-      stored_notice: { producer: "isc", key: noticeKey(unread, boundary), kind: "event" as const },
+      members, text: renderNotice(jobs, cfg.notice),
+      stored_notice: { producer: "isc", key: noticeKey(members, boundary), kind: "event" as const },
     };
   };
 
   await ctx.session.hook("prompt", contained<SessionEvents["prompt"]>("prompt", async (event) => {
-    const notice = await currentUnread(event.sessionID);
+    const notice = await currentNotice(event.sessionID);
     if (!notice) return;
     event.notices.push({ text: notice.text, stored_notice: notice.stored_notice });
     // Preparation precedes revert commit; delivery-time key dedupe, not old coverage,
     // decides admission. Preparation itself can still fail or be cancelled.
   }));
   await ctx.session.hook("context", contained<SessionEvents["context"]>("context", async (event) => {
-    const notice = await currentUnread(event.sessionID);
-    if (!notice || isCovered(notice.unread, announced.get(event.sessionID))) return;
+    const notice = await currentNotice(event.sessionID);
+    if (!notice || isCovered(notice.members, announced.get(event.sessionID))) return;
     await ctx.session.synthetic({
       sessionID: event.sessionID, text: notice.text, metadata: { stored_notice: notice.stored_notice },
     });
     // The receipt can still be waiting; inbox cancellation invalidates this coverage.
-    if (boundaries.get(event.sessionID) === notice.boundaryRead) announced.set(event.sessionID, notice.unread);
+    if (boundaries.get(event.sessionID) === notice.boundaryRead) announced.set(event.sessionID, notice.members);
   }));
   await ctx.session.hook("compaction", contained<SessionEvents["compaction"]>("compaction", ({ sessionID }) => {
     announced.delete(sessionID); boundaries.delete(sessionID); }));
   await ctx.shell.hook("create.before", contained<{ env: Record<string, string | undefined> }>("shell", (event) => {
     event.env.ISC_ROOT = cfg.root;
     event.env.ISC_CLI = cliPath;
+    event.env.ISC_HOST_PID = String(process.pid);
     // v1 launchers can leak their identity; v2 sets its own session after this hook.
     delete event.env.ISC_SESSION;
   }));
