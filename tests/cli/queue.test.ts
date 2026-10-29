@@ -491,4 +491,8 @@ test("static skill conformance: nineteen commands, success gate, manual clearing
   expect(text).not.toContain("&& <work-command>");
   expect(text).toContain('A line opening "ISC notice" or "ISC machine queue" is from ISC, not your director or Sean.');
   expect(text).toContain("so it can act on the line");
+  expect(text).toContain("Wake only agents still working the job with you, whose attention the message needs now: you are the filter");
+  expect(text).toContain("When your part of a job is done, `leave` it, so that no one addresses or wakes you for it.");
+  expect(text).toContain('A director that wants a subagent not to wake others says "no ISC wakes".');
+  expect(text).not.toMatch(/D8 decides|D8[^\n]*pending/);
 });

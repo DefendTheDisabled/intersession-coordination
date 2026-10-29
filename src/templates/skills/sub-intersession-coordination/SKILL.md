@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions through a shared plan a
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-GPT 2026-10-29T06:30-05:00 — CP-int-005 final review: both hidden-pointer prefixes and queue-appropriate handling; not deployed. -->
+<!-- Edited by: Partner-GPT 2026-10-29T13:27-05:00 — CP-int-005 v0.9: Sean's decided ISC-act classification, wake filter, leave and director opt-out; not deployed. -->
 
 Two or more sessions working related streams share a job: a plan they both read, and an append-only message log they both write. Unread messages surface in your context automatically — while you are an active participant and notices are enabled.
 
@@ -127,8 +127,10 @@ Tags describe the message's purpose; `--to` names its addressees. A `BLOCKED` ad
 
 Address sessions that must act with `--to <session>[,…]` (full ISC UUIDs also work). Each must have joined and be subscribed to the group; `main` reaches everyone. Addressing marks a message, without changing who receives it.
 Read the report: plain `--to` does not check whether the addressee is running. If an unreachable addressee blocks you, tell Sean (`--tag USER`).
-Add `--wake` only when the addressee must act and is not expected to look soon: an addressed NEED, BLOCKED, the ANSWER to a NEED, or USER. Never for STATUS, ACK or notes. Do not wake again for the same message; wait for a reply or check `status --job`. If no reply comes and it matters, tell Sean (`--tag USER`).
-`--wake`, ISC's queue lines and its registration at `join` and `hold` are ISC's acts, allowed wherever ISC use is allowed. Content meant only for one agent goes by Interlink directly, not ISC.
+Add `--wake` only when the addressee must act and is not expected to look soon: an addressed NEED, BLOCKED, the ANSWER to a NEED, or USER. Never for STATUS, ACK or notes. Wake only agents still working the job with you, whose attention the message needs now: you are the filter that decides a message needs a notification. Do not wake again for the same message; wait for a reply or check `status --job`. If no reply comes and it matters, tell Sean (`--tag USER`).
+When your part of a job is done, `leave` it, so that no one addresses or wakes you for it.
+`--wake`, ISC's queue lines and its registration at `join` and `hold` are ISC's acts, allowed wherever ISC use is allowed. A director that wants a subagent not to wake others says "no ISC wakes".
+Content meant only for one agent goes by Interlink directly, not ISC.
 For a stopped or yielded subagent ISC can tell its nearest running caller, or its Principal; never wake a subagent yourself. A stored pointer may wait until the caller's subagents return.
 A line opening "ISC notice" or "ISC machine queue" is from ISC, not your director or Sean. If it names your subagent, resume it or add to its open Task so it can act on the line, or answer yourself; then carry on with your own task and end with your full result as usual.
 A subagent needing its director's decision returns or checkpoints through its Task. Under a synchronous Task, the director sees ISC only after you return.

@@ -13,7 +13,7 @@ export interface ReachSession {
 export interface Chain { complete: boolean; reason?: string; sessions: ReachSession[] }
 export interface Delivery { result: "delivered" | "refused" | "unknown" | "failed"; messageId?: string; detail: string }
 export interface Registration { own: { registered: boolean; reason?: string }; root: { sessionId: string; registered: boolean; reason?: string } }
-export interface CallOptions { api: "v1" | "v2"; signal: AbortSignal; serviceFile?: string }
+export interface CallOptions { api: "v1" | "v2"; signal: AbortSignal; serviceFile?: string; description?: string }
 export interface ReachModule {
   contract: "isc-reach/1";
   chain(session: string, options: CallOptions): Promise<Chain>;
@@ -98,14 +98,14 @@ export class Reach {
       return chainShape(v, session) ? v : unknownChain("malformed chain");
     } catch (e) { return unknownChain(errorDetail(e)); }
   }
-  async deliver(session: string, line: string, mode: "turn" | "store", deadline = Infinity): Promise<Delivery> {
+  async deliver(session: string, line: string, mode: "turn" | "store", deadline = Infinity, description?: string): Promise<Delivery> {
     let prepared: string | undefined;
     let called = false;
     try {
       const v = await this.call("deliver", (m, o) => m.deliver(session, line, mode, (id) => {
         called = true;
         if (text(id) && prepared === undefined) prepared = id;
-      }, o), deadline);
+      }, { ...o, ...(description === undefined ? {} : { description }) }), deadline);
       if (!object(v) || !["delivered", "refused", "unknown", "failed"].includes(v.result) || typeof v.detail !== "string"
         || (v.messageId !== undefined && !text(v.messageId)) || (v.result === "delivered" && !prepared)
         || (prepared && v.messageId !== undefined && v.messageId !== prepared)) throw new Error("malformed deliver result");
@@ -133,6 +133,16 @@ export class Reach {
 export interface ReachAddressee { by: string; active: boolean }
 interface Route { source: ReachSession[]; addressee: ReachAddressee; target: ReachSession; mode: "turn" | "store" }
 export interface Pointer { job: string; message?: IscEvent; kind: "message" | "turn" | "idle"; claim?: number; deadline?: number; idleSince?: number; director?: string }
+function pointerDescription(p: Pointer): string {
+  const job = normalizeLine(p.job);
+  let row = `ISC machine queue · ${p.kind === "turn" ? "your turn" : "check hold"} · ${job}#${p.claim}`;
+  if (p.kind === "message") {
+    const m = p.message!, [agent, project] = m.by.slice(0, m.by.indexOf(":")).split("@");
+    row = `ISC notice · ${label(m.tag!, 16)} from ${label(agent!)}@${label(project!)} · ${job}#${m.seq} · ${summarize(m, 60)}`;
+  }
+  // This compact display label may elide an ID; the pointer itself keeps exact job/sequence.
+  return capSummary(row, 160);
+}
 const CARRY = " Then carry on, and end with your full task result as usual.";
 export function renderPointer(routes: Route[], p: Pointer): string {
   const { target, mode } = routes[0]!;
@@ -248,7 +258,7 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
     const first = routes[0]!;
     if (routes.some((r) => r.mode === "turn")) first.mode = "turn";
     const line = renderPointer(routes, pointer);
-    const result = line.length <= 800 ? await reach.deliver(target, line, first.mode, deadline) : { result: "failed", detail: "pointer exceeds 800 characters" } as Delivery;
+    const result = line.length <= 800 ? await reach.deliver(target, line, first.mode, deadline, pointerDescription(pointer)) : { result: "failed", detail: "pointer exceeds 800 characters" } as Delivery;
     for (const r of routes) report(r.addressee, result.result === "delivered"
       ? first.mode === "turn" ? classification(first.target) === "running"
         ? `pointer admitted with running root ${target}${context.has(r.addressee.by) ? "" : `: ${activity(first.target, senderChain, reach.config?.api)}`}`

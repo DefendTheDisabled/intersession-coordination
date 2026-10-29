@@ -335,3 +335,81 @@ test("uncertain admission is not called undelivered, and a coalesced root's acti
   const reports = await routePointers(g.reach, [{ by: B, active: false }, { by: C, active: true }], "ses_a", pointer);
   expect(reports.find((s) => s.startsWith(`${B}:`))?.match(/running shell since/g)).toHaveLength(1);
 });
+
+test("every pointer form forwards its exact notice-row label through deliver options", async () => {
+  const root = node("ses_root"), parent = node("ses_parent", "ses_root");
+  const forms: { docs: Record<string, Chain>; active: boolean; target: string; mode: string }[] = [
+    { docs: {}, active: true, target: "ses_b", mode: "turn" },
+    { docs: { ses_b: chain(node("ses_b", "ses_root", { state: "running", idleSince: null, busyUnder: 1 }), root) }, active: false, target: "ses_b", mode: "store" },
+    { docs: { ses_b: chain(node("ses_b", "ses_parent"), { ...parent, state: "running", idleSince: null, busyUnder: 1 }, root) }, active: true, target: "ses_parent", mode: "store" },
+    { docs: { ses_b: chain(node("ses_b", "ses_parent"), parent, root) }, active: true, target: "ses_root", mode: "turn" },
+  ];
+  for (const api of ["v1", "v2"] as const) for (const kind of ["message", "turn", "idle"] as const) for (const form of forms) {
+    const f = fake(form.docs, api), job = kind === "message" ? "demo/j" : "global/host-queue-1";
+    await routePointers(f.reach, to(B, form.active), "ses_a", { kind, job, message, claim: 57, deadline: T, idleSince: T });
+    expect(f.deliveries()).toHaveLength(1);
+    const delivery = f.deliveries()[0]!;
+    expect(delivery).toMatchObject({ session: form.target, mode: form.mode });
+    expect(delivery.options.description).toBe(kind === "message"
+      ? "ISC notice · NEED from A@demo · demo/j#16 · Please decide"
+      : `ISC machine queue · ${kind === "turn" ? "your turn" : "check hold"} · global/host-queue-1#57`);
+    expect(delivery.options.api).toBe(api); expect(delivery.options.signal).toBeInstanceOf(AbortSignal);
+    expect(delivery.options.serviceFile).toBe(api === "v2" ? join("C:/fake-state", "opencode", "service-local.json") : undefined);
+    await f.reach.register("ses_a");
+    expect(f.calls.filter((c) => c.kind !== "deliver").every((c) => !("description" in c.options))).toBe(true);
+  }
+  for (const api of ["v1", "v2"] as const) {
+    const f = fake({}, api);
+    expect((await f.reach.deliver("ses_b", "legacy one line", "turn")).result).toBe("delivered");
+    expect("description" in f.deliveries()[0]!.options).toBe(false);
+  }
+});
+
+test("notice-row labels normalize free text, retain the pointer's component caps and use the body fallback", async () => {
+  const describe = async (m: typeof message) => {
+    const f = fake({}, "v2"); await routePointers(f.reach, to(), "ses_a", { ...pointer, message: m });
+    expect(f.deliveries()).toHaveLength(1); return f.deliveries()[0]!.options.description;
+  };
+  expect(await describe({ ...message, by: " A\t@de\u2029mo:ses_a", tag: " NEED\u0001\r\n\u2028 ", subject: " Hello\u2028 there\r\n \u0000 " }))
+    .toBe("ISC notice · NEED from A@de mo · demo/j#16 · Hello there");
+  expect(await describe({ ...message, tag: "X".repeat(32), by: `${"a".repeat(64)}@${"p".repeat(128)}:ses_a`, subject: "ok" }))
+    .toBe(`ISC notice · ${"X".repeat(15)}… from ${"a".repeat(23)}…@${"p".repeat(23)}… · demo/j#16 · ok`);
+  expect(await describe({ ...message, subject: "s".repeat(61) }))
+    .toBe(`ISC notice · NEED from A@demo · demo/j#16 · ${"s".repeat(59)}…`);
+  expect(await describe({ ...message, subject: " \n ", body: "\nFallback\tbody\nnot the first line" }))
+    .toBe("ISC notice · NEED from A@demo · demo/j#16 · Fallback body");
+});
+
+test("notice-row labels fit 160 code points at maximum components without splitting an astral character", async () => {
+  for (const api of ["v1", "v2"] as const) for (const kind of ["message", "turn", "idle"] as const) {
+    const f = fake({}, api), job = kind === "message" ? `${"p".repeat(128)}/${"j".repeat(64)}` : `global/host-queue-${Number.MAX_SAFE_INTEGER}`;
+    const m = { ...message, seq: Number.MAX_SAFE_INTEGER, by: `${"a".repeat(64)}@${"p".repeat(128)}:ses_a`, tag: "X".repeat(32), subject: "😀".repeat(60) };
+    await routePointers(f.reach, to(), "ses_a", { kind, job, message: m, claim: Number.MAX_SAFE_INTEGER, deadline: T, idleSince: T });
+    expect(f.deliveries()).toHaveLength(1);
+    const description = f.deliveries()[0]!.options.description;
+    expect(typeof description).toBe("string"); expect([...description!].length).toBeLessThanOrEqual(160);
+    expect(description).not.toMatch(/[\p{Cc}\p{Zl}\p{Zp}]/u);
+    if (kind === "message") { expect([...description!]).toHaveLength(160); expect(description).toEndWith("…"); }
+    else expect(description).toBe(`ISC machine queue · ${kind === "turn" ? "your turn" : "check hold"} · ${job}#${Number.MAX_SAFE_INTEGER}`);
+    // The compact display row is not the authoritative pointer: its job/sequence stay exact there.
+    expect(f.deliveries()[0]!.line).toContain(kind === "idle" ? job.split("/").at(-1)! : job);
+    expect(f.deliveries()[0]!.line).toContain(kind === "message" ? `--ids ${Number.MAX_SAFE_INTEGER}` : `#${Number.MAX_SAFE_INTEGER}`);
+  }
+  const job = `${"p".repeat(20)}/${"j".repeat(64)}`, prefix = `ISC notice · NEED from A@demo · ${job}#16 · `;
+  for (const size of [160, 161]) {
+    const f = fake({}, "v2"), subject = "z".repeat(size - [...prefix].length);
+    await routePointers(f.reach, to(), "ses_a", { ...pointer, job, message: { ...message, subject } });
+    expect(f.deliveries()[0]!.options.description).toBe(size === 160 ? `${prefix}${subject}` : `${prefix}${subject.slice(0, -2)}…`);
+    expect([...f.deliveries()[0]!.options.description!]).toHaveLength(160);
+  }
+  const whole = fake({}, "v2"), subject = "😀".repeat(60);
+  await routePointers(whole.reach, to(), "ses_a", { ...pointer, message: { ...message, subject } });
+  const allowed = whole.deliveries()[0]!.options.description!;
+  expect(allowed).toBe(`ISC notice · NEED from A@demo · demo/j#16 · ${subject}`);
+  expect([...allowed].length).toBeLessThan(160); expect(allowed.length).toBeGreaterThan(160);
+  const padding = 158 - [...prefix].length; expect(padding).toBeGreaterThan(0); expect(padding).toBeLessThan(55);
+  const f = fake({}, "v2");
+  await routePointers(f.reach, to(), "ses_a", { ...pointer, job, message: { ...message, subject: `${"x".repeat(padding)}😀tail` } });
+  expect(f.deliveries()[0]!.options.description).toBe(`${prefix}${"x".repeat(padding)}😀…`);
+  expect([...f.deliveries()[0]!.options.description!]).toHaveLength(160);
+});
