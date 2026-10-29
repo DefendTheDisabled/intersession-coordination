@@ -21,16 +21,24 @@
  *                 no notice is sent.
  *   preconv       pre-conversion ISC (v0.5) under "refuse": its pushed notice never reaches the
  *                 provider and the host logs the undone addition (H8); no stored record.
+ *   addressed     CP-int-005: addressed unread is first, ->you and other addressees render;
+ *                 tested under request-only and stored delivery without consuming anything.
+ *   released      CP-int-005: an externally released started claim in a closed queue job
+ *                 still reaches its holder's actual history/request.
+ *   invalid-config D-5: terminal PID blanking survives invalid ISC configuration.
  *
  * Usage: bun run t15-host.ts --host <opencode/packages/opencode> --isc <plugin-entry.ts>
  *          --cli <isc/src/cli/isc.ts> --scenario <name> --requestOnly allow|refuse|none --out <dir>
+ *          [--owner-session <id> --workspace-manifest <owned ISC envelope manifest>]
  */
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { encodedEnvProbe, envProbeSource } from "../helpers/t15-env-probe.js";
+import { hostEnv as scratchEnv, hostScratch } from "../helpers/host-scratch.js";
+import { nowTs } from "../../src/core/model.js";
 
 type Mode = "allow" | "refuse" | "none";
 const argv = process.argv.slice(2);
@@ -48,18 +56,10 @@ const MODE = arg("requestOnly") as Mode;
 const OUT = arg("out");
 
 // ---------- temporary roots ----------
-mkdirSync(OUT, { recursive: true });
-const home = join(OUT, "home");
-const xdg = {
-  config: join(home, ".config"),
-  data: join(home, ".local", "share"),
-  state: join(home, ".local", "state"),
-  cache: join(home, ".cache"),
-};
-const project = join(OUT, "project");
-const iscRoot = join(OUT, "isc-root");
-for (const d of [home, ...Object.values(xdg), project, iscRoot, join(xdg.config, "opencode")]) mkdirSync(d, { recursive: true });
-writeFileSync(join(xdg.config, "opencode", "isc.jsonc"), JSON.stringify({ root: iscRoot }, null, 2));
+const roots = hostScratch(OUT, arg("owner-session", "manual T15 run"), `T15 ${SCENARIO}/${MODE}; host ${HOST}; ISC ${ISC}; CLI ${CLI}`);
+const { home, xdg, project, iscRoot } = roots;
+writeFileSync(join(xdg.config, "opencode", "isc.jsonc"), JSON.stringify({ root: iscRoot,
+  ...(SCENARIO === "invalid-config" ? { notice: { maxItems: "invalid" } } : {}) }, null, 2));
 // OpenCode installs @opencode-ai/plugin into each config directory before loading plugins
 // (config.ts Npm.install). A present node_modules plus a lock that already lists it skips
 // that network install; the ISC entry imports the package for types only.
@@ -77,15 +77,7 @@ const check = (name: string, pass: boolean, detail: unknown): void => {
   console.log(`${pass ? "PASS" : "FAIL"}  ${name}  ${typeof detail === "string" ? detail : JSON.stringify(detail)}`);
 };
 
-const clean = (extra: Record<string, string>): Record<string, string> => {
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined) continue;
-    if (/^(OPENCODE_|ISC_|ICM_|SAMS_|XDG_)/i.test(k)) continue;
-    env[k] = v;
-  }
-  return { ...env, ...extra };
-};
+const clean = (extra: Record<string, string>): Record<string, string> => scratchEnv(roots, extra);
 
 const run = (cmd: string[], cwd: string, env: Record<string, string>): string => {
   const r = Bun.spawnSync(cmd, { cwd, env, stdout: "pipe", stderr: "pipe" });
@@ -98,7 +90,8 @@ const run = (cmd: string[], cwd: string, env: Record<string, string>): string =>
 const gitEnv = clean({ HOME: home, GIT_CONFIG_NOSYSTEM: "1" });
 run(["git", "init", "-q"], project, gitEnv);
 writeFileSync(join(project, "README.md"), "T15\n");
-run(["git", "add", "README.md"], project, gitEnv);
+writeFileSync(join(project, ".gitattributes"), "* -text\n");
+run(["git", "add", "README.md", ".gitattributes"], project, gitEnv);
 run(["git", "-c", "user.email=t15@example.invalid", "-c", "user.name=T15", "commit", "-q", "-m", "init"], project, gitEnv);
 
 // ---------- fake OpenAI-compatible model server ----------
@@ -184,14 +177,33 @@ const freePort = (): number => {
 
 type Host = { url: string; proc: ReturnType<typeof Bun.spawn>; generation: number };
 let generation = 0;
+const manifestFile = arg("workspace-manifest", "");
+const bindWorkspace = (status: "live" | "paused", port: number) => {
+  if (!manifestFile) return;
+  const m = JSON.parse(readFileSync(manifestFile, "utf8"));
+  if (m.owner_session !== roots.marker.owner_session || resolve(m.worktree, "src", "plugin-entry.ts") !== resolve(ISC)
+    || resolve(m.worktree, "src", "cli", "isc.ts") !== resolve(CLI))
+    throw new Error("workspace manifest does not belong to this owner/ISC entry and CLI");
+  m.status = status; m.updated_at = nowTs();
+  m.runtime = { launcher: import.meta.path, profile: `T15 ${SCENARIO}/${MODE}`, project_dir: project,
+    xdg: { config: xdg.config, data: xdg.data, state: xdg.state, cache: xdg.cache },
+    databases: [hostEnv.OPENCODE_DB], state_paths: [iscRoot, roots.out], ports: [port, llm.port],
+    process_owner: { mode: "synchronous", supervisor: `${roots.marker.owner_session}; T15 runner ${process.pid}`, pid: null, pid_file: null, started_at: roots.marker.created_at } };
+  writeFileSync(manifestFile, JSON.stringify(m, null, 2));
+};
 async function startHost(): Promise<Host> {
   generation += 1;
   const gen = generation;
   const port = freePort();
-  const proc = Bun.spawn(
-    [process.execPath, "run", "--conditions=browser", join(HOST, "src", "index.ts"), "serve", "--port", String(port), "--hostname", "127.0.0.1", "--print-logs"],
-    { cwd: home, env: hostEnv, stdout: "pipe", stderr: "pipe" },
-  );
+  bindWorkspace("live", port);
+  let proc: ReturnType<typeof Bun.spawn>;
+  try { proc = Bun.spawn(
+      [process.execPath, "--no-env-file", "run", "--conditions=browser", join(HOST, "src", "index.ts"), "serve", "--port", String(port), "--hostname", "127.0.0.1", "--print-logs"],
+      { cwd: home, env: hostEnv, stdout: "pipe", stderr: "pipe" },
+    );
+  } catch (error) { bindWorkspace("paused", port); roots.mark("startup-failed"); throw error; }
+  roots.marker.hosts.push({ generation: gen, pid: proc.pid, port, host: HOST, project, xdg, iscRoot });
+  roots.mark("running");
   const drain = async (stream: ReadableStream<Uint8Array>, tag: string, onText?: (t: string) => void): Promise<void> => {
     const dec = new TextDecoder();
     for await (const chunk of stream) {
@@ -211,15 +223,16 @@ async function startHost(): Promise<Host> {
     void proc.exited.then((code) => { clearTimeout(timer); reject(new Error(`host exited ${code} before listening; see ${logFile}`)); });
   });
   void drain(proc.stderr as ReadableStream<Uint8Array>, "err");
-  const url = await ready;
+  const url = await ready.catch(async (error) => { proc.kill(); await proc.exited; bindWorkspace("paused", port); roots.mark("startup-failed"); throw error; });
   return { url, proc, generation: gen };
 }
 async function stopHost(h: Host): Promise<void> {
   h.proc.kill();
   await h.proc.exited;
+  bindWorkspace("paused", Number(new URL(h.url).port));
 }
 
-let host = await startHost();
+let host = await startHost().catch((error) => { llm.stop(true); throw error; });
 const api = async (method: string, path: string, body?: unknown): Promise<unknown> => {
   const r = await fetch(`${host.url}${path}`, {
     method,
@@ -238,7 +251,7 @@ const PEER = "Peer@t15:ses_t15peer";
 // XDG_CONFIG_HOME keeps the CLI's isc.jsonc lookup inside the temporary roots (on Windows
 // homedir() follows USERPROFILE, not HOME).
 const cliEnv = clean({ HOME: home, XDG_CONFIG_HOME: xdg.config });
-const isc = (...args: string[]): string => run([process.execPath, "run", CLI, "--root", iscRoot, ...args], project, cliEnv);
+const isc = (...args: string[]): string => run([process.execPath, "--no-env-file", "run", CLI, "--root", iscRoot, ...args], project, cliEnv);
 const messageSeqs = (): number[] =>
   readFileSync(join(iscRoot, "t15", "j1", "events.jsonl"), "utf8").split("\n").filter(Boolean)
     .map((l) => JSON.parse(l) as { kind: string; seq: number }).filter((e) => e.kind === "message").map((e) => e.seq);
@@ -335,13 +348,19 @@ try {
       return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
     };
     const agent = await observed(agentFile);
-    check("shell.env: agent receives this OpenCode host's ISC_HOST_PID", agent?.host === String(host.proc.pid), { expected: host.proc.pid, observed: agent });
+    check(SCENARIO === "invalid-config" ? "D-5: invalid configuration does not export an agent host PID" : "shell.env: agent receives this OpenCode host's ISC_HOST_PID",
+      SCENARIO === "invalid-config" ? agent?.host === null || agent?.host === "" : agent?.host === String(host.proc.pid), { expected: host.proc.pid, observed: agent });
     const terminalFile = join(OUT, "terminal-shell-env.json");
-    await api("POST", "/pty", { command: process.execPath, args: ["--no-env-file", "-e", envProbeSource(terminalFile)],
-      cwd: project, env: { ISC_HOST_PID: "424242" }, title: "T15 CP-int-004 PID probe" });
+    const pty = await api("POST", "/pty", { command: process.execPath, args: ["--no-env-file", "-e", envProbeSource(terminalFile)],
+      cwd: project, env: { ISC_HOST_PID: "424242" }, title: "T15 CP-int-004 PID probe" }) as { id: string; pid: number };
     const terminal = await observed(terminalFile);
     check("shell.env: terminal omits or blanks a deliberately inherited ISC_HOST_PID", terminal !== null && terminal.host !== "424242" && (terminal.host === "" || terminal.host === null), terminal);
+    await api("DELETE", `/pty/${pty.id}`).catch((error) => { if (!String(error).includes("-> 404:")) throw error; });
+    const alive = () => { try { process.kill(pty.pid, 0); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return false; throw error; } };
+    for (let n = 0; n < 200 && alive(); n++) await Bun.sleep(25);
+    check("probe cleanup: the exact PTY child has exited", !alive(), pty);
   }
+  if (SCENARIO !== "invalid-config") {
   const session = (await api("POST", "/session", {})) as { id: string };
   const sid = session.id;
   isc("init", "--job", JOB, "--uuid", PEER, "--title", "T15");
@@ -357,7 +376,41 @@ try {
   };
   const carries = (r: Req, text: string): boolean => r.messages.some((m) => m.role === "user" && m.text.split("\n").includes(text));
 
-  if (SCENARIO === "plumbing") {
+  if (SCENARIO === "addressed") {
+    isc("join", "--job", JOB, "--uuid", "Other@t15:ses_t15other", "--start", "1");
+    isc("write", "--job", JOB, "--uuid", "ses_t15peer", "--to", "ses_t15other", "--tag", "NEED", "--subject", "for-other", "other");
+    isc("write", "--job", JOB, "--uuid", "ses_t15peer", "--to", sid, "--tag", "NEED", "--subject", "for-you", "you");
+    const before = logLines(), seqs = messageSeqs();
+    const first = await prompt(sid, "addressed one");
+    const text = MODE === "refuse" ? iscRecords(sid).at(-1)?.parts.join("\n") ?? "" : first.messages.map((m) => m.text).find((t) => t.includes(BARE)) ?? "";
+    const own = text.split("\n").find((l) => l.includes(`[${seqs[2]}]`)) ?? "";
+    const other = text.split("\n").find((l) => l.includes(`[${seqs[1]}]`)) ?? "";
+    check("addressed: actual notice renders own ->you and another addressee's name", own.includes("→you") && other.includes("→Other"), { own, other });
+    check("addressed: later own message precedes both ordinary messages", text.indexOf(`[${seqs[2]}]`) >= 0 && text.indexOf(`[${seqs[2]}]`) < text.indexOf(`[${seqs[0]}]`) && text.indexOf(`[${seqs[0]}]`) < text.indexOf(`[${seqs[1]}]`), text);
+    check("addressed: header reports the addressed unread count", text.includes("3 unread") && text.includes("1 to you"), text);
+    const second = await prompt(sid, "addressed two");
+    check("addressed: rendered text reaches the next real model request", second.messages.some((m) => m.text.includes(own) && own.includes("→you")), view(second));
+    check("addressed: rendering consumed no coordination records", logLines() === before, { before, after: logLines() });
+  } else if (SCENARIO === "released") {
+    isc("init", "--job", "global/host-queue-1", "--uuid", `Agent@t15:${sid}`, "--title", "T15 isolated machine queue");
+    const held = JSON.parse(isc("hold", "--uuid", `Agent@t15:${sid}`, "--class", "memory", "--eta", "1", "T15 fixture, no heavy work", "--json")) as { claim: number; claimRef: string };
+    isc("wait", "--uuid", sid, "--timeout", "1", "--json");
+    isc("join", "--job", "global/host-queue-1", "--uuid", PEER);
+    isc("release", "--uuid", "ses_t15peer", "--claim", held.claimRef, "--force", "--reason", "T15 externally released holder", "--json");
+    isc("close", "--job", "global/host-queue-1", "--uuid", "ses_t15peer");
+    const queueFile = join(iscRoot, "global", "host-queue-1", "events.jsonl");
+    const before = readFileSync(queueFile, "utf8");
+    const first = await prompt(sid, "released one");
+    const text = MODE === "refuse" ? iscRecords(sid).at(-1)?.parts.join("\n") ?? "" : first.messages.map((m) => m.text).find((t) => t.includes(BARE)) ?? "";
+    const line = text.split("\n").find((l) => l.includes(`your started machine claim ${held.claim}`)) ?? "";
+    check("released: closed queue still renders the released-holder line", text.includes("global/host-queue-1 · 0 unread · closed") && line.includes("by Peer") && line.includes("stop heavy work and hold again"), text);
+    const second = await prompt(sid, "released two");
+    check("released: exact holder line reaches the next real model request", line.length > 0 && second.messages.some((m) => m.text.includes(line)), view(second));
+    const expected = `unread:${createHash("sha256").update([`${JOB}#${m1}`, `global/host-queue-1#released:${held.claim}`].sort().join("\n"), "utf8").digest("hex")}`;
+    const notices = iscRecords(sid);
+    check("released: exact released-claim key in stored mode; no stored record otherwise", MODE === "refuse" ? notices.length === 1 && notices[0]!.key === expected : notices.length === 0, { expected, notices });
+    check("released: rendering wrote no read/dismiss/queue event", readFileSync(queueFile, "utf8") === before, "queue log byte comparison");
+  } else if (SCENARIO === "plumbing") {
     // Harness self-check on any host: restart, revert and the record query behave as T15 needs.
     await prompt(sid, "one");
     const genBefore = host.generation;
@@ -443,15 +496,19 @@ try {
   } else {
     throw new Error(`unknown scenario ${SCENARIO}`);
   }
+  }
 } catch (err) {
   failed = true;
   console.log(`ERROR ${(err as Error).stack ?? String(err)}`);
 } finally {
-  await stopHost(host).catch(() => undefined);
+  let cleanupFailed = false;
+  await stopHost(host).catch((error) => { cleanupFailed = true; failed = true; console.log(`ERROR host cleanup: ${String(error)}`); });
   llm.stop(true);
+  roots.mark(cleanupFailed ? "cleanup-failed" : failed || checks.some((c) => !c.pass) ? "failed-stopped" : "finished-stopped");
 }
 
-const report = { scenario: SCENARIO, requestOnly: MODE, host: HOST, isc: ISC, checks, error: failed, requests: requests.length };
+const report = { scenario: SCENARIO, requestOnly: MODE, host: HOST, isc: ISC, cli: CLI, bun: Bun.version, executable: process.execPath,
+  roots, checks, error: failed, requests: requests.length };
 writeFileSync(join(OUT, "report.json"), JSON.stringify(report, null, 2));
 // The recorded request bodies (role and flattened text), for comparing runs across hosts or plugin builds.
 writeFileSync(join(OUT, "requests.json"), JSON.stringify(requests, null, 2));
