@@ -16,7 +16,7 @@ import { archiveJob, type Eligibility, evaluateEligibility, restoreJob } from ".
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
-import { requireFullUuid, resolveParticipant } from "../core/identity.js";
+import { addressedTo, parseAddressees, requireFullUuid, resolveParticipant } from "../core/identity.js";
 import {
   CLAIM_CLASSES, type ClaimClass, cpLength, type IscEvent, isSafeSeq, isValidGroupValue, isValidSession, isValidTs, isValidUuid, nowTs, sessionOf, tsToInstant,
 } from "../core/model.js";
@@ -25,7 +25,8 @@ import {
 } from "../core/paths.js";
 import { isEligibleName, parseBlock, renderAvailable, renderEditing, replaceSpan, resolveProtocolFile } from "../core/plan.js";
 import { type JobState, ownClaim, replay, unreadFor } from "../core/replay.js";
-import { appendQueue, joinQueue, nextQueue, observeQueue, queueActor, queueCanRoll, queueFamily, QUEUE_ID, queueView, waitForTurn } from "../core/queue.js";
+import { appendQueue, joinQueue, nextQueue, observeQueue, queueActor, queueCanRoll, queueFamily, QueueReach, QUEUE_ID, queueView, waitForTurn } from "../core/queue.js";
+import { Reach, routePointers } from "../core/reach.js";
 import { type LockedJob, withJobLock } from "../core/store.js";
 
 // ---------------------------------------------------------------------------
@@ -44,14 +45,14 @@ const GLOBAL: Record<string, boolean> = { "--root": true, "--help": false };
 const COMMANDS: Record<string, CmdSpec> = {
   init: { purpose: "Create a job with an empty plan.", flags: { "--job": true, "--uuid": true, "--title": true } },
   join: { purpose: "Register or rejoin, choosing your backlog.", flags: { "--job": true, "--uuid": true, "--groups": true, "--start": true } },
-  write: { purpose: "Post a message. Defaults to group main.", flags: { "--job": true, "--uuid": true, "--tag": true, "--group": true, "--subject": true }, positional: "<body>" },
-  list: { purpose: "Inspect events without advancing your cursor.", flags: { "--job": true, "--uuid": true, "--unread": false, "--group": true, "--from": true, "--tag": true, "--since": true, "--limit": true, "--json": false } },
+  write: { purpose: "Post a message. Defaults to group main.", flags: { "--job": true, "--uuid": true, "--tag": true, "--group": true, "--subject": true, "--to": true, "--wake": false }, positional: "<body>" },
+  list: { purpose: "Inspect events without advancing your cursor. --from matches the author's identity, not a sequence; use read --seq A-B for sequences.", flags: { "--job": true, "--uuid": true, "--unread": false, "--group": true, "--from": true, "--tag": true, "--since": true, "--limit": true, "--json": false } },
   read: { purpose: "Consume unread messages, or retrieve selectively.", flags: { "--job": true, "--uuid": true, "--seq": true, "--ids": true, "--group": true, "--no-advance": false, "--json": false } },
   dismiss: { purpose: "Skip messages without reading them; visible to peers.", flags: { "--job": true, "--uuid": true, "--through": true, "--reason": true } },
   leave: { purpose: "Depart the active roster.", flags: { "--job": true, "--uuid": true } },
   status: { purpose: "Report one job, or every job under the root.", flags: { "--job": true, "--json": false } },
   view: { purpose: "Render the plan and all events as markdown.", flags: { "--job": true, "--out": true } },
-  watch: { purpose: "Follow new events in the invoking terminal.", flags: { "--job": true, "--group": true } },
+  watch: { purpose: "Follow events; --new skips the existing history.", flags: { "--job": true, "--group": true, "--new": false } },
   close: { purpose: "End the job; refuses open file/machine claims or a pending load warning.", flags: { "--job": true, "--uuid": true, "--note": true } },
   archive: { purpose: "Compress terminal, dormant jobs.", flags: { "--job": true, "--check": false } },
   restore: { purpose: "Make an archived job readable again.", flags: { "--job": true } },
@@ -66,14 +67,14 @@ const COMMANDS: Record<string, CmdSpec> = {
 const USAGE_LINES: Record<string, string> = {
   init: "init --job <id|project/id|abs-path> --uuid <agent@project:session> [--title \"…\"]",
   join: "join --job <id|project/id|abs-path> --uuid <agent@project:session> [--groups a,b] [--start now|1|<seq>]",
-  write: "write --job <id|project/id|abs-path> [--uuid <uuid|session>] --tag <TAG> [--group <g>] [--subject \"…\"] <body>",
-  list: "list --job <id|project/id|abs-path> [--uuid <uuid|session>] [--unread] [--group <g>] [--from <substr>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]",
+  write: "write --job <id|project/id|abs-path> [--uuid <uuid|session>] --tag <TAG> [--group <g>] [--subject \"…\"] [--to <uuid|session>[,…]] [--wake] <body>",
+  list: "list --job <id|project/id|abs-path> [--uuid <uuid|session>] [--unread] [--group <g>] [--from <author-identity-substring>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]",
   read: "read --job <id|project/id|abs-path> [--uuid <uuid|session>] [--seq <a>-<b> | --ids <n,m>] [--group <g>] [--no-advance] [--json]",
   dismiss: "dismiss --job <id|project/id|abs-path> [--uuid <uuid|session>] --through <seq> [--reason \"…\"]",
   leave: "leave --job <id|project/id|abs-path> [--uuid <uuid|session>]",
   status: "status [--job <id|project/id|abs-path>] [--json]",
   view: "view --job <id|project/id|abs-path> [--out <file>]",
-  watch: "watch --job <id|project/id|abs-path> [--group <g>]",
+  watch: "watch --job <id|project/id|abs-path> [--group <g>] [--new]",
   close: "close --job <id|project/id|abs-path> [--uuid <uuid|session>] [--note \"…\"]",
   archive: "archive [--job <id|project/id|abs-path>] [--check]",
   restore: "restore --job <id|project/id|abs-path>",
@@ -254,7 +255,7 @@ const activeOthers = (state: JobState, sessionId: string) =>
 
 function detailOf(e: IscEvent): string {
   switch (e.kind) {
-    case "message": return `${e.tag} [${e.group}]${e.subject ? ` ${e.subject}` : ""}`;
+    case "message": return `${e.tag} [${e.group}]${e.to ? ` to ${e.to.map((v) => v.split("@")[0]).join(",")}` : ""}${e.subject ? ` ${e.subject}` : ""}`;
     case "read": return `through ${e.through}`;
     case "dismiss": return `through ${e.through}${e.reason ? ` — ${e.reason}` : ""}`;
     case "join": return `groups ${(e.groups ?? []).join(",")} start_at ${e.start_at}`;
@@ -271,7 +272,7 @@ function detailOf(e: IscEvent): string {
 const row = (e: IscEvent): string => `[${e.seq}] ${e.ts} ${e.kind.padEnd(9)} ${e.by}  ${detailOf(e)}`;
 
 function messageBlock(e: IscEvent): string[] {
-  const head = `[${e.seq}] ${e.ts} ${e.by} ${e.tag} [${e.group}]`;
+  const head = `[${e.seq}] ${e.ts} ${e.by} ${e.tag} [${e.group}]${e.to ? ` to ${e.to.map((v) => v.split("@")[0]).join(",")}` : ""}`;
   const lines = [head];
   if (e.subject) lines.push(`  ${e.subject}`);
   if (e.body) for (const l of (e.body as string).split("\n")) lines.push(`  ${l}`);
@@ -324,7 +325,7 @@ async function cmdInit(p: Parsed, resolver: Resolver, cfg: ConfigValues, quiet =
   }
 }
 
-async function cmdJoin(p: Parsed, resolver: Resolver): Promise<void> {
+async function cmdJoin(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
   const uuid = requireFullUuid(opt(p, "--uuid"), "join");
   const session = sessionOf(uuid);
   const groupsRaw = opt(p, "--groups");
@@ -366,9 +367,12 @@ async function cmdJoin(p: Parsed, resolver: Resolver): Promise<void> {
     emit(`groups: ${now.groups.join(", ")}`);
     emit(`cursor: ${now.cursor}, unread: ${unreadFor(job.state, now).length}`);
   });
+  for (const line of await new Reach(cfg.interlink).register(session)) warn(`isc: ${line}`);
 }
 
 async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+  const to = opt(p, "--to"), sessions = to === null ? [] : parseAddressees(to);
+  if (has(p, "--wake") && to === null) throw fail("USAGE", "--wake requires --to");
   const tagRaw = need(p, "--tag");
   const group = opt(p, "--group") ?? "main";
   const subject = opt(p, "--subject");
@@ -385,17 +389,30 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   }
 
   const { addr } = await liveJob(resolver, p);
-  await withJobLock(addr.dir, warn, async (job) => {
+  const written = await withJobLock(addr.dir, warn, async (job) => {
     if (job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed and rejects writes`, { job: addr.canonical });
     const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true, process.env.OPENCODE_SESSION_ID);
+    const addressees = addressedTo(job.state, sessions, me.sessionId, group);
     const [res] = await job.append((seq) => ({
       seq, kind: "message", ts: nowTs(), by: me.by, group, tag,
-      ...(subject !== null ? { subject } : {}), body,
+      ...(subject !== null ? { subject } : {}), body, ...(to !== null ? { to: addressees.map((x) => x.by) } : {}),
     }));
     const recipients = activeOthers(job.state, me.sessionId).filter((x) => x.groups.includes(group)).length;
     emit(`wrote seq ${res!.seq} (file line ${res!.line}) to ${addr.canonical}`);
     emit(`unread for ${recipients} other active participant(s)`);
+    return { addressees, sender: me.sessionId, message: job.state.messages.find((m) => m.seq === res!.seq)! };
   });
+  let outcomes: string[] = [];
+  if (has(p, "--wake")) {
+    process.stdout.write(out.splice(0).join("")); // The committed write survives a later shell timeout.
+    try { outcomes = await routePointers(new Reach(cfg.interlink), written.addressees, written.sender, { kind: "message", job: addr.canonical, message: written.message }); }
+    catch (e) { outcomes = written.addressees.map((x) => `${x.by}: wake failed: ${String(e)}; if this blocks you, tell Sean (--tag USER)`); }
+  }
+  for (const x of written.addressees) {
+    const state = has(p, "--wake") ? outcomes.filter((s) => s.startsWith(`${x.by}: `)).map((s) => s.slice(x.by.length + 2)).join("; ")
+      : "host state not checked (add --wake to check and wake)";
+    emit(`${x.by}: ${x.active ? "in job" : `left at ${x.lastRecordTs}`}; last ISC record ${x.lastRecordTs.slice(11, 16)}; ${state}`);
+  }
 }
 
 async function cmdList(p: Parsed, resolver: Resolver): Promise<void> {
@@ -550,6 +567,7 @@ async function cmdLeave(p: Parsed, resolver: Resolver): Promise<void> {
   const { addr } = await liveJob(resolver, p);
   await withJobLock(addr.dir, warn, async (job) => {
     const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, false, process.env.OPENCODE_SESSION_ID);
+    if (ownClaim(job.state, me.sessionId)) throw fail("LOCKED", `open machine claim; run isc release --job ${addr.canonical} before leaving`);
     if (!me.participant.active) {
       emit(`already departed; nothing appended`);
       emit(`${activeOthers(job.state, me.sessionId).length} active participant(s) remain`);
@@ -581,14 +599,14 @@ async function cmdStatus(p: Parsed, resolver: Resolver): Promise<void> {
     const { addr, state } = await liveJob(resolver, p);
     const summary = jobSummary(addr, state);
     const participants = state.participants.filter((x) => x.active).map((x) => ({
-      by: x.by, sessionId: x.sessionId, groups: x.groups, cursor: x.cursor, unread: unreadFor(state, x).length,
+      by: x.by, sessionId: x.sessionId, groups: x.groups, cursor: x.cursor, unread: unreadFor(state, x).length, lastRecordTs: x.lastRecordTs,
     }));
     if (json) { emit(JSON.stringify({ command: "status", scope: "job", job: summary, participants })); return; }
     emit(`${addr.canonical}  ${summary.status}`);
     emit(`path: ${addr.dir}`);
     emit(`last activity: ${state.lastActivityTs}`);
     emit(`events: ${state.events.length}, messages: ${state.messages.length}`);
-    for (const x of participants) emit(`  ${x.by}  groups ${x.groups.join(",")}  cursor ${x.cursor}  unread ${x.unread}`);
+    for (const x of participants) emit(`  ${x.by}  groups ${x.groups.join(",")}  cursor ${x.cursor}  unread ${x.unread}  last ISC record ${x.lastRecordTs}`);
     return;
   }
 
@@ -647,20 +665,24 @@ async function cmdView(p: Parsed, resolver: Resolver): Promise<void> {
 async function cmdWatch(p: Parsed, resolver: Resolver): Promise<void> {
   const group = opt(p, "--group");
   if (group !== null && !isValidGroupValue(group)) throw fail("VALIDATION", `'${group}' is not a valid group value`, { group });
-  const { addr, state } = await liveJob(resolver, p);
+  const { addr } = await liveJob(resolver, p);
   const eventsPath = join(addr.dir, "events.jsonl");
+  let metadata = await stat(eventsPath);
+  const state = replay(await readFile(eventsPath));
 
   const show = (e: IscEvent) => {
     if (group !== null && !(e.kind === "message" && e.group === group)) return;
     process.stdout.write(`${row(e)}\n`);
   };
-  for (const e of state.events) show(e);
+  if (!has(p, "--new")) for (const e of state.events) show(e);
 
   let seen = state.events.length;
   for (;;) {
     await new Promise((r) => setTimeout(r, 300));
     try {
-      await stat(eventsPath);
+      const nextMeta = await stat(eventsPath);
+      if (nextMeta.size === metadata.size && nextMeta.mtimeMs === metadata.mtimeMs) continue;
+      metadata = nextMeta;
     } catch {
       // The job went away mid-follow. Overwhelmingly the cause is archival, so say
       // where it went rather than only that it is gone: the operator's next action is
@@ -677,7 +699,7 @@ async function cmdWatch(p: Parsed, resolver: Resolver): Promise<void> {
         exists ? { job: addr.canonical, archive: archived } : { job: addr.canonical },
       );
     }
-    const next = replay(await readFile(eventsPath, "utf8"));
+    const next = replay(await readFile(eventsPath));
     for (let i = seen; i < next.events.length; i++) show(next.events[i] as IscEvent);
     seen = Math.max(seen, next.events.length);
   }
@@ -993,18 +1015,26 @@ async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
     addr = await resolver.job(current.dir);
   }
   const followsFamily = addr.project === "global" && QUEUE_ID.test(addr.id);
+  const reach = new Reach(cfg.interlink), effects = new QueueReach(reach, cfg.queue.idleRelease, warn);
   let result: Record<string, unknown> | null;
   for (;;) {
     p.flags.set("--job", addr.dir);
     const { state } = await liveJob(resolver, p);
     if (state.closed && p.command !== "hold" && p.command !== "queue") throw fail("NOT_FOUND", `machine queue job is closed: ${addr.canonical}`);
     if (p.command === "queue") result = queueView(state);
-    else if (p.command === "wait") result = await waitForTurn(addr.dir, identity, timeout * 60_000, warn, undefined, check);
-    else result = await withJobLock(addr.dir, warn, async (job) => {
+    else if (p.command === "wait") result = await waitForTurn(addr.dir, identity, timeout * 60_000, warn, undefined, check, effects);
+    else {
+      let before: number | undefined, after: number | undefined, actor = "";
+      try { result = await withJobLock(addr.dir, warn, async (job) => {
       await check();
       if (job.state.closed) return null;
+      before = job.state.claims[0]?.record.seq;
       if (p.command === "hold") await joinQueue(job, identity.supplied!);
+      if (p.command === "hold" && job.state.bySession.get(sessionOf(identity.supplied!))?.by !== identity.supplied)
+        throw fail("VALIDATION", `identity changed; run isc join --job ${addr!.canonical} --uuid ${identity.supplied}`);
       const me = queueActor(job.state, identity);
+      actor = me.by;
+      try {
       if (p.command === "hold") {
         await observeQueue(job, me.by);
         if (followsFamily && queueCanRoll(job.state)) { await cmdClose(p, resolver, cfg, job, true); return null; }
@@ -1019,11 +1049,14 @@ async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
       const event = await appendQueue(job, me.by, "release", { claim: c.record.seq, ...(reason !== null ? { reason } : {}) });
       return { claim: c.record.seq, seq: event.seq, by: event.by, reason: event.reason ?? null,
         started: c.start !== null, startedAt: c.start?.ts ?? null };
-    });
+      } finally { after = job.state.claims[0]?.record.seq; }
+      }); } finally { await effects.turn(addr.dir, before, after, actor); }
+    }
     if (result) break;
     if (!followsFamily || p.command !== "hold") throw fail(p.command === "hold" ? "VALIDATION" : "NOT_FOUND", `machine queue job is closed: ${addr.canonical}`);
     addr = await resolver.job((await nextQueue(root, create)).dir);
   }
+  if (p.command === "hold") for (const line of await reach.register(sessionOf(identity.supplied!))) warn(`isc: ${line}`);
   const ref = (seq: number) => `${addr.id}#${seq}`;
   if (typeof result.claim === "number") result.claimRef = ref(result.claim);
   for (const c of (result.claims ?? []) as { claim: number; claimRef?: string }[]) c.claimRef = ref(c.claim);
@@ -1040,7 +1073,7 @@ async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
 
 // Entry point
 const HANDLERS: Record<string, (p: Parsed, r: Resolver, c: ConfigValues) => Promise<void>> = {
-  init: cmdInit, join: (p, r) => cmdJoin(p, r), write: cmdWrite, list: (p, r) => cmdList(p, r),
+  init: cmdInit, join: cmdJoin, write: cmdWrite, list: (p, r) => cmdList(p, r),
   read: (p, r) => cmdRead(p, r), dismiss: cmdDismiss, leave: (p, r) => cmdLeave(p, r),
   status: (p, r) => cmdStatus(p, r), view: (p, r) => cmdView(p, r), watch: (p, r) => cmdWatch(p, r),
   close: cmdClose, archive: cmdArchive, restore: (p, r) => cmdRestore(p, r), edit: cmdEdit, "edit-done": cmdEditDone,

@@ -149,6 +149,12 @@ describe("plugin surface (§8)", () => {
 });
 
 describe("shell.env qualification (§8.2, AC28)", () => {
+  test("D5 terminal host PID is blanked even when configuration is invalid", async () => {
+    await writeFile(join(xdg, "opencode", "isc.jsonc"), "{invalid}");
+    const hooks = await loadPlugin(), output = { env: { ISC_HOST_PID: "inherited" } };
+    await (hooks["shell.env"] as (i: unknown, o: unknown) => Promise<void>)({ cwd: root }, output);
+    expect(output.env).toEqual({ ISC_HOST_PID: "" });
+  });
   test("the session-bearing agent-shell shape receives ISC_ROOT, ISC_SESSION, ISC_HOST_PID and absolute ISC_CLI", async () => {
     const hooks = await loadPlugin();
     const out = { env: {} as Record<string, string> };

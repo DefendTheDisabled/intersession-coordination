@@ -9,7 +9,7 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { NoticeConfig } from "../core/config.js";
-import { agentOf, cpLength, cpSlice, type IscEvent, sessionOf, tsToInstant } from "../core/model.js";
+import { agentOf, cpLength, cpSlice, hostExitReason, isIdleRelease, type IscEvent, sessionOf, tsToInstant } from "../core/model.js";
 import { checkLiveJob, enumerateJobDirs } from "../core/paths.js";
 import { LAPSE_MS, LAPSE_REASON } from "../core/queue.js";
 import { isTerminal, type JobState, ownClaim, unreadFor } from "../core/replay.js";
@@ -19,7 +19,8 @@ export interface JobUnread {
   unread: IscEvent[];
   closed: boolean;
   lastActivity: string;
-  queueLine?: { kind: "turn" | "lapsed"; claim: number; text: string };
+  sessionID?: string;
+  queueLine?: { kind: "turn" | "lapsed" | "released"; claim: number; text: string };
 }
 
 /** Personal queue information is derived from the cached log, never from a read-time expiry. */
@@ -33,6 +34,14 @@ function queueLineFor(state: JobState, sessionID: string, canonical: string, now
       text: `your machine turn has come (claim ${c.record.seq}, ${canonical}): run isc wait --job ${canonical} --timeout 1 by ${deadline} or it passes to the next claim` };
   }
   const last = state.events.findLast((e) => e.kind === "claim" && sessionOf(e.by) === sessionID);
+  if (last && !state.events.some((e) => e.kind === "leave" && sessionOf(e.by) === sessionID && e.seq > last.seq)) {
+    const release = state.events.findLast((e) => e.kind === "release" && e.claim === last.seq);
+    const started = state.events.some((e) => e.kind === "start" && e.claim === last.seq);
+    if (release && started && now - tsToInstant(release.ts) < 24 * 60 * 60_000
+      && (sessionOf(release.by) !== sessionID || isIdleRelease(release.reason, sessionID)
+        || (last.host_pid !== undefined && release.reason === hostExitReason(last.host_pid, true))))
+      return { kind: "released", claim: last.seq, text: `your started machine claim ${last.seq} (${canonical}) was released at ${time(tsToInstant(release.ts))} by ${agentOf(release.by)}: ${capSummary(normalizeLine(release.reason ?? "released"), 60)}; stop heavy work and hold again if you still need the machine` };
+  }
   const released = last && state.events.findLast((e) => e.kind === "release" && e.claim === last.seq && e.reason === LAPSE_REASON);
   if (released && now - tsToInstant(released.ts) < 60 * 60_000) return { kind: "lapsed", claim: last!.seq,
     text: `your machine claim ${last!.seq} lapsed at ${time(tsToInstant(released.ts))}; hold again if you still need the machine` };
@@ -63,6 +72,7 @@ export async function scanRoot(root: string, sessionID: string, log: (m: string)
   const refs = await enumerateJobDirs(root, log);
   const seen = new Set<string>();
   const results: JobUnread[] = [];
+  let newestOwnQueue = 0;
 
   for (const ref of refs) {
     seen.add(ref.dir);
@@ -91,16 +101,23 @@ export async function scanRoot(root: string, sessionID: string, log: (m: string)
     }
 
     const entry = cache.get(ref.dir) as CacheEntry;
-    if (!entry.live || entry.terminal || !entry.state) continue;
-
+    if (!entry.live || !entry.state) continue;
     const p = entry.state.bySession.get(sessionID);
-    if (!p || !p.active) continue;
-    const unread = unreadFor(entry.state, p);
+    if (!p) continue;
+    const ordinal = ref.project === "global" ? Number(/^host-queue-([1-9][0-9]*)$/.exec(ref.id)?.[1] ?? 0) : 0;
+    if (ordinal && entry.state.events.some((e) => e.kind === "claim" && sessionOf(e.by) === sessionID)) newestOwnQueue = Math.max(newestOwnQueue, ordinal);
+
+    if (!p.active) continue;
+    const recentClosedQueue = ordinal > 0 && entry.state.closed && now - tsToInstant(entry.state.events.find((e) => e.seq === entry.state!.closeSeq)!.ts) < 24 * 60 * 60_000;
+    if (entry.terminal && !recentClosedQueue) continue;
+    const unread = entry.terminal ? [] : unreadFor(entry.state, p);
     const canonical = `${ref.project}/${ref.id}`;
-    const queueLine = queueLineFor(entry.state, sessionID, canonical, now);
+    let queueLine = queueLineFor(entry.state, sessionID, canonical, now);
+    if (entry.terminal && queueLine?.kind !== "released") queueLine = undefined;
     if (unread.length === 0 && !queueLine) continue;
     results.push({
       canonical,
+      sessionID,
       unread,
       closed: entry.state.closed,
       lastActivity: entry.state.lastActivityTs ?? "",
@@ -109,7 +126,9 @@ export async function scanRoot(root: string, sessionID: string, log: (m: string)
   }
 
   for (const key of [...cache.keys()]) if (!seen.has(key)) cache.delete(key);
-  return results;
+  for (const j of results) if (j.queueLine?.kind === "released" && /^global\/host-queue-/.test(j.canonical)
+    && Number(j.canonical.split("-").at(-1)) < newestOwnQueue) delete j.queueLine;
+  return results.filter((j) => j.unread.length || j.queueLine);
 }
 
 /**
@@ -128,7 +147,7 @@ export function capSummary(s: string, max: number): string {
   return `${cpSlice(s, max - 1)}…`;
 }
 
-function summarize(m: IscEvent, max: number): string {
+export function summarize(m: IscEvent, max: number): string {
   let s = normalizeLine(m.subject ?? "");
   if (s.length === 0) {
     for (const line of (m.body ?? "").split(/\r\n|\r|\n|\u2028|\u2029/)) {
@@ -155,17 +174,23 @@ export function renderNotice(jobs: JobUnread[], cfg: NoticeConfig): string {
 
   const lines = ["<isc:notice>", `ISC · ${ordered.length} job${ordered.length === 1 ? "" : "s"} with ${ordered.some((j) => j.queueLine) ? "updates" : "unread"}`];
   for (const j of ordered) {
+    const addressed = (m: IscEvent) => m.to?.some((v) => sessionOf(v) === j.sessionID) ?? false;
+    const mine = j.unread.filter(addressed), others = j.unread.filter((m) => !addressed(m));
+    const first = mine.slice(-cfg.maxItems);
+    const shown = [...first, ...(first.length < cfg.maxItems ? others.slice(-(cfg.maxItems - first.length)) : [])];
     lines.push("");
-    lines.push(`${j.canonical} · ${j.unread.length} unread · ${j.closed ? "closed" : "open"}`);
+    lines.push(`${j.canonical} · ${j.unread.length} unread · ${j.closed ? "closed" : "open"}${mine.length ? ` · ${mine.length} to you` : ""}`);
     if (j.queueLine) lines.push(`  ${j.queueLine.text}`);
-    const shown = j.unread.slice(-cfg.maxItems);
     const omitted = j.unread.length - shown.length;
     for (const m of shown) {
       const tag = normalizeLine(m.tag ?? "") || "—";
       // The stored HH:mm substring is rendered exactly as stored — no host-local conversion.
-      lines.push(`  [${m.seq}] ${m.ts.slice(11, 16)} ${agentOf(m.by)} ${tag} — ${summarize(m, cfg.maxSubjectChars)}`);
+      const to = addressed(m) ? " →you" : m.to
+        ? ` →${m.to.slice(0, 2).map((v) => normalizeLine(agentOf(v))).join(",")}${m.to.length > 2 ? ` +${m.to.length - 2} others` : ""}` : "";
+      lines.push(`  [${m.seq}] ${m.ts.slice(11, 16)} ${agentOf(m.by)} ${tag}${to} — ${summarize(m, cfg.maxSubjectChars)}`);
     }
-    if (omitted > 0) lines.push(`  +${omitted} earlier`);
+    if (mine.length > first.length) lines.push(`  +${mine.length - first.length} more to you`);
+    if (omitted > mine.length - first.length) lines.push(`  +${omitted - (mine.length - first.length)} earlier`);
     if (j.unread.length > 0) lines.push(`  isc read --job ${j.canonical}`);
   }
   lines.push("</isc:notice>");

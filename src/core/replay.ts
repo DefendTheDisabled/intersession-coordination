@@ -10,6 +10,7 @@ import { readFile } from "node:fs/promises";
 import {
   type IscEvent,
   hostExitReason,
+  isIdleRelease,
   isSafeSeq,
   sessionOf,
   validateShape,
@@ -33,6 +34,7 @@ export interface Participant {
   /** Immutable `start_at` from the FIRST accepted join (§5.4 Roster). */
   firstStartAt: number;
   cursor: number;
+  lastRecordTs: string;
 }
 
 export interface JobState {
@@ -282,7 +284,7 @@ function apply(st: JobState, e: IscEvent): void {
       } else {
         const p: Participant = {
           sessionId: sess, by: e.by, active: true, groups: [...(e.groups as string[])],
-          firstJoinSeq: e.seq, firstStartAt: e.start_at as number, cursor: (e.start_at as number) - 1,
+          firstJoinSeq: e.seq, firstStartAt: e.start_at as number, cursor: (e.start_at as number) - 1, lastRecordTs: e.ts,
         };
         st.bySession.set(sess, p);
         st.participants.push(p);
@@ -324,13 +326,15 @@ function apply(st: JobState, e: IscEvent): void {
     case "release": {
       const i = st.claims.findIndex((c) => c.record.seq === e.claim);
       const c = st.claims[i]!;
-      if (c.start) st.pendingWarning = c.record.host_pid !== undefined && e.reason === hostExitReason(c.record.host_pid, true)
+      if (c.start) st.pendingWarning = (c.record.host_pid !== undefined && e.reason === hostExitReason(c.record.host_pid, true)) || isIdleRelease(e.reason, sessionOf(c.record.by))
         ? { claim: c.record, release: e } : null;
       st.claims.splice(i, 1);
       if (i === 0 && st.claims[0]) st.claims[0].becameHolderAt = e.ts;
       break;
     }
   }
+  const p = st.bySession.get(sess);
+  if (p) p.lastRecordTs = e.ts;
 }
 
 /**

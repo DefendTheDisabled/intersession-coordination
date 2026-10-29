@@ -1,12 +1,13 @@
 /** Whole-machine queue — CP-int-004 §3.2–3.4. No state survives outside the log. */
 import { readdir, readFile, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fail, IscError } from "./errors.js";
 import { resolveParticipant } from "./identity.js";
-import { hostExitReason, type IscEvent, isSafeSeq, nowTs, sessionOf, tsToInstant } from "./model.js";
+import { hostExitReason, idleReleaseReason, type IscEvent, isSafeSeq, nowTs, sessionOf, tsToInstant } from "./model.js";
 import { checkLiveJob } from "./paths.js";
 import { type JobState, ownClaim, precondition, replay } from "./replay.js";
 import { isPositivelyDead, type LockedJob, type Warn, withJobLock } from "./store.js";
+import type { Reach, Pointer, ReachAddressee } from "./reach.js";
 
 export type ProcessStatus = "alive" | "gone" | "unknown";
 export function processStatus(pid: number): ProcessStatus {
@@ -143,6 +144,62 @@ export interface QueueIdentity { supplied?: string | null; envSession?: string; 
 export const queueActor = (state: JobState, identity: QueueIdentity) =>
   resolveParticipant(state, identity.supplied, identity.envSession, true, identity.hostSession);
 
+/** One command's best-effort effects; the append lock is never held across a module call. */
+export class QueueReach {
+  private budgetLeft = 20_000;
+  private due = -Infinity;
+  private observed?: number;
+  private candidate?: { claim: number; by: string; idle: number; answered: number };
+  idleReport = "insufficient observation window";
+  idleStatus(state: JobState) { return state.claims[0]?.record.seq === this.observed ? this.idleReport : "insufficient observation window for the current holder"; }
+  constructor(private reach: Reach, readonly idleRelease: boolean, private warn: Warn, private runtime: QueueRuntime = SYSTEM) {}
+  private async notify(addressees: ReachAddressee[], actor: string, pointer: Pointer, remaining: number) {
+    const started = this.runtime.monotonic();
+    try {
+      const { routePointers } = await import("./reach.js");
+      const deadline = Date.now() + Math.max(0, Math.min(this.budgetLeft, remaining));
+      for (const line of await routePointers(this.reach, addressees, sessionOf(actor), pointer, deadline)) this.warn(`ISC machine queue: ${line}`);
+    } finally { this.budgetLeft = Math.max(0, this.budgetLeft - (this.runtime.monotonic() - started)); }
+  }
+  async turn(dir: string, before: number | undefined, after: number | undefined, actor: string, remaining = Infinity) {
+    if (!after || before === after) return;
+    try {
+      const check = await checkLiveJob(dir), c = check.ok ? check.state.claims[0] : undefined;
+      if (!c || c.record.seq !== after || c.start || sessionOf(c.record.by) === sessionOf(actor)
+        || c.waits.some((w) => this.runtime.status(w.pid!) === "alive")) return;
+      await this.notify([{ by: c.record.by, active: check.ok && check.state.bySession.get(sessionOf(c.record.by))?.active === true }], actor,
+        { kind: "turn", job: `${basename(dirname(dir))}/${basename(dir)}`, claim: after, deadline: tsToInstant(c.becameHolderAt!) + LAPSE_MS, director: c.record.director }, remaining);
+    } catch (e) { this.warn(`ISC machine queue: notification failed: ${String(e)}`); }
+  }
+  async sample(state: JobState, actor: string, remaining: number) {
+    const holder = state.claims[0], old = this.candidate;
+    if (holder?.record.seq !== this.observed) { this.observed = holder?.record.seq; this.idleReport = "insufficient observation window"; }
+    if (!holder?.start || sessionOf(holder.record.by) === sessionOf(actor)) { this.candidate = undefined; return; }
+    if (old && (old.claim !== holder.record.seq || old.by !== holder.record.by)) this.candidate = undefined;
+    if (!this.idleRelease || remaining < 30_000 || this.runtime.monotonic() < this.due) return;
+    const chain = await this.reach.chain(sessionOf(holder.record.by), Date.now() + remaining);
+    const s = chain.sessions[0], answered = this.runtime.monotonic();
+    this.due = answered + 60_000;
+    const positive = chain.complete && s?.state === "idle" && s.busyUnder === 0 && typeof s.idleSince === "number";
+    if (!positive) {
+      this.idleReport = chain.complete && s && s.state !== "unknown" && s.busyUnder !== null ? "not idle" : `unknown (Interlink: ${chain.reason ?? "state or work under holder unknown"})`;
+      this.candidate = undefined; return;
+    }
+    const prior = this.candidate;
+    const next = { claim: holder.record.seq, by: holder.record.by, idle: s.idleSince!, answered };
+    this.candidate = next;
+    const pair = prior && prior.claim === next.claim && prior.by === next.by && prior.idle === next.idle && answered - prior.answered >= 60_000;
+    this.idleReport = `idle since ${nowTs(new Date(next.idle))}${pair ? "" : "; insufficient observation window"}`;
+    if (pair && this.runtime.now() - next.idle >= 15 * 60_000) return next;
+  }
+  async released(dir: string, holder: { claim: number; by: string; idle: number }, actor: string, remaining: number) {
+    try {
+      await this.notify([{ by: holder.by, active: true }], actor,
+        { kind: "idle", job: `${basename(dirname(dir))}/${basename(dir)}`, claim: holder.claim, idleSince: holder.idle }, remaining);
+    } catch (e) { this.warn(`ISC machine queue: notification failed: ${String(e)}`); }
+  }
+}
+
 // Recovery diagnostics (break claims or displaced ownership) are not ordinary contention.
 const ordinaryContention = (e: unknown) => e instanceof IscError && e.code === "LOCKED"
   && typeof e.details?.lock === "string" && typeof e.details?.owner === "string"
@@ -150,7 +207,7 @@ const ordinaryContention = (e: unknown) => e instanceof IscError && e.code === "
 const transientRead = (e: unknown) => ["EACCES", "EPERM", "EBUSY", "EAGAIN", "EINTR", "ENOENT", "ESTALE", "ETIMEDOUT"]
   .includes((e as NodeJS.ErrnoException)?.code ?? "");
 
-export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeoutMs: number, warn: Warn, runtime: QueueRuntime = SYSTEM, check?: () => Promise<unknown>) {
+export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeoutMs: number, warn: Warn, runtime: QueueRuntime = SYSTEM, check?: () => Promise<unknown>, effects?: QueueReach) {
   const eventsPath = join(jobDir, "events.jsonl");
   const ref = (seq: number) => `${basename(jobDir)}#${seq}`;
   const deadline = runtime.monotonic() + timeoutMs;
@@ -159,12 +216,22 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
   let registered = false;
   let refreshed = -Infinity;
   let metadata = { size: -1, mtimeMs: -1 };
-  const step = () => withJobLock(jobDir, warn, async (job) => {
+  let idle: Awaited<ReturnType<QueueReach["sample"]>>, actor = "";
+  const step = async () => {
+    let before: number | undefined, after: number | undefined, released: typeof idle, granted = false;
+    try { return await withJobLock(jobDir, warn, async (job) => {
     await check?.();
     const me = queueActor(job.state, identity);
+    actor = me.by; before = job.state.claims[0]?.record.seq;
+    try {
     // Bind before observation can release it; never retarget a later hold.
     target ??= ownClaim(job.state, me.sessionId)?.record.seq;
     await observeQueue(job, me.by, runtime);
+    if (idle && job.state.claims[0]?.record.seq === idle.claim && job.state.claims[0]?.start) {
+      await appendQueue(job, me.by, "release", { claim: idle.claim, reason: idleReleaseReason(sessionOf(idle.by), nowTs(new Date(idle.idle))) }, runtime.now);
+      released = idle;
+    }
+    idle = undefined;
     state = job.state;
     const c = ownClaim(state, me.sessionId);
     if (!c || (target !== undefined && c.record.seq !== target)) {
@@ -184,8 +251,8 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
       if (ownClaim(state, me.sessionId)?.start?.seq !== appended!.seq) throw fail("VALIDATION", `start at ${appended!.seq} was not accepted`);
     }
     const current = ownClaim(job.state, me.sessionId)!;
-    if (current.start) return { claim: current.record.seq, result: "granted" as const, start: current.start.seq,
-      startedAt: current.start.ts, alreadyStarted, warning: current.grantWarning };
+    if (current.start) { granted = true; return { claim: current.record.seq, result: "granted" as const, start: current.start.seq,
+      startedAt: current.start.ts, alreadyStarted, warning: current.grantWarning }; }
     if (!registered) {
       await appendQueue(job, me.by, "wait", { claim: c.record.seq, pid: process.pid }, runtime.now);
       registered = true;
@@ -196,11 +263,23 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
     metadata = await stat(eventsPath);
     refreshed = runtime.monotonic();
     return null;
-  });
+    } finally { after = job.state.claims[0]?.record.seq; }
+    }); } finally {
+      idle = undefined;
+      const remaining = granted ? Infinity : Math.max(0, deadline - runtime.monotonic());
+      if (released) await effects?.released(jobDir, released, actor, remaining);
+      await effects?.turn(jobDir, before, after, actor, remaining);
+    }
+  };
 
   let grant = await step(); // Death/lapse observation precedes even an already-started recovery.
   if (grant) return grant;
   for (;;) {
+    idle = await effects?.sample(state!, actor, Math.max(0, deadline - runtime.monotonic()));
+    if (idle) {
+      try { grant = await step(); if (grant) return grant; }
+      catch (e) { if (!ordinaryContention(e)) throw e; }
+    }
     await runtime.sleep(Math.min(runtime.pollMs, Math.max(0, deadline - runtime.monotonic())));
     try {
       const next = await stat(eventsPath);
@@ -223,7 +302,7 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
     if (expired) {
       const view = queueView(state!, runtime);
       const place = view.claims.findIndex((c) => c.claim === target) + 1;
-      throw fail("LOCKED", `still queued (${ref(target!)}) at last observed place ${place}; holder ${view.claims[0]?.by}: ${view.claims[0]?.state}; director ${view.claims[0]?.director ?? "unspecified"}`, { claim: target!, job: jobDir, place, ...view });
+      throw fail("LOCKED", `still queued (${ref(target!)}) at last observed place ${place}; holder ${view.claims[0]?.by}: ${view.claims[0]?.state}; director ${view.claims[0]?.director ?? "unspecified"}${effects?.idleRelease ? `; holder idle: ${effects.idleStatus(state!)}` : ""}`, { claim: target!, job: jobDir, place, ...view });
     }
   }
 }

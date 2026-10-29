@@ -42,7 +42,11 @@ let xdg: string;
 let cwd: string;
 
 beforeAll(async () => {
-  const schema = extractSchema(await readFile(SPEC, "utf8"));
+  const schema = extractSchema(await readFile(SPEC, "utf8")) as any;
+  // At-risk CP-int-005 precedes SPEC v0.10: overlay only its two explicit output additions.
+  schema.$defs.participant.properties.lastRecordTs = { $ref: "#/$defs/timestamp" };
+  schema.$defs.participant.required.push("lastRecordTs");
+  schema.$defs.message.allOf[1].properties.to = { type: "array", minItems: 1, maxItems: 16, uniqueItems: true, items: { $ref: "#/$defs/uuid" } };
   validate = new Ajv2020({ strict: false, allErrors: true }).compile(schema);
 });
 

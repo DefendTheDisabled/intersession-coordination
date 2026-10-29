@@ -123,6 +123,7 @@ export const iscPlugin = async (input: PluginInputLike): Promise<Record<string, 
       hookInput: { cwd: string; sessionID?: string; callID?: string },
       output: { env: Record<string, string> },
     ): Promise<void> => {
+      if (!hookInput?.sessionID) output.env.ISC_HOST_PID = "";
       if (!cfg) return;
       output.env.ISC_ROOT = cfg.root;
       // Exactly the session-bearing agent-shell shape gets these; PTY paths do not.

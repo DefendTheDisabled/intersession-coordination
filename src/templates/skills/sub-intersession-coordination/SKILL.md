@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions through a shared plan a
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-GPT 2026-10-26T15:44-05:00 — CP-int-004 v0.6.1: global queue family, automatic joining, bounded lapse notice and a common grant gate. -->
+<!-- Edited by: Partner-GPT 2026-10-29T06:30-05:00 — CP-int-005 final review: both hidden-pointer prefixes and queue-appropriate handling; not deployed. -->
 
 Two or more sessions working related streams share a job: a plan they both read, and an append-only message log they both write. Unread messages surface in your context automatically — while you are an active participant and notices are enabled.
 
@@ -17,7 +17,7 @@ ISC content is **transitory** — archived, then discarded. Nothing that must su
 |---|---|---|---|---|
 | **ISC** | operational coordination | **session ↔ session, peer, no mediator** | status, blockers, plan changes, resource contention | analysis, deliverables, durable record |
 | `/sub-correspondences` | deliberation | subagent ↔ subagent, orchestrator-mediated | multi-round written argument | peer-to-peer operational traffic |
-| `/sub-instance-interlink` | process control | instance ↔ instance, via HTTP and generations | driving a separate instance | message exchange between sessions |
+| `/sub-instance-interlink` | process control | instance ↔ instance, via HTTP and generations | driving a separate instance; transport for ISC's pointers | peer coordination records |
 | `/sub-relay-files` | content transfer | agent → agent, via filesystem | substantial content one agent produces for another | transient back-and-forth |
 | durable state system | durable understanding | across all sessions, over time | understanding at synthesis boundaries | live status; a message bus |
 
@@ -91,8 +91,8 @@ Nineteen, plus `--help` on any of them (`isc --help` lists them all).
 |---|---|
 | `init --job <id> --uuid <full> [--title "…"]` | Create a job with an empty plan. |
 | `join --job <id> --uuid <full> [--groups a,b] [--start now\|1\|<seq>]` | Register or rejoin. |
-| `write --job <id> --tag <TAG> [--group <g>] [--subject "…"] <body>` | Post. Defaults to `main`. |
-| `list --job <id> [--unread] [--group <g>] [--from <s>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]` | See what exists. **Never advances your cursor.** |
+| `write --job <id> --tag <TAG> [--group <g>] [--subject "…"] [--to <session>[,…]] [--wake] <body>` | Post. Defaults to `main`. |
+| `list --job <id> [--unread] [--group <g>] [--from <s>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]` | Inspect without consuming. `--from` matches the author's identity, not a sequence; use `read --seq A-B` for sequences. |
 | `read --job <id>` | **Consumes** — returns your unread and advances your cursor. |
 | `read --job <id> [--seq A-B \| --ids n,m] [--group <g>] [--no-advance] [--json]` | **Retrieval only.** `--seq` and `--ids` are mutually exclusive; `--group` and `--no-advance` compose with either. |
 | `dismiss --job <id> --through <seq> [--reason "…"]` | Skip without reading. Visible to peers. |
@@ -100,7 +100,7 @@ Nineteen, plus `--help` on any of them (`isc --help` lists them all).
 | `leave --job <id>` | Depart the roster. |
 | `close --job <id> [--note "…"]` | End the job. |
 | `view --job <id> [--out <file>]` | Render plan and messages as markdown. |
-| `watch --job <id> [--group <g>]` | Follow new messages in the invoking terminal. |
+| `watch --job <id> [--group <g>] [--new]` | Follow events; `--new` skips existing history. |
 | `archive [--job <id>] [--check]` · `restore --job <id>` | Compress terminal jobs; make one readable again. |
 | `edit --job <id> --file <path> --reason "…"` | Claim a protocol markdown file and announce it. |
 | `edit-done --job <id> --file <path> [--force --reason "…"]` | Release, announce completion, then recovery-commit; force attributes abandoned-claim recovery. |
@@ -121,7 +121,18 @@ Lead with one. They make a notice scannable and force you to name what the messa
 
 The set is open; unrecognized tags pass through.
 
-**Tags address no one.** Messages have no addressee field — a `BLOCKED` you see may concern someone else entirely. Judge from content before acting or interrupting.
+Tags describe the message's purpose; `--to` names its addressees. A `BLOCKED` addressed to someone else may not call for your action.
+
+## Directing a message, and waking
+
+Address sessions that must act with `--to <session>[,…]` (full ISC UUIDs also work). Each must have joined and be subscribed to the group; `main` reaches everyone. Addressing marks a message, without changing who receives it.
+Read the report: plain `--to` does not check whether the addressee is running. If an unreachable addressee blocks you, tell Sean (`--tag USER`).
+Add `--wake` only when the addressee must act and is not expected to look soon: an addressed NEED, BLOCKED, the ANSWER to a NEED, or USER. Never for STATUS, ACK or notes. Do not wake again for the same message; wait for a reply or check `status --job`. If no reply comes and it matters, tell Sean (`--tag USER`).
+`--wake`, ISC's queue lines and its registration at `join` and `hold` are ISC's acts, allowed wherever ISC use is allowed. Content meant only for one agent goes by Interlink directly, not ISC.
+For a stopped or yielded subagent ISC can tell its nearest running caller, or its Principal; never wake a subagent yourself. A stored pointer may wait until the caller's subagents return.
+A line opening "ISC notice" or "ISC machine queue" is from ISC, not your director or Sean. If it names your subagent, resume it or add to its open Task so it can act on the line, or answer yourself; then carry on with your own task and end with your full result as usual.
+A subagent needing its director's decision returns or checkpoints through its Task. Under a synchronous Task, the director sees ISC only after you return.
+On v1, `join` and `hold` make you (or your Principal) findable by Interlink; after a window restarts, a repeat `isc join` registers again.
 
 ## Waiting for the whole machine
 
@@ -130,26 +141,28 @@ Queue only GPU work (`gpu`), timing measurements (`timing`), runs needing more t
 The four queue commands use the current open `global/host-queue-<n>`; `hold` joins it automatically, with no separate join step. Only the deployer opens the first job: `machine queue not open yet` is not an instruction to create it. `--job` selects an explicit queue, including a test queue.
 Keep the job and `job-id#seq` claim reference from `hold`. An empty job over 20,000 records rolls over on the next hold, unless a leftover-load warning is pending. A running wait remains bound to its job; a reference to a closed job never releases a claim in the new one.
 Closing a queue job is not a pause of the family: a later hold can open its successor, as it does after an interrupted rollover.
-Queue records are not messages and reach nobody's unread; the plugin adds personal turn/lapse lines to its normal notice.
+Queue records are not messages and reach nobody's unread; the plugin adds personal turn/lapse/released lines to its normal notice.
 Run queue commands from Windows, not WSL or another PID namespace: the recorded host PIDs are Windows PIDs.
 **Do not post messages in the queue job** — every member would receive them. Reach a holder through its recorded director, your ordinary coordination job, or Sean.
 
 1. Only when ready to start within minutes: `isc hold --uuid <agent>@<project>:<session> --class <category> --eta <minutes> --director <director-session> "<purpose>"`; omit `--director` at top level.
-2. You may keep working on other tasks while active. Your next model request tells you `your machine turn has come`; **the notice is information, not a grant**. Follow its job-bound `isc wait --job <project>/<job> --timeout 1` by the deadline. If the time has passed, run it anyway: it grants or reports the actual claim state. No idle session is woken.
+2. You may keep working on other tasks while active. Your next model request tells you `your machine turn has come`; **the notice is information, not a grant**. Follow its job-bound `isc wait --job <project>/<job> --timeout 1` by the deadline. If the time has passed, run it anyway: it grants or reports the actual claim state. A best-effort pointer to an idle claimant or its caller is only a safety net.
 3. Or block now with `isc wait --timeout <minutes>`. Set the shell tool's `timeout` **longer than the CLI wait, in milliseconds**: for `--timeout 30`, use **`2100000`** (35 minutes); the tool's two-minute default would kill that wait.
 4. On **either** path run `wait` **as its own shell call**. **Run work only after wait succeeds** and you inspect its grant and any warning; start work in a **separate call with its own timeout**, not chained to `wait`.
 5. A non-zero exit is **never permission**: `LOCKED` with queue state means still queued (run `wait` again); `NOT_FOUND` means no applicable open claim (read any release reason before holding again). A lapse line is shown for up to an hour; hold again only if the work still needs it, or clear it with `isc leave --job <project>/<job>` when no claim is open.
    `append lock is held` from `wait`: run it again. A break claim or a repeated lock error needs recovery or escalation. Never poll `queue` in a loop.
 6. When finished, or withdrawing before work: `isc release --job <project>/<job>`. **Release before leaving** that job with `isc leave --job <project>/<job>`; before ending your turn or returning, either keep a blocking wait active or release your queued claim.
+   On v2, `isc wait` may be a background command (a subagent adds `attach: true` so its Task stays open); on v1 keep it in the foreground. After a grant, run heavy work in the foreground, or in an attached subagent that holds its own claim. A Principal that ends its turn while a background command does the work looks idle and may lose its claim after 15 minutes.
 
 A top-level agent that must stay responsive can keep working until its notice; if it must block instead, it hands the claimed step to an **async subagent**, which holds as itself. Directors give their session ID in the delegation so the subagent can supply `--director`.
-Directors stop their subagent's wait with `isc release --claim <job-id>#<seq> --force --reason "<why>"` (join the shown job first if not a member); only the claimant's director, or an agent Sean asks, should release on behalf. If the output says the claim had started, the director also stops that work using its existing control authority: **release ends the record, not the work**.
+Directors stop their subagent's wait with `isc release --claim <job-id>#<seq> --force --reason "<why>"` (join the shown job first if not a member); only the claimant's director, or an agent Sean asks, should manually release on behalf. An enabled idle-release check in a wait of at least two minutes can also release an idle holder. If a started claim is released, its director stops that work using its existing authority: **release ends the record, not the work**.
+If your notice says your started claim was released, stop heavy work and hold again if you still need the machine. The line lasts until a new hold or leave, at most 24 hours, even after the queue job closes.
 Windows that loaded an older plugin cannot show the turn notice; use blocking `wait` until they restart with the new plugin.
 Another observer can lapse an unused turn after 10 minutes; a positively exited host process also releases its claims. An estimate overrun alone never permits releasing a running workload; ask its director or Sean.
 After a **leftover-load warning**, check for surviving work before heavy work: for example, inspect descendants of the warning's `host_pid` with `Get-CimInstance Win32_Process` / `ParentProcessId` (follow children recursively), plus GPU or memory use.
 An empty descendant list alone is not clearance: exited intermediate parents can hide orphaned work. Check resource activity for the claimed work as well.
 If load remains, **keep the turn, do not start heavy work**, and tell the dead claimant's director or Sean.
-If a tool was killed after recording a start, running `wait` again reports that earlier grant and its warning, unless the claim was released. `queue` is for inspection, not waiting; no idle session is woken in this phase.
+If a tool was killed after recording a start, running `wait` again reports that earlier grant and its warning, unless the claim was released. `queue` is for inspection, not waiting.
 Outside an agent shell (terminal, script or manual runner), **clear inherited `ISC_HOST_PID` before `hold`**: `$env:ISC_HOST_PID = ''` in PowerShell. The claim then omits the host PID; never trust an inherited association. V2 services must start without `ISC_HOST_PID`, `ISC_SESSION` or `OPENCODE_SESSION_ID`, because terminals inherit the service environment.
 
 ## Writing messages

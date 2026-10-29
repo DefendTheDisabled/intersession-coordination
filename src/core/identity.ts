@@ -16,6 +16,25 @@ export interface Identity {
   participant: Participant;
 }
 
+export function parseAddressees(raw: string): string[] {
+  const values = raw.split(",").map((v) => v.trim());
+  if (values.length > 16 || values.some((v) => !isValidUuid(v) && !isValidSession(v)))
+    throw fail("VALIDATION", "--to requires 1..16 full ISC UUIDs or session IDs");
+  return [...new Set(values.map((v) => isValidUuid(v) ? sessionOf(v) : v))];
+}
+
+/** Resolve the latest joins immediately before append, never from a pre-lock snapshot. */
+export function addressedTo(state: JobState, sessions: string[], author: string, group: string): Participant[] {
+  const missing = sessions.filter((s) => !state.bySession.has(s));
+  if (missing.length) throw fail("VALIDATION", `addressees must have joined this job: ${missing.join(", ")}; to reach a session outside it, use Interlink; if no addressed session exists, tell Sean`);
+  return sessions.map((s) => {
+    const p = state.bySession.get(s)!;
+    if (s === author) throw fail("VALIDATION", "--to cannot address your own session");
+    if (!p.groups.includes(group)) throw fail("VALIDATION", `${p.by} is not subscribed to ${group}; post in main or coordinate its subscription`);
+    return { ...p };
+  });
+}
+
 /**
  * `init` and `join` require the explicit FULL form on every path, because `shell.env`
  * supplies only a session ID and cannot infer agent name or originating project (§6.2).

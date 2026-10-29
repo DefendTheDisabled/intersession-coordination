@@ -14,6 +14,12 @@ export const CLAIM_CLASSES = ["gpu", "timing", "memory", "disk", "load"] as cons
 export type ClaimClass = typeof CLAIM_CLASSES[number];
 export const hostExitReason = (pid: number, started: boolean): string =>
   `host process ${pid} exited${started ? " while running; check for leftover load" : ""}`;
+export const idleReleaseReason = (session: string, ts: string): string =>
+  `idle release: session ${session} idle since ${ts} per Interlink; check for leftover load`;
+export function isIdleRelease(reason: string | undefined, session: string): boolean {
+  const ts = reason?.slice(`idle release: session ${session} idle since `.length, -" per Interlink; check for leftover load".length);
+  return !!ts && isValidTs(ts) && reason === idleReleaseReason(session, ts);
+}
 
 /** One event record. Kind-specific fields are optional here; `validateShape` enforces the §5.1 tables. */
 export interface IscEvent {
@@ -28,6 +34,7 @@ export interface IscEvent {
   tag?: string;
   subject?: string;
   body?: string;
+  to?: string[];
   through?: number;
   reason?: string;
   note?: string;
@@ -51,7 +58,7 @@ const COMMON = ["seq", "kind", "ts", "by"] as const;
 const KIND_FIELDS: Record<Kind, readonly string[]> = {
   job_open: ["title"],
   join: ["groups", "start_at"],
-  message: ["group", "tag", "subject", "body"],
+  message: ["group", "tag", "subject", "body", "to"],
   read: ["through"],
   dismiss: ["through", "reason"],
   leave: [],
@@ -227,6 +234,9 @@ export function validateShape(o: Record<string, unknown>): ShapeResult {
     return fail("an empty body requires a present, nonempty subject");
   }
   if ("body" in o && typeof o.body !== "string") return fail("body must be a string");
+  if ("to" in o && (!Array.isArray(o.to) || o.to.length < 1 || o.to.length > 16
+    || !o.to.every((v) => typeof v === "string" && isValidUuid(v) && sessionOf(v) !== sessionOf(o.by as string))
+    || new Set(o.to.map(sessionOf)).size !== o.to.length)) return fail("to must contain 1..16 unique other-session ISC UUIDs");
 
   return { ok: true, event: pickKnown(o, kind), unknown };
 }

@@ -150,6 +150,28 @@ test("lapse display is present before sixty minutes, absent at the boundary, and
 });
 
 for (const mode of ["v1 request-only", "v1 stored", "v2 stored"] as const) {
+  test(`${mode}: CP-int-005 released line survives repeat join and terminal close`, async () => {
+    const raw = BASE + claim(4) + event(5, "start", { claim: 4 })
+      + event(6, "release", { by: B, claim: 4, reason: "forced fixture" })
+      + event(7, "join", { groups: ["main"], start_at: 1 }) + event(8, "job_close");
+    await fixture(raw, "global", "host-queue-1");
+    const member = new Set(["global/host-queue-1#released:4"]);
+    if (mode === "v1 request-only") {
+      const hooks = await v1(), output = { messages: messages("ses_a") };
+      await hooks["experimental.chat.messages.transform"]!({}, output);
+      expect(output.messages).toHaveLength(2);
+      expect(String(output.messages[1]!.parts[0]!.text)).toContain("was released");
+    } else if (mode === "v1 stored") {
+      const hooks = await v1(), h = new History(); await stored(hooks, h); await stored(hooks, h);
+      expect(h.records).toHaveLength(1); expect(h.records[0]!.key).toBe(noticeKey(member));
+      expect(h.records[0]!.text).toContain("was released");
+    } else {
+      const h = await new V2Host().activate(); await h.context(); await h.context();
+      expect(h.records).toHaveLength(1); expect(h.records[0]!.metadata.stored_notice.key).toBe(noticeKey(member));
+      expect(h.records[0]!.text).toContain("was released"); expect((await h.prompt())[0]?.text).toContain("was released");
+    }
+    expect(await readFile(join(root, "global", "host-queue-1", "events.jsonl"), "utf8")).toBe(raw);
+  });
   test(`${mode}: holder-only line with no unread; queued, started, nonmember and departed get none`, async () => {
     await fixture(BASE + claim(4) + claim(5, B, 1));
     const hooks = mode.startsWith("v1") ? await v1() : undefined;
