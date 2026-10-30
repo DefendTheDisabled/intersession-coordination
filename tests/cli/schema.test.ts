@@ -85,10 +85,10 @@ afterEach(async () => {
 });
 
 describe("the SPEC schema is extractable and compiles", () => {
-  test("it is Draft 2020-12 with the eight documented output shapes", async () => {
+  test("it is Draft 2020-12 with the ten documented output shapes", async () => {
     const schema = extractSchema(await readFile(SPEC, "utf8")) as Record<string, unknown>;
     expect(schema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
-    expect((schema.oneOf as unknown[])).toHaveLength(8);
+    expect((schema.oneOf as unknown[])).toHaveLength(10);
   });
 
   test("it rejects a payload that hand-written assertions would pass", () => {
@@ -142,6 +142,27 @@ describe("real CLI --json output conforms to §6.4", () => {
   test("statusJobOutput and statusRootOutput", async () => {
     conforms(JSON.parse((await isc(R("status", "--job", "demo/j", "--json"))).stdout));
     conforms(JSON.parse((await isc(R("status", "--json"))).stdout));
+  });
+
+  test("viewOutput and statusArchivedOutput use real output and closed source-specific shapes", async () => {
+    const live = JSON.parse((await isc(R("view", "--job", "demo/j", "--json"))).stdout); conforms(live);
+    expect(() => conforms({ ...live, archive: "/not-live" })).toThrow();
+    expect(() => conforms({ ...live, participants: [{ ...live.participants[0], lastRecordTs: undefined }] })).toThrow();
+    await isc(R("leave", "--job", "demo/j", "--uuid", "ses_beta"));
+    await isc(R("close", "--job", "demo/j", "--uuid", "ses_alpha"));
+    const log = join(root, "demo", "j", "events.jsonl");
+    const old = (await readFile(log, "utf8")).replace(/"ts":"[^"]+"/g, '"ts":"2026-01-01T00:00:00.000-06:00"');
+    const { writeFile } = await import("node:fs/promises"); await writeFile(log, old);
+    expect((await isc(R("archive", "--job", "demo/j"))).code).toBe(0);
+    const archived = await isc(R("view", "--job", "demo/j", "--archive", "--json")); expect(archived.code).toBe(0);
+    const doc = JSON.parse(archived.stdout); conforms(doc);
+    const missing = { ...doc }; delete missing.archive; expect(() => conforms(missing)).toThrow();
+    expect(() => conforms({ ...doc, job: { ...doc.job, status: "open" } })).toThrow();
+    await writeFile(join(root, "demo", "_archive", "bad.tar.gz"), "broken");
+    const status = await isc(R("status", "--archived", "--json")); expect(status.code).toBe(0);
+    const result = JSON.parse(status.stdout); conforms(result); expect(result.unreadable).toHaveLength(1);
+    expect(() => conforms({ ...result, unreadable: [{ archive: "/a" }] })).toThrow();
+    expect(() => conforms({ ...result, jobs: [{ ...result.jobs[0], extra: true }] })).toThrow();
   });
 
   test("queue outputs and all four queue event alternatives conform to the same published schema", async () => {

@@ -11,14 +11,15 @@
  * step fails, at least one known-good copy remains. Restore validates the whole member tree
  * before it extracts a single byte, and never overwrites or merges a live destination.
  */
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fail, internal } from "./errors.js";
 import { run } from "./exec.js";
-import { tsToInstant } from "./model.js";
+import { isValidJobId, isValidProject, tsToInstant } from "./model.js";
 import { archiveDirOf, archivePathOf, checkLiveJob } from "./paths.js";
-import { type JobState, isTerminal, replayFile, unreadFor } from "./replay.js";
+import { type JobState, isTerminal, replay, replayFile, unreadFor } from "./replay.js";
 import { type Warn, stillMine, withJobLock } from "./store.js";
 
 /**
@@ -164,8 +165,8 @@ async function listArchive(archivePath: string): Promise<Listing> {
  * contain one, and refusing them would make such a job archivable but never
  * restorable.
  */
-async function unsafeLinks(archivePath: string, id: string): Promise<string | null> {
-  const r = await run(TAR, ["-tvzf", archivePath]);
+async function unsafeLinks(archivePath: string, id: string, verbose?: string): Promise<string | null> {
+  const r = verbose === undefined ? await run(TAR, ["-tvzf", archivePath]) : { code: 0, missing: false, stdout: verbose };
   if (r.missing || r.code !== 0) return null; // listArchive already gated tool and archive validity
   for (const raw of r.stdout.split("\n")) {
     const line = raw.replace(/\r$/, "");
@@ -201,6 +202,89 @@ function unsafeMember(member: string, id: string): string | null {
   if (parts.some((p) => p.length === 0)) return `member '${member}' contains an empty path component`;
   if (parts[0] !== id) return `member '${member}' lies outside the single '${id}/' tree`;
   return null;
+}
+
+/** Buffer mode preserves invalid UTF-8; maxBuffer bounds bytes as the child is drained. */
+function readMember(archive: string, member: string, limit: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    execFile(TAR, ["-xzOf", archive, member], { encoding: "buffer", windowsHide: true, maxBuffer: limit }, (err, stdout) => {
+      if (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        reject(fail(code === "ENOENT" ? "INTERNAL" : "VALIDATION",
+          `cannot read ${member} from ${archive} (byte limit ${limit}): ${err.message}`, { archive, member }));
+      } else resolve(stdout);
+    });
+  });
+}
+
+/** Read the two coordination members in memory; never extract or touch a live copy. */
+export async function readArchive(jobDir: string): Promise<{ archive: string; state: JobState; plan: string }> {
+  const archive = archivePathOf(jobDir), id = basename(jobDir);
+  if (!isValidJobId(id)) throw fail("VALIDATION", `invalid archive job ID '${id}'`, { archive });
+  if (!(await pathExists(archive))) throw fail("NOT_FOUND", `no archive at ${archive}`, { archive });
+  const invalid = (reason: string) => fail("VALIDATION", `${archive}: ${reason}`, { archive });
+  const listed = await listArchive(archive);
+  if (!listed.ok) throw fail(listed.toolFailure ? "INTERNAL" : "VALIDATION", `${archive}: ${listed.reason}`, { archive });
+  for (const member of listed.members) {
+    const bad = unsafeMember(member, id);
+    if (bad) throw invalid(bad);
+  }
+  const verbose = await run(TAR, ["-tvzf", archive]);
+  if (verbose.missing) throw fail("INTERNAL", `the tar executable ${TAR} was not found`, { archive });
+  if (verbose.code !== 0) throw invalid("tar type listing failed");
+  const badLink = await unsafeLinks(archive, id, verbose.stdout);
+  if (badLink) throw invalid(badLink);
+  // BSD: mode links owner group size month day time name; GNU: mode owner/group size date time name.
+  const rows = verbose.stdout.split(/\r?\n/).filter(Boolean).map((line) =>
+    /^(\S+)\s+(?:\d+\s+\S+\s+\S+|\S+)\s+(\d+)\s+(?:\S+\s+\d+\s+\S+|\S+\s+\S+)\s+(.+)$/.exec(line));
+  const wanted = [[`${id}/events.jsonl`, 64 * 1024 * 1024], [`${id}/plan.md`, 1024 * 1024]] as const;
+  for (const [member, limit] of wanted) {
+    const matches = rows.filter((r) => r && r[3]!.split(/ -> | link to /)[0]!.replace(/\/$/, "") === member);
+    if (listed.members.filter((m) => m.replace(/\/$/, "") === member).length !== 1 || matches.length !== 1) {
+      throw invalid(`expected exactly one member ${member}`);
+    }
+    const row = matches[0]!;
+    if (row[1]![0] !== "-") throw invalid(`${member} must be a regular file (type ${row[1]![0]})`);
+    if (listed.members.some((m) => m.replaceAll("\\", "/").startsWith(`${member}/`))) throw invalid(`${member} has descendant members`);
+    const size = Number(row[2]);
+    if (!Number.isSafeInteger(size) || size > limit) throw invalid(`${member} declared size ${row[2]} exceeds byte limit ${limit}`);
+  }
+  const state = replay(await readMember(archive, wanted[0][0], wanted[0][1]));
+  const plan = (await readMember(archive, wanted[1][0], wanted[1][1])).toString("utf8");
+  const opened = state.openRecord;
+  if (!opened) throw invalid("log contains no accepted job_open record");
+  if (!state.events.some((e) => e.kind === "join" && e.seq > opened.seq && e.by === opened.by && e.start_at === 1 && e.groups?.includes("main"))) {
+    throw invalid("log contains no accepted founding join by the job creator with start_at 1");
+  }
+  if (!state.closed) throw invalid("archived job is not closed");
+  return { archive, state, plan };
+}
+
+/** Archive candidates only; unreadable archives are reported by the caller per item. */
+export async function enumerateArchives(root: string, warn: Warn): Promise<{ dir: string; project: string; id: string; archive: string }[]> {
+  let namespaces;
+  try { namespaces = await readdir(root, { withFileTypes: true }); }
+  catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((err as NodeJS.ErrnoException).code === "ENOTDIR") throw fail("VALIDATION", `ISC root is not a directory: ${root}`, { root });
+    throw internal(`reading ISC root ${root}`, err);
+  }
+  const jobs: { dir: string; project: string; id: string; archive: string }[] = [];
+  for (const ns of namespaces) {
+    if (!ns.isDirectory()) continue;
+    if (!isValidProject(ns.name)) { warn(`isc: skipping '${join(root, ns.name)}': not a valid project namespace name`); continue; }
+    const dir = join(root, ns.name, "_archive");
+    let entries;
+    try { entries = await readdir(dir, { withFileTypes: true }); }
+    catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") warn(`isc: skipping '${dir}': ${(err as Error).message}`);
+      continue;
+    }
+    for (const entry of entries) if (entry.isFile() && entry.name.endsWith(".tar.gz")) {
+      jobs.push({ dir: join(root, ns.name, entry.name.slice(0, -7)), project: ns.name, id: entry.name.slice(0, -7), archive: join(dir, entry.name) });
+    }
+  }
+  return jobs;
 }
 
 /**

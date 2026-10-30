@@ -12,13 +12,13 @@
  */
 import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { archiveJob, type Eligibility, evaluateEligibility, restoreJob } from "../core/archive.js";
+import { archiveJob, enumerateArchives, type Eligibility, evaluateEligibility, readArchive, restoreJob } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
 import { addressedTo, parseAddressees, requireFullUuid, resolveParticipant } from "../core/identity.js";
 import {
-  CLAIM_CLASSES, type ClaimClass, cpLength, type IscEvent, isSafeSeq, isValidGroupValue, isValidSession, isValidTs, isValidUuid, nowTs, sessionOf, tsToInstant,
+  CLAIM_CLASSES, type ClaimClass, cpLength, type IscEvent, isSafeSeq, isValidGroupValue, isValidJobId, isValidSession, isValidTs, isValidUuid, nowTs, sessionOf, tsToInstant,
 } from "../core/model.js";
 import {
   archivePathOf, checkLiveJob, createResolver, type JobAddress, type Resolver,
@@ -50,8 +50,8 @@ const COMMANDS: Record<string, CmdSpec> = {
   read: { purpose: "Consume unread messages, or retrieve selectively.", flags: { "--job": true, "--uuid": true, "--seq": true, "--ids": true, "--group": true, "--no-advance": false, "--json": false } },
   dismiss: { purpose: "Skip messages without reading them; visible to peers.", flags: { "--job": true, "--uuid": true, "--through": true, "--reason": true } },
   leave: { purpose: "Depart the active roster.", flags: { "--job": true, "--uuid": true } },
-  status: { purpose: "Report one job, or every job under the root.", flags: { "--job": true, "--json": false } },
-  view: { purpose: "Render the plan and all events as markdown.", flags: { "--job": true, "--out": true } },
+  status: { purpose: "Report one job, every live job, or --archived jobs under the root.", flags: { "--job": true, "--json": false, "--archived": false } },
+  view: { purpose: "Render plan/events as markdown; JSON adds roster; --archive reads in place.", flags: { "--job": true, "--out": true, "--json": false, "--archive": false } },
   watch: { purpose: "Follow events; --new skips the existing history.", flags: { "--job": true, "--group": true, "--new": false } },
   close: { purpose: "End the job; refuses open file/machine claims or a pending load warning.", flags: { "--job": true, "--uuid": true, "--note": true } },
   archive: { purpose: "Compress terminal, dormant jobs.", flags: { "--job": true, "--check": false } },
@@ -72,8 +72,8 @@ const USAGE_LINES: Record<string, string> = {
   read: "read --job <id|project/id|abs-path> [--uuid <uuid|session>] [--seq <a>-<b> | --ids <n,m>] [--group <g>] [--no-advance] [--json]",
   dismiss: "dismiss --job <id|project/id|abs-path> [--uuid <uuid|session>] --through <seq> [--reason \"…\"]",
   leave: "leave --job <id|project/id|abs-path> [--uuid <uuid|session>]",
-  status: "status [--job <id|project/id|abs-path>] [--json]",
-  view: "view --job <id|project/id|abs-path> [--out <file>]",
+  status: "status [--job <id|project/id|abs-path> | --archived] [--json]",
+  view: "view --job <id|project/id|abs-path> [--out <file>] [--json] [--archive]",
   watch: "watch --job <id|project/id|abs-path> [--group <g>] [--new]",
   close: "close --job <id|project/id|abs-path> [--uuid <uuid|session>] [--note \"…\"]",
   archive: "archive [--job <id|project/id|abs-path>] [--check]",
@@ -217,7 +217,7 @@ async function liveJob(resolver: Resolver, p: Parsed): Promise<{ addr: JobAddres
       try { await stat(archivePathOf(addr.dir)); archived = true; } catch { /* none */ }
       throw fail(
         "NOT_FOUND",
-        `no live job at ${addr.dir}${archived ? "; an archive exists — run 'isc restore' first" : ""}`,
+        `no live job at ${addr.dir}${archived ? p.command === "view" ? `; an archive exists — run 'isc view --job ${addr.canonical} --archive' or 'isc restore'` : "; an archive exists — run 'isc restore' first" : ""}`,
         { job: addr.canonical, archived },
       );
     }
@@ -594,13 +594,13 @@ function jobSummary(addr: JobAddress, state: JobState): Record<string, unknown> 
 async function cmdStatus(p: Parsed, resolver: Resolver): Promise<void> {
   const json = has(p, "--json");
   const jobArg = opt(p, "--job");
+  const archived = has(p, "--archived");
+  if (archived && jobArg !== null) throw fail("VALIDATION", "status --archived cannot be combined with --job");
 
   if (jobArg !== null) {
     const { addr, state } = await liveJob(resolver, p);
     const summary = jobSummary(addr, state);
-    const participants = state.participants.filter((x) => x.active).map((x) => ({
-      by: x.by, sessionId: x.sessionId, groups: x.groups, cursor: x.cursor, unread: unreadFor(state, x).length, lastRecordTs: x.lastRecordTs,
-    }));
+    const participants = participantSummary(state);
     if (json) { emit(JSON.stringify({ command: "status", scope: "job", job: summary, participants })); return; }
     emit(`${addr.canonical}  ${summary.status}`);
     emit(`path: ${addr.dir}`);
@@ -612,9 +612,24 @@ async function cmdStatus(p: Parsed, resolver: Resolver): Promise<void> {
 
   const root = await resolver.root();
   const { enumerateJobDirs } = await import("../core/paths.js");
-  const refs = await enumerateJobDirs(root, warn);
+  const refs = archived ? await enumerateArchives(root, warn) : await enumerateJobDirs(root, warn);
   const jobs: Record<string, unknown>[] = [];
+  const unreadable: { archive: string; reason: string }[] = [];
   for (const ref of refs) {
+    if (archived) {
+      const archivePath = "archive" in ref && typeof ref.archive === "string" ? ref.archive : archivePathOf(ref.dir);
+      try {
+        if (!isValidJobId(ref.id)) throw fail("VALIDATION", `invalid archive job ID '${ref.id}'`);
+        const { state, archive } = await readArchive(ref.dir);
+        for (const w of state.warnings) warn(`isc: ${archive}:${w.line}: ${w.message}`);
+        jobs.push({ ...jobSummary({ ...ref, canonical: `${ref.project}/${ref.id}` }, state), source: "archive", archive });
+      } catch (err) {
+        const reason = (err as Error).message;
+        warn(`isc: excluding ${archivePath}: ${reason}`);
+        unreadable.push({ archive: archivePath, reason });
+      }
+      continue;
+    }
     const check = await checkLiveJob(ref.dir);
     if (!check.ok) { warn(`isc: excluding ${ref.dir}: ${check.reason}`); continue; }
     jobs.push(jobSummary({ dir: ref.dir, project: ref.project, id: ref.id, canonical: `${ref.project}/${ref.id}` }, check.state));
@@ -625,16 +640,25 @@ async function cmdStatus(p: Parsed, resolver: Resolver): Promise<void> {
     const d = tsToInstant(String(b.lastActivity)) - tsToInstant(String(a.lastActivity));
     return d !== 0 ? d : String(a.id).localeCompare(String(b.id));
   });
-  if (json) { emit(JSON.stringify({ command: "status", scope: "root", root, jobs, jobCount: jobs.length })); return; }
+  if (json) { emit(JSON.stringify({ command: "status", scope: archived ? "archived" : "root", root, jobs, jobCount: jobs.length, ...(archived ? { unreadable } : {}) })); return; }
   emit(`root: ${root}`);
-  for (const j of jobs) emit(`  ${j.id}  ${j.status}  participants ${j.participantCount}  events ${j.eventCount}  messages ${j.messageCount}  ${j.lastActivity}`);
+  for (const j of jobs) emit(`  ${j.id}  ${j.status}  participants ${j.participantCount}  events ${j.eventCount}  messages ${j.messageCount}  ${j.lastActivity}${archived ? `  ${j.archive}` : ""}`);
   emit(`${jobs.length} job(s)`);
 }
 
+function participantSummary(state: JobState) {
+  return state.participants.filter((x) => x.active).map((x) => ({
+    by: x.by, sessionId: x.sessionId, groups: x.groups, cursor: x.cursor, unread: unreadFor(state, x).length, lastRecordTs: x.lastRecordTs,
+  }));
+}
+
 async function cmdView(p: Parsed, resolver: Resolver): Promise<void> {
-  const { addr, state } = await liveJob(resolver, p);
+  const archived = has(p, "--archive");
+  const addr = await resolver.job(need(p, "--job"));
+  const contents = archived ? await readArchive(addr.dir) : { ...(await liveJob(resolver, p)), plan: await readFile(join(addr.dir, "plan.md"), "utf8") };
+  const { state, plan } = contents;
+  if (archived) emitReplayWarnings(state);
   const outPath = opt(p, "--out");
-  const plan = await readFile(join(addr.dir, "plan.md"), "utf8");
   const lines = [`# ISC job ${addr.canonical}`, "", "## Plan", "", plan.length > 0 ? plan.trimEnd() : "_(empty)_", "", "## Events", ""];
   // §6.3.9 leaves layout unspecified but requires FULL MESSAGE CONTENT to be preserved,
   // so messages render with their bodies rather than the one-line list row.
@@ -642,7 +666,8 @@ async function cmdView(p: Parsed, resolver: Resolver): Promise<void> {
     if (e.kind === "message") { for (const l of messageBlock(e)) lines.push(l); lines.push(""); }
     else lines.push(`- ${row(e)}`);
   }
-  const doc = `${lines.join("\n")}\n`;
+  const doc = has(p, "--json") ? `${JSON.stringify({ command: "view", source: archived ? "archive" : "live", ...(archived ? { archive: archivePathOf(addr.dir) } : {}),
+    job: jobSummary(addr, state), participants: participantSummary(state), plan, events: state.events })}\n` : `${lines.join("\n")}\n`;
 
   if (outPath === null) { out.push(doc); return; }
   const parent = dirname(outPath);
@@ -659,7 +684,7 @@ async function cmdView(p: Parsed, resolver: Resolver): Promise<void> {
     }
     throw fail("INTERNAL", `could not write ${outPath}: ${(err as Error).message}`, { out: outPath });
   }
-  emit(`wrote ${outPath}`);
+  if (!has(p, "--json")) emit(`wrote ${outPath}`);
 }
 
 async function cmdWatch(p: Parsed, resolver: Resolver): Promise<void> {

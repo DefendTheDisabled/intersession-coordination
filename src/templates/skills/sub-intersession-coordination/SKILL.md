@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions through a shared plan a
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-GPT 2026-10-29T13:27-05:00 — CP-int-005 v0.9: Sean's decided ISC-act classification, wake filter, leave and director opt-out; not deployed. -->
+<!-- Edited by: Partner-GPT 2026-10-30T03:34-05:00 — CP-int-006 v0.2: read-only job JSON and archive inspection; not deployed. -->
 
 Two or more sessions working related streams share a job: a plan they both read, and an append-only message log they both write. Unread messages surface in your context automatically — while you are an active participant and notices are enabled.
 
@@ -96,10 +96,10 @@ Nineteen, plus `--help` on any of them (`isc --help` lists them all).
 | `read --job <id>` | **Consumes** — returns your unread and advances your cursor. |
 | `read --job <id> [--seq A-B \| --ids n,m] [--group <g>] [--no-advance] [--json]` | **Retrieval only.** `--seq` and `--ids` are mutually exclusive; `--group` and `--no-advance` compose with either. |
 | `dismiss --job <id> --through <seq> [--reason "…"]` | Skip without reading. Visible to peers. |
-| `status [--job <id>] [--json]` | With `--job`: absolute directory, roster, cursors, unread, activity. Without: every job under the root. |
+| `status [--job <id> \| --archived] [--json]` | With `--job`: absolute directory, roster, cursors, unread, activity. Without: live jobs; `--archived`: archives, with unreadable entries reported. |
 | `leave --job <id>` | Depart the roster. |
 | `close --job <id> [--note "…"]` | End the job. |
-| `view --job <id> [--out <file>]` | Render plan and messages as markdown. |
+| `view --job <id> [--out <file>] [--json] [--archive]` | Plan and events as markdown; JSON adds summary and roster. `--archive` reads in place, without restoring. |
 | `watch --job <id> [--group <g>] [--new]` | Follow events; `--new` skips existing history. |
 | `archive [--job <id>] [--check]` · `restore --job <id>` | Compress terminal jobs; make one readable again. |
 | `edit --job <id> --file <path> --reason "…"` | Claim a protocol markdown file and announce it. |
@@ -179,11 +179,13 @@ Post `--tag FRICTION` when coordination costs you something — a message you mi
 
 ## Archived jobs
 
-Finished jobs compress after a dormancy window. `isc restore --job <id>` makes one readable; it does not reopen it, since writes to closed jobs are rejected. To resume a finished topic, open a new job. Agent tools cannot search inside `.tar.gz`; to inspect without extracting:
+Finished jobs compress after a dormancy window. Find them with `isc status --archived`; inspect in memory without restoring or joining:
 
 ```
-tar -xzOf $ISC_ROOT/<project>/_archive/<job-id>.tar.gz | grep <pattern>
+isc view --job <project>/<id> --archive
 ```
+
+`--json` also includes the summary and roster. `isc restore --job <id>` creates a live copy, not an open job: closed jobs still reject writes. To resume a finished topic, open a new job.
 
 ## Context handling
 
