@@ -12,7 +12,7 @@
  */
 import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { archiveJob, enumerateArchives, type Eligibility, evaluateEligibility, readArchive, restoreJob } from "../core/archive.js";
+import { archiveJob, enumerateArchives, type Eligibility, evaluateEligibility, readArchive, removeStaleArchive, restoreJob } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
@@ -30,7 +30,7 @@ import { Reach, routePointers } from "../core/reach.js";
 import { type LockedJob, withJobLock } from "../core/store.js";
 
 // ---------------------------------------------------------------------------
-// Command surface — exactly nineteen, plus universal --help (§6.3, CP-int-004)
+// Command surface — exactly twenty, plus universal --help (§6.3, CP-int-006)
 // ---------------------------------------------------------------------------
 
 interface CmdSpec {
@@ -54,6 +54,7 @@ const COMMANDS: Record<string, CmdSpec> = {
   view: { purpose: "Render plan/events as markdown; JSON adds roster; --archive reads in place.", flags: { "--job": true, "--out": true, "--json": false, "--archive": false } },
   watch: { purpose: "Follow events; --new skips the existing history.", flags: { "--job": true, "--group": true, "--new": false } },
   close: { purpose: "End the job; refuses open file/machine claims or a pending load warning.", flags: { "--job": true, "--uuid": true, "--note": true } },
+  reopen: { purpose: "Resume a closed job, restoring its archive if needed; not queue-family jobs.", flags: { "--job": true, "--uuid": true, "--reason": true } },
   archive: { purpose: "Compress terminal, dormant jobs.", flags: { "--job": true, "--check": false } },
   restore: { purpose: "Make an archived job readable again.", flags: { "--job": true } },
   edit: { purpose: "Claim a protocol markdown file and announce it.", flags: { "--job": true, "--file": true, "--reason": true, "--uuid": true } },
@@ -76,6 +77,7 @@ const USAGE_LINES: Record<string, string> = {
   view: "view --job <id|project/id|abs-path> [--out <file>] [--json] [--archive]",
   watch: "watch --job <id|project/id|abs-path> [--group <g>] [--new]",
   close: "close --job <id|project/id|abs-path> [--uuid <uuid|session>] [--note \"…\"]",
+  reopen: "reopen --job <id|project/id|abs-path> --uuid <agent@project:session> --reason \"<why>\"",
   archive: "archive [--job <id|project/id|abs-path>] [--check]",
   restore: "restore --job <id|project/id|abs-path>",
   edit: "edit --job <id|project/id|abs-path> --file <path> --reason \"<summary>\" [--uuid <uuid|session>]",
@@ -217,7 +219,7 @@ async function liveJob(resolver: Resolver, p: Parsed): Promise<{ addr: JobAddres
       try { await stat(archivePathOf(addr.dir)); archived = true; } catch { /* none */ }
       throw fail(
         "NOT_FOUND",
-        `no live job at ${addr.dir}${archived ? p.command === "view" ? `; an archive exists — run 'isc view --job ${addr.canonical} --archive' or 'isc restore'` : "; an archive exists — run 'isc restore' first" : ""}`,
+        `no live job at ${addr.dir}${archived ? `; an archive exists — inspect with 'isc view --job ${addr.canonical} --archive'; resume an ordinary (non-queue) job with 'isc reopen --job ${addr.canonical} --uuid <full> --reason "<why>"'` : ""}`,
         { job: addr.canonical, archived },
       );
     }
@@ -261,6 +263,7 @@ function detailOf(e: IscEvent): string {
     case "join": return `groups ${(e.groups ?? []).join(",")} start_at ${e.start_at}`;
     case "job_open": return e.title ?? "—";
     case "job_close": return e.note ?? "—";
+    case "reopen": return e.reason ?? "—";
     case "claim": return `${e.class} ${e.eta}m — ${e.note}${e.director ? `; director ${e.director}` : ""}${e.host_pid ? `; host pid ${e.host_pid}` : ""}`;
     case "wait": return `claim ${e.claim}; waiter pid ${e.pid}`;
     case "start": return `claim ${e.claim}`;
@@ -652,6 +655,15 @@ function participantSummary(state: JobState) {
   }));
 }
 
+type PlanFileTime = { source: "file"; ts: string; format: "iso" | "tar-listing" };
+function planChanged(state: JobState, fileTime: PlanFileTime | null) {
+  const edit = [...state.messages].reverse().find((e) => e.tag === "EDIT" && e.group === "main" && e.subject === "Editing complete: plan.md");
+  if (!edit) return fileTime;
+  // Tar display precision can hide ordering; carry that evidence without guessing an instant.
+  const includeFile = fileTime && (fileTime.format === "tar-listing" || tsToInstant(fileTime.ts) > tsToInstant(edit.ts));
+  return { source: "edit", ts: edit.ts, by: edit.by, seq: edit.seq, ...(includeFile ? { fileTime } : {}) };
+}
+
 async function cmdView(p: Parsed, resolver: Resolver): Promise<void> {
   const archived = has(p, "--archive");
   const addr = await resolver.job(need(p, "--job"));
@@ -666,8 +678,11 @@ async function cmdView(p: Parsed, resolver: Resolver): Promise<void> {
     if (e.kind === "message") { for (const l of messageBlock(e)) lines.push(l); lines.push(""); }
     else lines.push(`- ${row(e)}`);
   }
+  const fileTime: PlanFileTime | null = !has(p, "--json") ? null : "planFileTime" in contents
+    ? contents.planFileTime === null ? null : { source: "file", ts: contents.planFileTime, format: "tar-listing" }
+    : await stat(join(addr.dir, "plan.md")).then((s) => ({ source: "file" as const, ts: nowTs(s.mtime), format: "iso" as const })).catch(() => null);
   const doc = has(p, "--json") ? `${JSON.stringify({ command: "view", source: archived ? "archive" : "live", ...(archived ? { archive: archivePathOf(addr.dir) } : {}),
-    job: jobSummary(addr, state), participants: participantSummary(state), plan, events: state.events })}\n` : `${lines.join("\n")}\n`;
+    job: jobSummary(addr, state), participants: participantSummary(state), plan, planChanged: planChanged(state, fileTime), events: state.events })}\n` : `${lines.join("\n")}\n`;
 
   if (outPath === null) { out.push(doc); return; }
   const parent = dirname(outPath);
@@ -761,6 +776,37 @@ async function scanClaims(jobDir: string): Promise<{ rel: string; editor: string
     }
   }
   return claims.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+async function cmdReopen(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+  const by = requireFullUuid(opt(p, "--uuid"), "reopen");
+  const reason = need(p, "--reason");
+  if (!reason.length) throw fail("VALIDATION", "--reason must be nonempty");
+  admit(reason, cfg.message.maxSubjectChars, "reason");
+  const addr = await resolver.job(need(p, "--job"));
+  if (addr.project === "global" && QUEUE_ID.test(addr.id)) throw fail("VALIDATION", "queue-family jobs cannot be reopened");
+  let restored = false;
+  if (!(await pathExists(addr.dir))) {
+    try {
+      await restoreJob(addr.dir, warn);
+      restored = true;
+    } catch (err) {
+      // Only an occupied destination or disappeared archive can be a competing restore/reopen.
+      if (!(err instanceof IscError) || !["VALIDATION", "NOT_FOUND"].includes(err.code) || !(await checkLiveJob(addr.dir)).ok) throw err;
+    }
+  }
+  const { state } = await liveJob(resolver, p);
+  if (!state.closed) throw fail("VALIDATION", `job ${addr.canonical} is already open`);
+  await withJobLock(addr.dir, warn, async (job) => {
+    if (!job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is already open`);
+    const makers: ((seq: number) => IscEvent)[] = [(seq) => ({ seq, kind: "reopen", ts: nowTs(), by, reason })];
+    if (!job.state.bySession.get(sessionOf(by))?.active) makers.push((seq) => ({ seq, kind: "join", ts: nowTs(), by, groups: ["main"], start_at: seq }));
+    const [res] = await job.append(...makers);
+    // An existing live copy can be an incomplete archive-removal failure, not a full restore.
+    if (restored) await removeStaleArchive(addr.dir, warn);
+    else if (await pathExists(archivePathOf(addr.dir))) warn(`isc: retained existing archive ${archivePathOf(addr.dir)}; this invocation did not establish a complete restore; archive refuses overwrite and an automatic pass can stop here once terminal and dormant; investigate the retained copies before cleanup`);
+    emit(`reopened ${addr.canonical} at seq ${res!.seq}`);
+  });
 }
 
 async function cmdClose(p: Parsed, resolver: Resolver, cfg: ConfigValues, held?: LockedJob, quiet = false): Promise<void> {
@@ -1101,7 +1147,7 @@ const HANDLERS: Record<string, (p: Parsed, r: Resolver, c: ConfigValues) => Prom
   init: cmdInit, join: cmdJoin, write: cmdWrite, list: (p, r) => cmdList(p, r),
   read: (p, r) => cmdRead(p, r), dismiss: cmdDismiss, leave: (p, r) => cmdLeave(p, r),
   status: (p, r) => cmdStatus(p, r), view: (p, r) => cmdView(p, r), watch: (p, r) => cmdWatch(p, r),
-  close: cmdClose, archive: cmdArchive, restore: (p, r) => cmdRestore(p, r), edit: cmdEdit, "edit-done": cmdEditDone,
+  close: cmdClose, reopen: cmdReopen, archive: cmdArchive, restore: (p, r) => cmdRestore(p, r), edit: cmdEdit, "edit-done": cmdEditDone,
   hold: cmdQueue, wait: cmdQueue, release: cmdQueue, queue: cmdQueue,
 };
 

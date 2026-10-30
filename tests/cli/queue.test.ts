@@ -472,11 +472,11 @@ test("the skill's separate-call recipe requires a grant and warning inspection b
   expect(await workAfterReading(warned, true)).toBe(true); expect(workCalls).toBe(2);
 }, 15_000);
 
-test("static skill conformance: nineteen commands, success gate, manual clearing, scope and no retired tags", async () => {
+test("static skill conformance: twenty commands, success gate, manual clearing, scope and no retired tags", async () => {
   const text = await readFile(join(PKG, "src/templates/skills/sub-intersession-coordination/SKILL.md"), "utf8");
   expect(text.split("\n").length - 1).toBeLessThanOrEqual(200);
-  expect(text).toContain("Nineteen, plus");
-  for (const command of ["init", "join", "write", "list", "read", "dismiss", "leave", "status", "view", "watch", "close", "archive", "restore", "edit", "edit-done", "hold", "wait", "release", "queue"]) expect(text).toContain(`\`${command}`);
+  expect(text).toContain("Twenty, plus");
+  for (const command of ["init", "join", "write", "list", "read", "dismiss", "leave", "status", "view", "watch", "close", "reopen", "archive", "restore", "edit", "edit-done", "hold", "wait", "release", "queue"]) expect(text).toContain(`\`${command}`);
   for (const phrase of ["whole-machine queue", "more than about 4 GB", "about 2 GB", "false failures", "Run work only after wait succeeds", "LOCKED", "NOT_FOUND", "Never poll", "ISC_HOST_PID = ''", "async subagent", "leftover-load warning"]) expect(text).toContain(phrase);
   const tags = text.slice(text.indexOf("## Tags"), text.indexOf("## Waiting for the whole machine"));
   expect(tags).not.toContain("`HOLD`"); expect(tags).not.toContain("`RELEASE`");

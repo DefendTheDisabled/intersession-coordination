@@ -115,11 +115,14 @@ describe("real CLI --json output conforms to §6.4", () => {
     await isc(R("dismiss", "--job", "demo/j", "--uuid", "ses_beta", "--through", "5", "--reason", "late"));
     await isc(R("leave", "--job", "demo/j", "--uuid", "ses_beta"));
     await isc(R("close", "--job", "demo/j", "--uuid", "ses_alpha", "--note", "done"));
+    expect((await isc(R("reopen", "--job", "demo/j", "--uuid", A, "--reason", "resume"))).code).toBe(0);
 
     const r = await isc(R("list", "--job", "demo/j", "--uuid", "ses_alpha", "--json"));
     expect(r.code).toBe(0);
     const out = JSON.parse(r.stdout) as { events: { kind: string }[] };
     conforms(out);
+    expect(out.events.some((e) => e.kind === "reopen")).toBe(true);
+    expect(() => conforms({ ...out, events: [{ seq: 1, kind: "reopen", ts: "2026-10-30T00:00:00.000+00:00", by: A }] })).toThrow();
     // job_open, join, join, message, read, dismiss, leave, job_close
     expect(new Set(out.events.map((e) => e.kind)).size).toBeGreaterThanOrEqual(6);
   });
@@ -146,6 +149,17 @@ describe("real CLI --json output conforms to §6.4", () => {
 
   test("viewOutput and statusArchivedOutput use real output and closed source-specific shapes", async () => {
     const live = JSON.parse((await isc(R("view", "--job", "demo/j", "--json"))).stdout); conforms(live);
+    expect(live.planChanged).toMatchObject({ source: "file", format: "iso" }); conforms({ ...live, planChanged: null });
+    expect(() => conforms({ ...live, planChanged: { source: "edit", ts: live.planChanged.ts, by: A } })).toThrow();
+    expect(() => conforms({ ...live, planChanged: { ...live.planChanged, by: A } })).toThrow();
+    expect((await isc(R("edit", "--job", "demo/j", "--uuid", A, "--file", "plan.md", "--reason", "plan"))).code).toBe(0);
+    expect((await isc(R("edit-done", "--job", "demo/j", "--uuid", A, "--file", "plan.md"))).code).toBe(0);
+    const edited = JSON.parse((await isc(R("view", "--job", "demo/j", "--json"))).stdout); conforms(edited);
+    expect(edited.planChanged).toMatchObject({ source: "edit", by: A });
+    const file = join(root, "demo", "j", "plan.md"), later = new Date(Date.parse(edited.planChanged.ts) + 1000);
+    await (await import("node:fs/promises")).utimes(file, later, later);
+    const newer = JSON.parse((await isc(R("view", "--job", "demo/j", "--json"))).stdout); conforms(newer);
+    expect(newer.planChanged.fileTime).toMatchObject({ source: "file", format: "iso" });
     expect(() => conforms({ ...live, archive: "/not-live" })).toThrow();
     expect(() => conforms({ ...live, participants: [{ ...live.participants[0], lastRecordTs: undefined }] })).toThrow();
     await isc(R("leave", "--job", "demo/j", "--uuid", "ses_beta"));
@@ -156,6 +170,7 @@ describe("real CLI --json output conforms to §6.4", () => {
     expect((await isc(R("archive", "--job", "demo/j"))).code).toBe(0);
     const archived = await isc(R("view", "--job", "demo/j", "--archive", "--json")); expect(archived.code).toBe(0);
     const doc = JSON.parse(archived.stdout); conforms(doc);
+    expect(doc.planChanged.fileTime).toMatchObject({ source: "file", format: "tar-listing" });
     const missing = { ...doc }; delete missing.archive; expect(() => conforms(missing)).toThrow();
     expect(() => conforms({ ...doc, job: { ...doc.job, status: "open" } })).toThrow();
     await writeFile(join(root, "demo", "_archive", "bad.tar.gz"), "broken");

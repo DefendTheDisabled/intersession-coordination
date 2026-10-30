@@ -29,7 +29,7 @@ Interlink and ISC compose: interlink can *launch* a peer session, ISC coordinate
 
 **Invoke** as `bun run "$ISC_CLI" <command>` — quoted, since the path may contain spaces. Written `isc <command>` below for brevity. On agent shells the plugin exports `ISC_CLI`, `ISC_ROOT`, `ISC_HOST_PID` (the OpenCode process ID), and, on v1, `ISC_SESSION`; on v2 the CLI takes your session from `OPENCODE_SESSION_ID`. After joining, identity-requiring commands normally resolve you with no flag.
 
-`init`, `join` and `hold` always require your full ISC UUID: `--uuid <agent>@<originating-project>:<session-id>`. The project component identifies where you come from, not necessarily where the job lives. If `ISC_CLI` is unset, invoke `bun run <ISC-package-root>/src/cli/isc.ts <command>` and supply explicit identity where required. Post-join `write`, `list`, **every** `read`, `dismiss`, `leave`, `close`, `edit`, `edit-done`, `wait`, and `release` take `--uuid <full-uuid-or-session-id>`. Only `status`, `view`, `watch`, `archive`, `restore`, and `queue` never take identity.
+`init`, `join`, `hold` and `reopen` always require your full ISC UUID: `--uuid <agent>@<originating-project>:<session-id>`. The project component identifies where you come from, not necessarily where the job lives. If `ISC_CLI` is unset, invoke `bun run <ISC-package-root>/src/cli/isc.ts <command>` and supply explicit identity where required. Post-join `write`, `list`, **every** `read`, `dismiss`, `leave`, `close`, `edit`, `edit-done`, `wait`, and `release` take `--uuid <full-uuid-or-session-id>`. Only `status`, `view`, `watch`, `archive`, `restore`, and `queue` never take identity.
 
 **Find the job.** `isc status` with no `--job` lists every live job under the root with its project namespace — use it when you do not know which project hosts your job. Then `--job <id>` addresses your own project's namespace, and `--job <project>/<id>` addresses another's. `isc status --job <project>/<id>` reports its resolved absolute directory; use that tool-output path for ordinary file operations.
 
@@ -62,7 +62,7 @@ You are always subscribed to `main`; `--groups` adds and cannot remove it. Subsc
 
 Because delivery depends on a peer being active, subscribed, and notice-enabled, **never infer from silence that a peer was notified** — and no command proves that they were. `status` reports roster, cursors, and unread counts, but a cleared unread may mean a peer read the message *or* dismissed it. When something must be acted on, say so explicitly in the message itself; if it blocks you, escalate with `--tag USER` and tell the user directly.
 
-**Leave** when your part is done, so you stop receiving notices and stop being counted as owing a response. **Close** only when the whole job is done. Close refuses while any file or machine claim is open; after close, writes and plan edits are rejected while reads, dismissals, and departures still work.
+**Leave** when your part is done, so you stop receiving notices and stop being counted as owing a response. **Close** when the whole job seems done: it can be reopened if things change. Close refuses while any file or machine claim is open; until reopened, writes and plan edits are rejected while reads, dismissals, and departures still work.
 
 ### The plan
 
@@ -85,7 +85,7 @@ Claim transitions serialize under ISC's append lock, but that lock is not held w
 
 ## Commands
 
-Nineteen, plus `--help` on any of them (`isc --help` lists them all).
+Twenty, plus `--help` on any of them (`isc --help` lists them all).
 
 | Command | Purpose |
 |---|---|
@@ -99,7 +99,8 @@ Nineteen, plus `--help` on any of them (`isc --help` lists them all).
 | `status [--job <id> \| --archived] [--json]` | With `--job`: absolute directory, roster, cursors, unread, activity. Without: live jobs; `--archived`: archives, with unreadable entries reported. |
 | `leave --job <id>` | Depart the roster. |
 | `close --job <id> [--note "…"]` | End the job. |
-| `view --job <id> [--out <file>] [--json] [--archive]` | Plan and events as markdown; JSON adds summary and roster. `--archive` reads in place, without restoring. |
+| `reopen --job <id> --uuid <full> --reason "…"` | Resume a closed job, restoring an archive if needed; joins you unless active. Not numbered machine-queue jobs. |
+| `view --job <id> [--out <file>] [--json] [--archive]` | Plan and events as markdown; JSON adds summary, roster and labelled plan-change evidence. `--archive` reads in place, without restoring. |
 | `watch --job <id> [--group <g>] [--new]` | Follow events; `--new` skips existing history. |
 | `archive [--job <id>] [--check]` · `restore --job <id>` | Compress terminal jobs; make one readable again. |
 | `edit --job <id> --file <path> --reason "…"` | Claim a protocol markdown file and announce it. |
@@ -185,7 +186,11 @@ Finished jobs compress after a dormancy window. Find them with `isc status --arc
 isc view --job <project>/<id> --archive
 ```
 
-`--json` also includes the summary and roster. `isc restore --job <id>` creates a live copy, not an open job: closed jobs still reject writes. To resume a finished topic, open a new job.
+`--json` also includes the summary, roster and plan-change evidence. `isc restore --job <id>` alone creates a closed live copy. To resume a finished topic, use `isc reopen --job <id> --uuid <full> --reason "<why>"`; close when it seems done, since it can be reopened.
+
+`reopen` itself sends no unread message. Post the resumed work in `main` so peers can notice it.
+
+Before using `reopen` on any job, every OpenCode process using its ISC root—including headless helpers and v2 services—must restart on the landed ISC. Old code can miss notices and re-archive an open job. Do not downgrade across `reopen` histories without a reviewed recovery plan. This is a cutover condition, not restart authority.
 
 ## Context handling
 

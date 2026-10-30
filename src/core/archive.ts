@@ -218,7 +218,7 @@ function readMember(archive: string, member: string, limit: number): Promise<Buf
 }
 
 /** Read the two coordination members in memory; never extract or touch a live copy. */
-export async function readArchive(jobDir: string): Promise<{ archive: string; state: JobState; plan: string }> {
+export async function readArchive(jobDir: string): Promise<{ archive: string; state: JobState; plan: string; planFileTime: string | null }> {
   const archive = archivePathOf(jobDir), id = basename(jobDir);
   if (!isValidJobId(id)) throw fail("VALIDATION", `invalid archive job ID '${id}'`, { archive });
   if (!(await pathExists(archive))) throw fail("NOT_FOUND", `no archive at ${archive}`, { archive });
@@ -236,10 +236,11 @@ export async function readArchive(jobDir: string): Promise<{ archive: string; st
   if (badLink) throw invalid(badLink);
   // BSD: mode links owner group size month day time name; GNU: mode owner/group size date time name.
   const rows = verbose.stdout.split(/\r?\n/).filter(Boolean).map((line) =>
-    /^(\S+)\s+(?:\d+\s+\S+\s+\S+|\S+)\s+(\d+)\s+(?:\S+\s+\d+\s+\S+|\S+\s+\S+)\s+(.+)$/.exec(line));
+    /^(\S+)\s+(?:\d+\s+\S+\s+\S+|\S+)\s+(\d+)\s+((?:\S+\s+\d+\s+\S+|\S+\s+\S+))\s+(.+)$/.exec(line));
   const wanted = [[`${id}/events.jsonl`, 64 * 1024 * 1024], [`${id}/plan.md`, 1024 * 1024]] as const;
+  let planFileTime: string | null = null;
   for (const [member, limit] of wanted) {
-    const matches = rows.filter((r) => r && r[3]!.split(/ -> | link to /)[0]!.replace(/\/$/, "") === member);
+    const matches = rows.filter((r) => r && r[4]!.split(/ -> | link to /)[0]!.replace(/\/$/, "") === member);
     if (listed.members.filter((m) => m.replace(/\/$/, "") === member).length !== 1 || matches.length !== 1) {
       throw invalid(`expected exactly one member ${member}`);
     }
@@ -248,6 +249,7 @@ export async function readArchive(jobDir: string): Promise<{ archive: string; st
     if (listed.members.some((m) => m.replaceAll("\\", "/").startsWith(`${member}/`))) throw invalid(`${member} has descendant members`);
     const size = Number(row[2]);
     if (!Number.isSafeInteger(size) || size > limit) throw invalid(`${member} declared size ${row[2]} exceeds byte limit ${limit}`);
+    if (member === wanted[1][0]) planFileTime = row[3]!;
   }
   const state = replay(await readMember(archive, wanted[0][0], wanted[0][1]));
   const plan = (await readMember(archive, wanted[1][0], wanted[1][1])).toString("utf8");
@@ -257,7 +259,14 @@ export async function readArchive(jobDir: string): Promise<{ archive: string; st
     throw invalid("log contains no accepted founding join by the job creator with start_at 1");
   }
   if (!state.closed) throw invalid("archived job is not closed");
-  return { archive, state, plan };
+  return { archive, state, plan, planFileTime };
+}
+
+/** Reopen only: call under the append lock, after the live reopen has been fsynced. */
+export async function removeStaleArchive(jobDir: string, warn: Warn): Promise<void> {
+  const archive = archivePathOf(jobDir);
+  try { await rm(archive, { force: true }); }
+  catch (err) { warn(`isc: could not remove stale archive ${archive}: ${(err as Error).message}; archive refuses overwrite and an automatic pass can stop here once terminal and dormant; investigate the retained copies before cleanup`); }
 }
 
 /** Archive candidates only; unreadable archives are reported by the caller per item. */
@@ -417,8 +426,8 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
  * The full §10.3 ordered transition. Returns the absolute restored destination.
  *
  * `jobDir` is the LIVE job address; the archive is resolved from its project namespace.
- * A restored job stays closed, so it supports reading and inspection only — coordination
- * resumes in a new job.
+ * Restore alone leaves an ordinarily archived job closed; `reopen` resumes coordination
+ * and owns its narrowly authorized stale-archive cleanup after log fsync.
  */
 export async function restoreJob(jobDir: string, _warn: Warn): Promise<string> {
   const id = basename(jobDir);

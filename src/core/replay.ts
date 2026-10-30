@@ -47,7 +47,7 @@ export interface JobState {
   opened: boolean;
   openRecord: IscEvent | null;
   closed: boolean;
-  /** Sequence of the first accepted `job_close`; 0 when open. */
+  /** Sequence of the current accepted `job_close`; 0 when open. */
   closeSeq: number;
   /** Highest reserved safe positive seq in the file; 0 when none (§5.4). */
   highWater: number;
@@ -214,6 +214,8 @@ export function precondition(st: JobState, e: IscEvent, priorReserved = st.highW
   if (!st.opened) return "event precedes the accepted job_open";
 
   switch (e.kind) {
+    case "reopen":
+      return st.closed ? null : "the job is already open";
     case "join":
       return st.closed ? "the job is closed" : null;
     case "message":
@@ -309,6 +311,10 @@ function apply(st: JobState, e: IscEvent): void {
     case "job_close":
       st.closed = true;
       st.closeSeq = e.seq;
+      break;
+    case "reopen":
+      st.closed = false;
+      st.closeSeq = 0;
       break;
     case "claim":
       st.claims.push({ record: e, becameHolderAt: st.claims.length ? null : e.ts, start: null, waits: [], grantWarning: null });

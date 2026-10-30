@@ -7,9 +7,9 @@
  * accepted record stable across configuration changes (AC30).
  */
 
-export type Kind = "job_open" | "join" | "message" | "read" | "dismiss" | "leave" | "job_close" | "claim" | "wait" | "start" | "release";
+export type Kind = "job_open" | "join" | "message" | "read" | "dismiss" | "leave" | "job_close" | "reopen" | "claim" | "wait" | "start" | "release";
 
-export const KINDS: readonly Kind[] = ["job_open", "join", "message", "read", "dismiss", "leave", "job_close", "claim", "wait", "start", "release"];
+export const KINDS: readonly Kind[] = ["job_open", "join", "message", "read", "dismiss", "leave", "job_close", "reopen", "claim", "wait", "start", "release"];
 export const CLAIM_CLASSES = ["gpu", "timing", "memory", "disk", "load"] as const;
 export type ClaimClass = typeof CLAIM_CLASSES[number];
 export const hostExitReason = (pid: number, started: boolean): string =>
@@ -63,6 +63,7 @@ const KIND_FIELDS: Record<Kind, readonly string[]> = {
   dismiss: ["through", "reason"],
   leave: [],
   job_close: ["note"],
+  reopen: ["reason"],
   claim: ["class", "eta", "note", "director", "host_pid"],
   wait: ["claim", "pid"],
   start: ["claim"],
@@ -78,6 +79,7 @@ const KIND_REQUIRED: Record<Kind, readonly string[]> = {
   dismiss: ["through"],
   leave: [],
   job_close: [],
+  reopen: ["reason"],
   claim: ["class", "eta", "note"],
   wait: ["claim", "pid"],
   start: ["claim"],
@@ -191,7 +193,7 @@ export function validateShape(o: Record<string, unknown>): ShapeResult {
   const fail = (error: string): ShapeResult => ({ ok: false, error, unknown });
 
   if (!isSafeSeq(o.seq)) return fail("seq is not a safe integer in 1..Number.MAX_SAFE_INTEGER");
-  if (typeof o.kind !== "string" || !KINDS.includes(o.kind as Kind)) return fail("kind is not one of the eleven event kinds");
+  if (typeof o.kind !== "string" || !KINDS.includes(o.kind as Kind)) return fail("kind is not one of the twelve event kinds");
   const kind = o.kind as Kind;
   if (typeof o.ts !== "string" || !isValidTs(o.ts)) return fail("ts is not a valid event timestamp");
   if (typeof o.by !== "string" || !isValidUuid(o.by)) return fail("by is not a valid ISC UUID");

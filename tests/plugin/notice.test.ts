@@ -189,6 +189,17 @@ describe("root scan and cache (§8.3, AC19)", () => {
     expect(logs.some((l) => l.includes("no-open") && l.includes("job_open"))).toBe(true);
   });
 
+  test("a terminal cached job becomes live and notices again after reopen", async () => {
+    const root = await makeRoot(), closed = opened + L({ seq: 4, kind: "job_close", ts: ts(4), by: A });
+    const dir = await makeJob(root, "p", "revived", closed);
+    expect(await scanRoot(root, "ses_b", noop)).toEqual([]);
+    await writeFile(join(dir, "events.jsonl"), closed + L({ seq: 5, kind: "reopen", ts: ts(5), by: A, reason: "continue" }) +
+      L({ seq: 6, kind: "message", ts: ts(6), by: A, group: "main", tag: "STATUS", body: "resumed" }));
+    const jobs = await scanRoot(root, "ses_b", noop);
+    expect(jobs.map((j) => j.canonical)).toEqual(["p/revived"]); expect(jobs[0]!.closed).toBe(false);
+    expect(jobs[0]!.unread.map((e) => e.seq)).toEqual([6]);
+  });
+
   test("_archive is excluded from enumeration", async () => {
     const root = await makeRoot();
     await mkdir(join(root, "p", "_archive"), { recursive: true });

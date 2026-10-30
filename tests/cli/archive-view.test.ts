@@ -2,16 +2,17 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import * as childProcess from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { readArchive } from "../../src/core/archive.js";
+import { evaluateEligibility, readArchive } from "../../src/core/archive.js";
 import { archivePathOf } from "../../src/core/paths.js";
-import { replay, unreadFor } from "../../src/core/replay.js";
+import { isTerminal, replay, unreadFor } from "../../src/core/replay.js";
 
 const CLI = join(import.meta.dir, "../../src/cli/isc.ts");
-const A = "Principal-Opus@demo:ses_a", B = "Partner-GPT@demo:ses_b";
+const A = "Principal-Opus@demo:ses_a", B = "Partner-GPT@demo:ses_b", C = "Associate-Opus@demo:ses_c";
 const T = "2026-10-01T00:00:00.000-05:00";
 const records = [
   { seq: 1, kind: "job_open", by: A, title: "inspection" },
@@ -32,10 +33,10 @@ beforeEach(async () => {
   await writeFile(join(dir, "events.jsonl"), encode()); await writeFile(join(dir, "plan.md"), PLAN);
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
-async function isc(args: string[], env: Record<string, string> = {}) {
-  const c = childProcess.spawn(process.execPath, ["--no-env-file", "run", CLI, "--root", root, ...args], {
+async function isc(args: string[], env: Record<string, string> = {}, cli = CLI) {
+  const c = childProcess.spawn(process.execPath, ["--no-env-file", "run", cli, "--root", root, ...args], {
     cwd: root, windowsHide: true, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
-      TEMP: process.env.TEMP, XDG_CONFIG_HOME: join(root, "xdg"), ...env },
+      TEMP: process.env.TEMP, TZ: process.env.TZ, XDG_CONFIG_HOME: join(root, "xdg"), ...env },
   });
   let stdout = "", stderr = "";
   c.stdout.on("data", (b) => { stdout += b; }); c.stderr.on("data", (b) => { stderr += b; });
@@ -81,7 +82,9 @@ test("live JSON equals replay and status projections; reading neither joins nor 
   const before = await tree(), r = await view("--json"); expect(r.code).toBe(0); expect(r.stderr).toBe("");
   const doc = JSON.parse(r.stdout), st = replay(await readFile(join(dir, "events.jsonl")));
   const status = JSON.parse((await isc(["status", "--job", "demo/j", "--json"])).stdout);
-  expect(doc).toEqual({ command: "view", source: "live", job: status.job, participants: status.participants, plan: PLAN, events: st.events });
+  expect(doc).toEqual({ command: "view", source: "live", job: status.job, participants: status.participants, plan: PLAN,
+    planChanged: { source: "file", ts: expect.any(String), format: "iso" }, events: st.events });
+  expect(Date.parse(doc.planChanged.ts)).toBe((await stat(join(dir, "plan.md"))).mtime.getTime());
   expect(doc.participants).toEqual(st.participants.filter((p) => p.active).map((p) => ({ by: p.by, sessionId: p.sessionId,
     groups: p.groups, cursor: p.cursor, unread: unreadFor(st, p).length, lastRecordTs: p.lastRecordTs })));
   expect(doc.events[3].to).toEqual([B]); expect(await tree()).toEqual(before);
@@ -108,17 +111,167 @@ test("real archive round trip, archive status and restored-copy precedence are r
   const live = JSON.parse((await view("--json")).stdout), markdown = (await view()).stdout;
   expect((await isc(["archive", "--job", "demo/j"])).code).toBe(0);
   const before = await tree(), r = await view("--archive", "--json"); expect(r.code).toBe(0); expect(r.stderr).toBe("");
-  expect(JSON.parse(r.stdout)).toEqual({ ...live, source: "archive", archive: archivePathOf(dir) });
+  const archived = JSON.parse(r.stdout);
+  expect(archived).toEqual({ ...live, source: "archive", archive: archivePathOf(dir), planChanged: archived.planChanged });
+  expect(archived.planChanged).toEqual({ source: "file", format: "tar-listing", ts: (await readArchive(dir)).planFileTime });
   expect((await view("--archive")).stdout).toBe(markdown);
   const status = JSON.parse((await isc(["status", "--archived", "--json"])).stdout);
   expect(status).toEqual({ command: "status", scope: "archived", root, jobs: [{ ...live.job, source: "archive", archive: archivePathOf(dir) }], jobCount: 1, unreadable: [] });
   expect((await isc(["status", "--archived"])).stdout).toContain(archivePathOf(dir));
   const notLive = await view("--json"); expect(notLive.code).toBe(3);
   expect(notLive.stderr).toContain("isc view --job demo/j --archive"); expect(await tree()).toEqual(before);
+  const resumeHint = await isc(["write", "--job", "demo/j", "--uuid", A, "--tag", "STATUS", "resume"]);
+  expect(resumeHint.code).toBe(3);
+  expect(resumeHint.stderr).toContain("isc reopen --job demo/j --uuid <full>");
+  expect(await tree()).toEqual(before);
   expect((await isc(["restore", "--job", "demo/j"])).code).toBe(0);
   await writeFile(join(dir, "plan.md"), "changed live copy");
   expect(JSON.parse((await view("--json")).stdout).plan).toBe("changed live copy");
   expect(JSON.parse((await view("--archive", "--json")).stdout).plan).toBe(PLAN);
+});
+
+const reopen = (by = C) => isc(["reopen", "--job", "demo/j", "--uuid", by, "--reason", "more work"]);
+const logState = async () => replay(await readFile(join(dir, "events.jsonl")));
+const ageLog = async () => writeFile(join(dir, "events.jsonl"), (await readFile(join(dir, "events.jsonl"), "utf8")).replace(/"ts":"[^"]+"/g, `"ts":"${T}"`));
+const extra = (e: Record<string, unknown>) => JSON.stringify({ ...e, ts: T }) + "\n";
+
+test("reopen preserves active/departed peers, enrolls its author, resumes messages and closes terminal again", async () => {
+  expect((await reopen()).stdout).toBe("reopened demo/j at seq 9\n");
+  let st = await logState(); expect(st.closed).toBe(false); expect(st.closeSeq).toBe(0);
+  expect(st.events.slice(-2).map((e) => [e.kind, e.by])).toEqual([["reopen", C], ["join", C]]);
+  expect(st.bySession.get("ses_c")).toMatchObject({ active: true, groups: ["main"], cursor: 9, firstStartAt: 10 });
+  expect(st.bySession.get("ses_a")?.active).toBe(true); expect(st.bySession.get("ses_b")?.active).toBe(false);
+  for (const by of [A, C]) expect((await isc(["write", "--job", "demo/j", "--uuid", by, "--tag", "STATUS", "resumed"])).code).toBe(0);
+  expect((await logState()).messages.slice(-2).map((e) => e.by)).toEqual([A, C]);
+  for (const by of [A, C]) expect((await isc(["read", "--job", "demo/j", "--uuid", by])).code).toBe(0);
+  expect((await isc(["close", "--job", "demo/j", "--uuid", C])).code).toBe(0);
+  st = await logState(); expect(isTerminal(st)).toBe(true); expect(st.closeSeq).toBe(st.events.at(-1)!.seq);
+  expect(evaluateEligibility(st, 14, Date.now() + 15 * 86_400_000).eligible).toBe(true);
+});
+
+test("reopen restores/archive-cleans and can archive again", async () => {
+  expect((await isc(["archive", "--job", "demo/j"])).code).toBe(0);
+  expect((await reopen()).code).toBe(0); expect(await stat(archivePathOf(dir)).catch(() => null)).toBeNull();
+  expect((await isc(["write", "--job", "demo/j", "--uuid", C, "--tag", "STATUS", "new"])).code).toBe(0);
+  expect((await isc(["read", "--job", "demo/j", "--uuid", A])).code).toBe(0);
+  expect((await isc(["close", "--job", "demo/j", "--uuid", C])).code).toBe(0);
+  await ageLog(); expect((await isc(["archive", "--job", "demo/j"])).code).toBe(0);
+  expect((await readArchive(dir)).state.events.some((e) => e.kind === "reopen")).toBe(true);
+});
+
+test("an existing live copy never authorizes deleting its possibly sole complete recovery archive", async () => {
+  await writeFile(join(dir, "user-notes.txt"), "recovery content");
+  expect((await isc(["archive", "--job", "demo/j"])).code).toBe(0);
+  expect((await isc(["restore", "--job", "demo/j"])).code).toBe(0);
+  await rm(join(dir, "user-notes.txt")); // Simulate a prior partially removed live copy.
+  const before = await readFile(archivePathOf(dir)), r = await reopen(); expect(r.code).toBe(0); expect(r.stderr).toContain("retained existing archive");
+  expect(await readFile(archivePathOf(dir))).toEqual(before);
+});
+
+test("reopen refusals write nothing: unknown, queue family, missing/empty/long reason and non-full identity", async () => {
+  await mkdir(join(root, "global")); await cp(dir, join(root, "global", "host-queue-1"), { recursive: true });
+  const cases: [number, string[]][] = [
+    [3, ["--job", "demo/unknown", "--uuid", C, "--reason", "x"]],
+    [5, ["--job", "global/host-queue-1", "--uuid", C, "--reason", "x"]],
+    [2, ["--job", "demo/j", "--uuid", C]], [2, ["--job", "demo/j", "--reason", "x"]],
+    [5, ["--job", "demo/j", "--uuid", "ses_c", "--reason", "x"]],
+    ...["", "𝕏".repeat(10_000)].map((reason): [number, string[]] => [5, ["--job", "demo/j", "--uuid", C, "--reason", reason]]),
+  ];
+  for (const [code, args] of cases) { const before = await tree(), r = await isc(["reopen", ...args]); expect(r.code).toBe(code); expect(r.stdout).toBe(""); expect(await tree()).toEqual(before); }
+  expect((await reopen(A)).code).toBe(0); expect((await logState()).events.at(-1)!.kind).toBe("reopen");
+  const before = await tree(), open = await reopen(); expect(open.code).toBe(5); expect(open.stderr).toContain("already open"); expect(await tree()).toEqual(before);
+});
+
+test("concurrent reopen has one winner and one already-open refusal", async () => {
+  const results = await Promise.all([reopen(A), reopen(C)]);
+  expect(results.map((r) => r.code).sort()).toEqual([0, 5]);
+  expect(results.find((r) => r.code === 5)!.stderr).toContain("already open");
+  expect((await logState()).events.filter((e) => e.kind === "reopen")).toHaveLength(1);
+});
+
+test("reopen checks again under the append lock; competing durable reopen is not duplicated", async () => {
+  const wrapper = join(root, "race.ts"), store = pathToFileURL(join(import.meta.dir, "../../src/core/store.ts")).href;
+  await writeFile(wrapper, `import * as store from ${JSON.stringify(store)}; import {spyOn} from 'bun:test';
+const original=store.withJobLock; spyOn(store,'withJobLock').mockImplementation((dir,warn,fn)=>original(dir,warn,async job=>{
+await job.append(seq=>({seq,kind:'reopen',by:${JSON.stringify(A)},ts:${JSON.stringify(T)},reason:'competing reopen'})); return fn(job);}));
+await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
+  const r = await isc(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], {}, wrapper);
+  expect(r.code).toBe(5); expect(r.stderr).toContain("already open");
+  const st = await logState(); expect(st.events.slice(-1)).toMatchObject([{ kind: "reopen", by: A }]); expect(st.bySession.has("ses_c")).toBe(false);
+});
+
+test("stale archive removal failure warns after a successful durable reopen and leaves the archive", async () => {
+  expect((await isc(["archive", "--job", "demo/j"])).code).toBe(0);
+  const wrapper = join(root, "rm-fails.ts");
+  await writeFile(wrapper, `import * as fs from 'node:fs/promises'; import {spyOn} from 'bun:test'; const original=fs.rm;
+spyOn(fs,'rm').mockImplementation((path,options)=>String(path)===${JSON.stringify(archivePathOf(dir))}?Promise.reject(new Error('simulated denial')):original(path,options));
+await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
+  const r = await isc(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], {}, wrapper);
+  expect(r.code).toBe(0); expect(r.stdout).toContain("reopened demo/j"); expect(r.stderr).toContain("could not remove stale archive");
+  expect((await logState()).closed).toBe(false); expect((await readArchive(dir)).state.closed).toBe(true);
+});
+
+test("legacy log prefixes replay byte-identically; closed-only reopen and the old-reader rollout limit", async () => {
+  const oldDir = join(root, "old"); await mkdir(oldDir);
+  for (const name of ["model", "replay"]) {
+    const r = childProcess.spawnSync("git", ["show", `f56897c:src/core/${name}.ts`], { cwd: join(import.meta.dir, "../.."), windowsHide: true, encoding: "utf8" });
+    expect(r.status).toBe(0); await writeFile(join(oldDir, `${name}.ts`), r.stdout);
+  }
+  const old = await import(pathToFileURL(join(oldDir, "replay.ts")).href);
+  const packed = (value: unknown) => JSON.stringify(value, (_k, v) => v instanceof Map ? [...v] : v);
+  for (let i = 0; i <= records.length; i++) { const raw = encode(records.slice(0, i)); expect(packed(replay(raw))).toBe(packed(old.replay(raw))); }
+  const reopenRecord = extra({ seq: 9, kind: "reopen", by: C, reason: "resume" });
+  const refused = replay(encode(records.slice(0, -1)) + reopenRecord);
+  expect(refused.warnings).toHaveLength(1); expect(refused.warnings[0]!.message).toContain("already open");
+  const raw = encode() + reopenRecord + extra({ seq: 10, kind: "join", by: C, groups: ["main"], start_at: 10 }) + extra({ seq: 11, kind: "message", by: A, group: "main", tag: "STATUS", body: "after reopen" });
+  expect(replay(raw).warnings).toEqual([]); expect(replay(raw).closed).toBe(false);
+  expect(old.replay(raw).closed).toBe(true); expect(old.replay(raw).warnings).toHaveLength(3);
+});
+
+test("a failed reopen append retains the complete restored archive", async () => {
+  expect((await isc(["archive", "--job", "demo/j"])).code).toBe(0);
+  const wrapper = join(root, "append-fails.ts"), store = pathToFileURL(join(import.meta.dir, "../../src/core/store.ts")).href;
+  await writeFile(wrapper, `import * as store from ${JSON.stringify(store)}; import {spyOn} from 'bun:test';
+const original=store.withJobLock; spyOn(store,'withJobLock').mockImplementation((dir,warn,fn)=>original(dir,warn,job=>{
+job.append=async()=>{throw new Error('simulated append failure')}; return fn(job);})); await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
+  const before = await readFile(archivePathOf(dir)), r = await isc(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], {}, wrapper);
+  expect(r.code).toBe(1); expect(r.stderr).toContain("simulated append failure");
+  expect(await stat(archivePathOf(dir)).catch(() => null)).not.toBeNull();
+  expect(await readFile(archivePathOf(dir))).toEqual(before); expect((await logState()).closed).toBe(true);
+});
+
+test("planChanged uses the real completed EDIT record, not a claim or another file", async () => {
+  expect((await reopen(A)).code).toBe(0);
+  await writeFile(join(dir, "plan.md"), "");
+  expect((await isc(["edit", "--job", "demo/j", "--uuid", A, "--file", "plan.md", "--reason", "update plan"])).code).toBe(0);
+  await writeFile(join(dir, "plan.md"), (await readFile(join(dir, "plan.md"), "utf8")) + "## Shared — updated\n");
+  expect((await isc(["edit-done", "--job", "demo/j", "--uuid", A, "--file", "plan.md"])).code).toBe(0);
+  const edit = (await logState()).messages.at(-1)!;
+  for (const subject of ["Editing complete: other.md", "Editing plan.md"]) expect((await isc(["write", "--job", "demo/j", "--uuid", A, "--tag", "EDIT", "--subject", subject, "control"])).code).toBe(0);
+  await utimes(join(dir, "plan.md"), new Date(T), new Date(T));
+  expect(JSON.parse((await view("--json")).stdout).planChanged).toEqual({ source: "edit", ts: edit.ts, by: A, seq: edit.seq });
+});
+
+test("planChanged falls back to live file time without attributing an editor", async () => {
+  await utimes(join(dir, "plan.md"), new Date(T), new Date(T));
+  const changed = JSON.parse((await view("--json")).stdout).planChanged;
+  expect(changed).toEqual({ source: "file", ts: expect.any(String), format: "iso" }); expect(Date.parse(changed.ts)).toBe(Date.parse(T));
+});
+
+test("planChanged carries the archive member's displayed time, not the archive file's mtime", async () => {
+  await archive(); await utimes(archivePathOf(dir), new Date(), new Date());
+  const changed = JSON.parse((await view("--archive", "--json")).stdout).planChanged;
+  expect(changed).toEqual({ source: "file", format: "tar-listing", ts: (await readArchive(dir)).planFileTime });
+  expect(changed.ts).toMatch(/(?:Dec\s+31|Jan\s+1|1969-12-31|1970-01-01)/);
+});
+
+test("planChanged keeps the recorded edit and later file time as separate evidence", async () => {
+  const edit = { seq: 8, kind: "message", by: A, group: "main", tag: "EDIT", subject: "Editing complete: plan.md", body: "Released." };
+  await writeFile(join(dir, "events.jsonl"), encode(records.slice(0, -1)) + extra(edit) + extra({ seq: 9, kind: "job_close", by: A }));
+  const later = new Date(Date.parse(T) + 60_000); await utimes(join(dir, "plan.md"), later, later);
+  const changed = JSON.parse((await view("--json")).stdout).planChanged;
+  expect(changed).toEqual({ source: "edit", ts: T, by: A, seq: 8, fileTime: { source: "file", ts: expect.any(String), format: "iso" } });
+  expect(Date.parse(changed.fileTime.ts)).toBe(later.getTime());
 });
 
 test.each([
