@@ -12,7 +12,7 @@
  */
 import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { archiveJob, enumerateArchives, type Eligibility, evaluateEligibility, readArchive, removeStaleArchive, restoreJob } from "../core/archive.js";
+import { archiveJob, enumerateArchives, evaluateEligibility, readArchive, removeStaleArchive, restoreJob, withCollision } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
@@ -259,21 +259,6 @@ async function liveJob(resolver: Resolver, p: Parsed): Promise<{ addr: JobAddres
 
 async function pathExists(path: string): Promise<boolean> {
   try { await stat(path); return true; } catch { return false; }
-}
-
-/**
- * §10.2 step 1 makes an existing final archive a hard `VALIDATION` failure, so a job
- * whose archive is already present cannot be archived however terminal and dormant it
- * is. `--check` is a preview of what a mutating run would do (§6.3.12), and reporting
- * such a job as "eligible" would be actively misleading — it would fail immediately.
- */
-async function withCollision(jobDir: string, verdict: Eligibility): Promise<Eligibility> {
-  if (!verdict.eligible) return verdict;
-  const final = archivePathOf(jobDir);
-  if (await pathExists(final)) {
-    return { eligible: false, reason: `a final archive already exists at ${final}` };
-  }
-  return verdict;
 }
 
 const activeOthers = (state: JobState, sessionId: string) =>
@@ -852,7 +837,7 @@ async function cmdReopen(p: Parsed, resolver: Resolver, cfg: ConfigValues): Prom
     const [res] = await job.append(...makers);
     // An existing live copy can be an incomplete archive-removal failure, not a full restore.
     if (restored) await removeStaleArchive(addr.dir, warn);
-    else if (await pathExists(archivePathOf(addr.dir))) warn(`isc: retained existing archive ${archivePathOf(addr.dir)}; this invocation did not establish a complete restore; archive refuses overwrite and an automatic pass can stop here once terminal and dormant; investigate the retained copies before cleanup`);
+    else if (await pathExists(archivePathOf(addr.dir))) warn(`isc: retained existing archive ${archivePathOf(addr.dir)}; this invocation did not establish a complete restore; archive refuses overwrite and automatic batches skip this job while the final archive remains; investigate the retained copies before cleanup`);
     emit(`reopened ${addr.canonical} at seq ${res!.seq}`);
   });
 }

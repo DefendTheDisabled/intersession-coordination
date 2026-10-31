@@ -112,6 +112,21 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
+/**
+ * §10.2 step 1 makes an existing final archive a hard `VALIDATION` failure, so a job
+ * whose archive is already present cannot be archived however terminal and dormant it
+ * is. `--check` is a preview of what a mutating run would do (§6.3.12), and reporting
+ * such a job as "eligible" would be actively misleading — it would fail immediately.
+ */
+export async function withCollision(jobDir: string, verdict: Eligibility): Promise<Eligibility> {
+  if (!verdict.eligible) return verdict;
+  const final = archivePathOf(jobDir);
+  if (await pathExists(final)) {
+    return { eligible: false, reason: `a final archive already exists at ${final}` };
+  }
+  return verdict;
+}
+
 /** Best-effort discard of an unpublished temporary; §10.2 reports the path when cleanup fails. */
 async function discardTemp(temp: string, warn: Warn): Promise<void> {
   try {
@@ -266,7 +281,7 @@ export async function readArchive(jobDir: string): Promise<{ archive: string; st
 export async function removeStaleArchive(jobDir: string, warn: Warn): Promise<void> {
   const archive = archivePathOf(jobDir);
   try { await rm(archive, { force: true }); }
-  catch (err) { warn(`isc: could not remove stale archive ${archive}: ${(err as Error).message}; archive refuses overwrite and an automatic pass can stop here once terminal and dormant; investigate the retained copies before cleanup`); }
+  catch (err) { warn(`isc: could not remove stale archive ${archive}: ${(err as Error).message}; archive refuses overwrite and automatic batches skip this job while the final archive remains; investigate the retained copies before cleanup`); }
 }
 
 /** Archive candidates only; unreadable archives are reported by the caller per item. */

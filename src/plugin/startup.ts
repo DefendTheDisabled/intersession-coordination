@@ -1,7 +1,7 @@
 /** Shared plugin startup — SPEC-ISC §6.1, §9 (creation side), §10.4. */
 import { access, mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { archiveJob, evaluateEligibility } from "../core/archive.js";
+import { archiveJob, evaluateEligibility, withCollision } from "../core/archive.js";
 import { configPath, type IscConfig, loadConfig, renderConfigFile } from "../core/config.js";
 import { IscError } from "../core/errors.js";
 import { tsToInstant } from "../core/model.js";
@@ -50,7 +50,12 @@ export async function initializationArchivePass(cfg: IscConfig, log: (m: string)
     for (const ref of refs) {
       const live = await checkLiveJob(ref.dir);
       if (!live.ok) { log(`isc: skipping invalid job directory ${ref.dir}: ${live.reason}`); continue; }
-      if (!evaluateEligibility(live.state, cfg.archive.minDormantDays).eligible) continue;
+      const eligibility = evaluateEligibility(live.state, cfg.archive.minDormantDays);
+      const verdict = await withCollision(ref.dir, eligibility);
+      if (!verdict.eligible) {
+        if (eligibility.eligible) log(`isc: skipping ${ref.project}/${ref.id}: ${verdict.reason}`);
+        continue;
+      }
       candidates.push({ canonical: `${ref.project}/${ref.id}`, dir: ref.dir, ts: live.state.lastActivityTs ?? "" });
     }
     candidates.sort((a, b) => {

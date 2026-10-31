@@ -8,13 +8,15 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { archiveJob, evaluateEligibility, restoreJob } from "../../src/core/archive.js";
+import { archiveJob, evaluateEligibility, restoreJob, withCollision } from "../../src/core/archive.js";
+import { DEFAULT_VALUES } from "../../src/core/config.js";
 import { IscError } from "../../src/core/errors.js";
 import { commitBoundary, initJobRepo } from "../../src/core/git.js";
 import { nowTs } from "../../src/core/model.js";
 import { archivePathOf, checkLiveJob } from "../../src/core/paths.js";
 import { replay } from "../../src/core/replay.js";
 import { withJobLock } from "../../src/core/store.js";
+import { initializationArchivePass } from "../../src/plugin/startup.js";
 
 const A = "Principal-Opus@proj:ses_a";
 const B = "Principal-GPT@proj:ses_b";
@@ -238,6 +240,14 @@ describe("terminal archive eligibility (§10, AC17)", () => {
 
   test("a clock-skewed future last activity is ineligible", () => {
     expect(evaluateEligibility(replay(terminalLog(-3)), 1).eligible).toBe(false);
+  });
+
+  test("a final archive does not replace an already-ineligible verdict", async () => {
+    const root = await newRoot(), dir = await makeJob(root, openLog(20));
+    await writeArchive(dir, Buffer.from("retained archive"));
+    const verdict = evaluateEligibility(replay(openLog(20)), 1);
+    expect(await withCollision(dir, verdict)).toBe(verdict);
+    expect(verdict.reason).toBe("the job is open");
   });
 });
 
@@ -492,6 +502,44 @@ describe("archive transition gates (§10.2, AC17)", () => {
     expect(await readdir(join(root, "proj"))).toEqual(["_archive"]);
     // The archive predates the lock, so the lock never reaches the archived tree.
     expect((await listMembers(archivePathOf(dir))).some((m) => m.endsWith("/.lock"))).toBe(false);
+  });
+});
+
+describe("initialization archive selection (§10.4)", () => {
+  test("startup skips a retained final archive and archives a later eligible job", async () => {
+    const root = await newRoot();
+    const collision = await makeJob(root, terminalLog(20), "job-a");
+    const archive = await archiveJob(collision, 1, noop);
+    const archiveBefore = await readFile(archive);
+    // Plain restore intentionally retains the final archive and a closed live copy.
+    await restoreJob(collision, noop);
+    const eventsBefore = await readFile(join(collision, "events.jsonl"));
+    const planBefore = await readFile(join(collision, "plan.md"));
+    const entriesBefore = await readdir(collision);
+    const later = await makeJob(root, terminalLog(10), "job-b");
+    const ineligible = await Promise.all([
+      makeJob(root, openLog(30), "open"),
+      makeJob(root, owedLog(30), "owed"),
+      makeJob(root, terminalLog(0), "recent"),
+    ]);
+    const logs: string[] = [];
+    await initializationArchivePass({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays: 1 } }, collect(logs));
+
+    expect(await exists(archivePathOf(later))).toBe(true);
+    expect(await exists(later)).toBe(false);
+    expect(logs).toEqual([
+      `isc: skipping proj/job-a: a final archive already exists at ${archive}`,
+      `isc: archived ${archivePathOf(later)}`,
+    ]);
+    expect((await checkLiveJob(collision)).ok).toBe(true);
+    expect(await readdir(collision)).toEqual(entriesBefore);
+    expect(await readFile(join(collision, "events.jsonl"))).toEqual(eventsBefore);
+    expect(await readFile(join(collision, "plan.md"))).toEqual(planBefore);
+    expect(await readFile(archive)).toEqual(archiveBefore);
+    for (const dir of ineligible) {
+      expect(await exists(dir)).toBe(true);
+      expect(await exists(archivePathOf(dir))).toBe(false);
+    }
   });
 });
 

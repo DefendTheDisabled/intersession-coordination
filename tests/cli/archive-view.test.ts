@@ -165,7 +165,29 @@ test("an existing live copy never authorizes deleting its possibly sole complete
   expect((await isc(["restore", "--job", "demo/j"])).code).toBe(0);
   await rm(join(dir, "user-notes.txt")); // Simulate a prior partially removed live copy.
   const before = await readFile(archivePathOf(dir)), r = await reopen(); expect(r.code).toBe(0); expect(r.stderr).toContain("retained existing archive");
+  expect(r.stderr).toContain("archive refuses overwrite and automatic batches skip this job while the final archive remains");
   expect(await readFile(archivePathOf(dir))).toEqual(before);
+});
+
+test("root-wide archive skips a retained final archive and archives a later eligible job", async () => {
+  expect((await isc(["archive", "--job", "demo/j"])).code).toBe(0);
+  expect((await isc(["restore", "--job", "demo/j"])).code).toBe(0);
+  const liveBefore = await tree(dir), archiveBefore = await readFile(archivePathOf(dir));
+  const later = join(root, "demo", "later");
+  await mkdir(later);
+  await writeFile(join(later, "plan.md"), PLAN);
+  await writeFile(join(later, "events.jsonl"), encode(records.map((e) => ({ ...e, ts: "2026-10-02T00:00:00.000-05:00" }))));
+  const preview = await isc(["archive", "--check"]);
+  expect(preview.code).toBe(0); expect(preview.stderr).toBe("");
+  expect(preview.stdout).toContain(`demo/j: ineligible — a final archive already exists at ${archivePathOf(dir)}`);
+  expect(preview.stdout).toContain("demo/later: eligible — terminal and dormant");
+  const result = await isc(["archive"]);
+  expect(result.code).toBe(0); expect(result.stderr).toBe("");
+  expect(result.stdout).toBe(`archived ${archivePathOf(later)}\n`);
+  expect(await stat(later).catch(() => null)).toBeNull();
+  expect((await readArchive(later)).state.closed).toBe(true);
+  expect(await tree(dir)).toEqual(liveBefore);
+  expect(await readFile(archivePathOf(dir))).toEqual(archiveBefore);
 });
 
 test("reopen refusals write nothing: unknown, queue family, missing/empty/long reason and non-full identity", async () => {
@@ -208,6 +230,7 @@ spyOn(fs,'rm').mockImplementation((path,options)=>String(path)===${JSON.stringif
 await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
   const r = await isc(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], {}, wrapper);
   expect(r.code).toBe(0); expect(r.stdout).toContain("reopened demo/j"); expect(r.stderr).toContain("could not remove stale archive");
+  expect(r.stderr).toContain("archive refuses overwrite and automatic batches skip this job while the final archive remains");
   expect((await logState()).closed).toBe(false); expect((await readArchive(dir)).state.closed).toBe(true);
 });
 
