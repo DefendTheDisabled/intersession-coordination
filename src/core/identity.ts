@@ -16,6 +16,20 @@ export interface Identity {
   participant: Participant;
 }
 
+export const USER_UUID = "user@human:user";
+
+function requireAgentIdentity(value: string): void {
+  if (value === "user" || value.startsWith("user@") || sessionOf(value) === "user")
+    throw fail("VALIDATION", "agent name or session 'user' is reserved for the console (--as-user)");
+}
+
+/** Only the checked console paths use this; a historical colliding identity is not an interrupted post. */
+export function consoleParticipant(state: JobState): Identity | undefined {
+  const participant = state.bySession.get("user");
+  if (participant && participant.by !== USER_UUID) throw fail("VALIDATION", "session 'user' has a different stored identity; investigate before posting as the user");
+  return participant ? { by: USER_UUID, sessionId: "user", participant } : undefined;
+}
+
 export function parseAddressees(raw: string): string[] {
   const values = raw.split(",").map((v) => v.trim());
   if (values.length > 16 || values.some((v) => !isValidUuid(v) && !isValidSession(v)))
@@ -45,6 +59,7 @@ export function requireFullUuid(supplied: string | null | undefined, command: st
   if (supplied == null) {
     throw fail("USAGE", `${command} requires --uuid <agent-name@project-name:session-id>`);
   }
+  requireAgentIdentity(supplied);
   if (!isValidUuid(supplied)) {
     throw fail("VALIDATION", `${command} requires the full ISC UUID <agent@project:session>, not '${supplied}'`, { uuid: supplied });
   }
@@ -72,6 +87,7 @@ export function resolveParticipant(
   if (raw == null || raw.length === 0) {
     throw fail("USAGE", "no participant identity: supply --uuid <uuid|session> or set ISC_SESSION or OPENCODE_SESSION_ID");
   }
+  requireAgentIdentity(raw);
 
   const full = isValidUuid(raw);
   let session: string;
@@ -83,6 +99,7 @@ export function resolveParticipant(
   if (!p) {
     throw fail("NOT_FOUND", `session '${session}' has never joined this job; run 'isc join' first`, { session });
   }
+  requireAgentIdentity(p.by);
   if (full && raw !== p.by) {
     throw fail("VALIDATION", `--uuid '${raw}' is stale: this session's latest join identity is '${p.by}'`, {
       supplied: raw,

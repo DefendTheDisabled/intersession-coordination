@@ -16,7 +16,7 @@ import { archiveJob, enumerateArchives, type Eligibility, evaluateEligibility, r
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
-import { addressedTo, parseAddressees, requireFullUuid, resolveParticipant } from "../core/identity.js";
+import { addressedTo, consoleParticipant, parseAddressees, requireFullUuid, resolveParticipant, USER_UUID } from "../core/identity.js";
 import {
   CLAIM_CLASSES, type ClaimClass, cpLength, type IscEvent, isSafeSeq, isValidGroupValue, isValidJobId, isValidSession, isValidTs, isValidUuid, nowTs, sessionOf, tsToInstant,
 } from "../core/model.js";
@@ -45,11 +45,11 @@ const GLOBAL: Record<string, boolean> = { "--root": true, "--help": false };
 const COMMANDS: Record<string, CmdSpec> = {
   init: { purpose: "Create a job with an empty plan.", flags: { "--job": true, "--uuid": true, "--title": true } },
   join: { purpose: "Register or rejoin, choosing your backlog.", flags: { "--job": true, "--uuid": true, "--groups": true, "--start": true } },
-  write: { purpose: "Post a message. Defaults to group main.", flags: { "--job": true, "--uuid": true, "--tag": true, "--group": true, "--subject": true, "--to": true, "--wake": false }, positional: "<body>" },
+  write: { purpose: "Post to main by default; console-only --as-user defaults to NOTE and never wakes.", flags: { "--job": true, "--uuid": true, "--tag": true, "--group": true, "--subject": true, "--to": true, "--wake": false, "--as-user": false }, positional: "<body>" },
   list: { purpose: "Inspect events without advancing your cursor. --from matches the author's identity, not a sequence; use read --seq A-B for sequences.", flags: { "--job": true, "--uuid": true, "--unread": false, "--group": true, "--from": true, "--tag": true, "--since": true, "--limit": true, "--json": false } },
   read: { purpose: "Consume unread messages, or retrieve selectively.", flags: { "--job": true, "--uuid": true, "--seq": true, "--ids": true, "--group": true, "--no-advance": false, "--json": false } },
   dismiss: { purpose: "Skip messages without reading them; visible to peers.", flags: { "--job": true, "--uuid": true, "--through": true, "--reason": true } },
-  leave: { purpose: "Depart the active roster.", flags: { "--job": true, "--uuid": true } },
+  leave: { purpose: "Depart the active roster; console-only --as-user recovers an interrupted post.", flags: { "--job": true, "--uuid": true, "--as-user": false } },
   status: { purpose: "Report one job, every live job, or --archived jobs under the root.", flags: { "--job": true, "--json": false, "--archived": false } },
   view: { purpose: "Render plan/events as markdown; JSON adds roster; --archive reads in place.", flags: { "--job": true, "--out": true, "--json": false, "--archive": false } },
   watch: { purpose: "Follow events; --new skips the existing history.", flags: { "--job": true, "--group": true, "--new": false } },
@@ -68,11 +68,11 @@ const COMMANDS: Record<string, CmdSpec> = {
 const USAGE_LINES: Record<string, string> = {
   init: "init --job <id|project/id|abs-path> --uuid <agent@project:session> [--title \"…\"]",
   join: "join --job <id|project/id|abs-path> --uuid <agent@project:session> [--groups a,b] [--start now|1|<seq>]",
-  write: "write --job <id|project/id|abs-path> [--uuid <uuid|session>] --tag <TAG> [--group <g>] [--subject \"…\"] [--to <uuid|session>[,…]] [--wake] <body>",
+  write: "write --job <id|project/id|abs-path> [--uuid <uuid|session>] [--tag <TAG>] [--group <g>] [--subject \"…\"] [--to <uuid|session>[,…]] [--wake] [--as-user] [--] <body> (agents require --tag; --as-user forbids --uuid, --wake and non-main groups)",
   list: "list --job <id|project/id|abs-path> [--uuid <uuid|session>] [--unread] [--group <g>] [--from <author-identity-substring>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]",
   read: "read --job <id|project/id|abs-path> [--uuid <uuid|session>] [--seq <a>-<b> | --ids <n,m>] [--group <g>] [--no-advance] [--json]",
   dismiss: "dismiss --job <id|project/id|abs-path> [--uuid <uuid|session>] --through <seq> [--reason \"…\"]",
-  leave: "leave --job <id|project/id|abs-path> [--uuid <uuid|session>]",
+  leave: "leave --job <id|project/id|abs-path> [--uuid <uuid|session> | --as-user]",
   status: "status [--job <id|project/id|abs-path> | --archived] [--json]",
   view: "view --job <id|project/id|abs-path> [--out <file>] [--json] [--archive]",
   watch: "watch --job <id|project/id|abs-path> [--group <g>] [--new]",
@@ -116,6 +116,11 @@ function parseArgs(argv: string[]): Parsed {
 
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i] as string;
+    // Only write transports arbitrary text: keep its body out of flag parsing.
+    if (tok === "--" && command === "write") {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
     if (!tok.startsWith("--")) {
       if (command === null && tok in COMMANDS) command = tok;
       else if (command === null) throw fail("USAGE", `unknown command '${tok}'`);
@@ -124,7 +129,8 @@ function parseArgs(argv: string[]): Parsed {
     }
     const spec = command === null ? GLOBAL : { ...GLOBAL, ...COMMANDS[command]!.flags };
     if (!(tok in spec)) {
-      throw fail("USAGE", `unknown flag '${tok}'${command ? ` for command '${command}'` : ""}`);
+      const hint = command === "write" ? "; put -- before a body that begins with --" : "";
+      throw fail("USAGE", `unknown flag '${tok}'${command ? ` for command '${command}'` : ""}${hint}`);
     }
     if (spec[tok]) {
       const v = argv[i + 1];
@@ -155,6 +161,15 @@ const opt = (p: Parsed, name: string): string | null => {
   return typeof v === "string" ? v : null;
 };
 const has = (p: Parsed, name: string): boolean => p.flags.get(name) === true;
+
+function asConsoleUser(p: Parsed): boolean {
+  if (!has(p, "--as-user")) return false;
+  if (["ISC_SESSION", "OPENCODE_SESSION_ID", "ICM_SESSION_ID"].some((key) => !!process.env[key]))
+    throw fail("VALIDATION", "refused: an agent session is present; --as-user is for the console");
+  if (opt(p, "--uuid") !== null || has(p, "--wake") || (opt(p, "--group") !== null && opt(p, "--group") !== "main"))
+    throw fail("VALIDATION", "--as-user forbids --uuid, --wake and groups other than main");
+  return true;
+}
 
 /** Admission of an agent-supplied value under a CURRENT configured limit (§5.2). */
 function admit(value: string, limit: number, label: string): string {
@@ -374,9 +389,10 @@ async function cmdJoin(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promis
 }
 
 async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
+  const user = asConsoleUser(p);
   const to = opt(p, "--to"), sessions = to === null ? [] : parseAddressees(to);
   if (has(p, "--wake") && to === null) throw fail("USAGE", "--wake requires --to");
-  const tagRaw = need(p, "--tag");
+  const tagRaw = opt(p, "--tag") ?? (user ? "NOTE" : need(p, "--tag"));
   const group = opt(p, "--group") ?? "main";
   const subject = opt(p, "--subject");
   const body = p.positionals.join(" ");
@@ -392,14 +408,22 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   }
 
   const { addr } = await liveJob(resolver, p);
+  if (user && addr.project === "global" && QUEUE_ID.test(addr.id)) throw fail("VALIDATION", "--as-user cannot post to queue-family jobs");
   const written = await withJobLock(addr.dir, warn, async (job) => {
     if (job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed and rejects writes`, { job: addr.canonical });
-    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true, process.env.OPENCODE_SESSION_ID);
+    const me = user ? consoleParticipant(job.state) ?? { by: USER_UUID, sessionId: "user" }
+      : resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true, process.env.OPENCODE_SESSION_ID);
     const addressees = addressedTo(job.state, sessions, me.sessionId, group);
-    const [res] = await job.append((seq) => ({
+    const makers: Parameters<LockedJob["append"]> = [];
+    if (user && !job.state.bySession.get("user")?.active)
+      makers.push((seq) => ({ seq, kind: "join", ts: nowTs(), by: USER_UUID, groups: ["main"], start_at: seq }));
+    const messageIndex = makers.length;
+    makers.push((seq) => ({
       seq, kind: "message", ts: nowTs(), by: me.by, group, tag,
       ...(subject !== null ? { subject } : {}), body, ...(to !== null ? { to: addressees.map((x) => x.by) } : {}),
     }));
+    if (user) makers.push((seq) => ({ seq, kind: "leave", ts: nowTs(), by: USER_UUID }));
+    const res = (await job.append(...makers))[messageIndex]!;
     const recipients = activeOthers(job.state, me.sessionId).filter((x) => x.groups.includes(group)).length;
     emit(`wrote seq ${res!.seq} (file line ${res!.line}) to ${addr.canonical}`);
     emit(`unread for ${recipients} other active participant(s)`);
@@ -413,7 +437,8 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   }
   for (const x of written.addressees) {
     const state = has(p, "--wake") ? outcomes.filter((s) => s.startsWith(`${x.by}: `)).map((s) => s.slice(x.by.length + 2)).join("; ")
-      : "host state not checked (add --wake to check and wake)";
+      : user ? "host state not checked (user posts do not wake)"
+      : x.by === USER_UUID ? "host state not checked (console user; no agent to wake)" : "host state not checked (add --wake to check and wake)";
     emit(`${x.by}: ${x.active ? "in job" : `left at ${x.lastRecordTs}`}; last ISC record ${x.lastRecordTs.slice(11, 16)}; ${state}`);
   }
 }
@@ -567,9 +592,12 @@ async function cmdDismiss(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
 }
 
 async function cmdLeave(p: Parsed, resolver: Resolver): Promise<void> {
+  const user = asConsoleUser(p);
   const { addr } = await liveJob(resolver, p);
   await withJobLock(addr.dir, warn, async (job) => {
-    const me = resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, false, process.env.OPENCODE_SESSION_ID);
+    const me = user ? consoleParticipant(job.state)
+      : resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, false, process.env.OPENCODE_SESSION_ID);
+    if (!me) throw fail("NOT_FOUND", "user has never joined this job; no console post to recover");
     if (ownClaim(job.state, me.sessionId)) throw fail("LOCKED", `open machine claim; run isc release --job ${addr.canonical} before leaving`);
     if (!me.participant.active) {
       emit(`already departed; nothing appended`);
@@ -1155,8 +1183,11 @@ async function main(argv: string[]): Promise<number> {
   // --help is universal and non-operational: it short-circuits before configuration
   // loading, root/job resolution, identity lookup, and every filesystem access, and
   // other operational arguments supplied alongside it are neither validated nor run.
-  if (argv.includes("--help")) {
-    const token = argv.find((a) => !a.startsWith("--"));
+  const token = argv.find((a, i) => !a.startsWith("--") && argv[i - 1] !== "--root");
+  // A write body may spell --help; every other command keeps universal help.
+  const separator = token === "write" ? argv.indexOf("--") : -1;
+  const controlArgs = separator < 0 ? argv : argv.slice(0, separator);
+  if (controlArgs.includes("--help")) {
     // §6.3 exempts operational arguments only for a RECOGNIZED command's help form.
     // An unknown command is still an unknown command.
     if (token !== undefined && !(token in COMMANDS)) throw fail("USAGE", `unknown command '${token}'`);

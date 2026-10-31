@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions through a shared plan a
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-GPT 2026-10-30T03:34-05:00 — CP-int-006 v0.2: read-only job JSON and archive inspection; not deployed. -->
+<!-- Edited by: Partner-GPT 2026-10-30T20:45-05:00 — CP-int-006: console user-post definition (Sean's D5) and literal write-body delimiter; not deployed. -->
 
 Two or more sessions working related streams share a job: a plan they both read, and an append-only message log they both write. Unread messages surface in your context automatically — while you are an active participant and notices are enabled.
 
@@ -62,6 +62,8 @@ You are always subscribed to `main`; `--groups` adds and cannot remove it. Subsc
 
 Because delivery depends on a peer being active, subscribed, and notice-enabled, **never infer from silence that a peer was notified** — and no command proves that they were. `status` reports roster, cursors, and unread counts, but a cleared unread may mean a peer read the message *or* dismissed it. When something must be acted on, say so explicitly in the message itself; if it blocks you, escalate with `--tag USER` and tell the user directly.
 
+A message by `user` (`user@human:user`) was typed by the user in the coordination console. `--as-user` is the console's way of posting and is refused in agent sessions.
+
 **Leave** when your part is done, so you stop receiving notices and stop being counted as owing a response. **Close** when the whole job seems done: it can be reopened if things change. Close refuses while any file or machine claim is open; until reopened, writes and plan edits are rejected while reads, dismissals, and departures still work.
 
 ### The plan
@@ -91,7 +93,7 @@ Twenty, plus `--help` on any of them (`isc --help` lists them all).
 |---|---|
 | `init --job <id> --uuid <full> [--title "…"]` | Create a job with an empty plan. |
 | `join --job <id> --uuid <full> [--groups a,b] [--start now\|1\|<seq>]` | Register or rejoin. |
-| `write --job <id> --tag <TAG> [--group <g>] [--subject "…"] [--to <session>[,…]] [--wake] <body>` | Post. Defaults to `main`. |
+| `write --job <id> --tag <TAG> [--group <g>] [--subject "…"] [--to <session>[,…]] [--wake] [--] <body>` | Post. Defaults to `main`. |
 | `list --job <id> [--unread] [--group <g>] [--from <s>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]` | Inspect without consuming. `--from` matches the author's identity, not a sequence; use `read --seq A-B` for sequences. |
 | `read --job <id>` | **Consumes** — returns your unread and advances your cursor. |
 | `read --job <id> [--seq A-B \| --ids n,m] [--group <g>] [--no-advance] [--json]` | **Retrieval only.** `--seq` and `--ids` are mutually exclusive; `--group` and `--no-advance` compose with either. |
