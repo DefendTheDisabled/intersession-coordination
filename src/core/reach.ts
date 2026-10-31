@@ -2,6 +2,7 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { InterlinkConfig } from "./config.js";
+import { USER_UUID } from "./identity.js";
 import { agentOf, cpSlice, type IscEvent, isValidSession, sessionOf } from "./model.js";
 import { capSummary, normalizeLine, summarize } from "../plugin/notice.js";
 
@@ -138,7 +139,7 @@ function pointerDescription(p: Pointer): string {
   let row = `ISC machine queue · ${p.kind === "turn" ? "your turn" : "check hold"} · ${job}#${p.claim}`;
   if (p.kind === "message") {
     const m = p.message!, [agent, project] = m.by.slice(0, m.by.indexOf(":")).split("@");
-    row = `ISC notice · ${label(m.tag!, 16)} from ${label(agent!)}@${label(project!)} · ${job}#${m.seq} · ${summarize(m, 60)}`;
+    row = `ISC notice · ${label(m.tag!, 16)} from ${m.by === USER_UUID ? "user" : `${label(agent!)}@${label(project!)}`} · ${job}#${m.seq} · ${summarize(m, 60)}`;
   }
   // This compact display label may elide an ID; the pointer itself keeps exact job/sequence.
   return capSummary(row, 160);
@@ -173,7 +174,7 @@ export function renderPointer(routes: Route[], p: Pointer): string {
     let body: string;
     if (p.kind === "message") {
       const from = p.message!.by.slice(0, p.message!.by.indexOf(":")), [agent, project] = from.split("@");
-      const attribution = `a ${label(p.message!.tag!, 16)} from ${label(agent!)}@${label(project!)}`;
+      const attribution = `a ${label(p.message!.tag!, 16)} from ${p.message!.by === USER_UUID ? "user" : `${label(agent!)}@${label(project!)}`}`;
       const alsoYou = routes.some((r) => r.source[0]!.session === target.session) ? "you and " : "";
       const recipients = `${alsoYou}${described}`;
       body = own ? `${attribution} is for you: ${subject}. Read it: \`isc read --job ${p.job} --ids ${p.message!.seq}\``
@@ -199,8 +200,8 @@ export function renderPointer(routes: Route[], p: Pointer): string {
   return line;
 }
 
-function activity(s: ReachSession, senderChain?: Chain, api?: string): string {
-  const attention = "; for earlier attention address the Principal if joined, or tell Sean (--tag USER)";
+function activity(s: ReachSession, senderChain?: Chain, api?: string, consoleUser = false): string {
+  const attention = consoleUser ? "" : "; for earlier attention address the Principal if joined, or tell Sean (--tag USER)";
   if (classification(s) === "yielded") return `waiting on its subagents (idle since ${time(s.idleSince)}): reads it when one of them returns${attention}`;
   let out = s.activity?.tools.map((t) =>
     `running ${normalizeLine(t.name)} since ${time(t.sinceMs)}${t.basis === "step" ? " (step began)" : ""}`).join("; ")
@@ -219,21 +220,24 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
   const reports: string[] = [], groups = new Map<string, Route[]>();
   const context = new Map<string, string>();
   let senderChain: Chain | undefined;
-  const callers = async () => senderChain ??= sender ? await reach.chain(sender, deadline) : unknownChain("sender session unknown");
+  const consoleUser = sender === "user" && pointer.kind === "message" && pointer.message?.by === USER_UUID;
+  // The reserved console user is known to have no agent callers; null is still unknown.
+  const callers = async () => senderChain ??= consoleUser ? { complete: true, sessions: [] }
+    : sender ? await reach.chain(sender, deadline) : unknownChain("sender session unknown");
   const report = (a: ReachAddressee, detail: string) => {
     const doing = context.has(a.by) ? `${context.get(a.by)}; ` : "";
-    const escalate = /^(not delivered:|admission unknown)/.test(detail) ? "; if this blocks you, tell Sean (--tag USER)" : "";
+    const escalate = !consoleUser && /^(not delivered:|admission unknown)/.test(detail) ? "; if this blocks you, tell Sean (--tag USER)" : "";
     reports.push(`${a.by}: ${doing}${detail}${escalate}`);
   };
   for (const a of addressees) {
     const chain = await reach.chain(sessionOf(a.by), deadline), s = chain.sessions[0];
     if (!chain.complete || !s || classification(s) === "unknown") {
-      report(a, `not delivered: ${chain.reason ?? "state unknown or incomplete chain"}${s?.activity ? `; ${activity(s)}` : ""}`); continue;
+      report(a, `not delivered: ${chain.reason ?? "state unknown or incomplete chain"}${s?.activity ? `; ${activity(s, undefined, undefined, consoleUser)}` : ""}`); continue;
     }
     const state = classification(s);
     if (state === "running") {
       const needsCallers = (s.activity?.task && !s.activity.task.background) || reach.config?.api === "v2";
-      const doing = activity(s, needsCallers ? await callers() : senderChain, reach.config?.api);
+      const doing = activity(s, needsCallers ? await callers() : senderChain, reach.config?.api, consoleUser);
       context.set(a.by, doing);
       if (a.active) { report(a, "sees it in its ISC notice at its next step"); continue; }
     }
@@ -261,10 +265,10 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
     const result = line.length <= 800 ? await reach.deliver(target, line, first.mode, deadline, pointerDescription(pointer)) : { result: "failed", detail: "pointer exceeds 800 characters" } as Delivery;
     for (const r of routes) report(r.addressee, result.result === "delivered"
       ? first.mode === "turn" ? classification(first.target) === "running"
-        ? `pointer admitted with running root ${target}${context.has(r.addressee.by) ? "" : `: ${activity(first.target, senderChain, reach.config?.api)}`}`
+        ? `pointer admitted with running root ${target}${context.has(r.addressee.by) ? "" : `: ${activity(first.target, senderChain, reach.config?.api, consoleUser)}`}`
         : `idle since ${time(r.source[0]!.idleSince)}; woke root ${target}`
         : context.has(r.addressee.by) ? "pointer stored with it"
-          : `idle since ${time(r.source[0]!.idleSince)}; pointer stored with ${target}: ${activity(first.target, senderChain, reach.config?.api)}`
+          : `idle since ${time(r.source[0]!.idleSince)}; pointer stored with ${target}: ${activity(first.target, senderChain, reach.config?.api, consoleUser)}`
       : result.result === "unknown"
         ? `admission unknown${result.messageId ? ` (message ${result.messageId})` : ""}: do not resend; ${result.detail.replace(/^admission unknown: do not resend; /, "")}`
         : `not delivered: ${result.result} ${result.detail}${result.messageId ? `; message ${result.messageId}` : ""}`);

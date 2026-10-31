@@ -30,10 +30,10 @@ export function consoleParticipant(state: JobState): Identity | undefined {
   return participant ? { by: USER_UUID, sessionId: "user", participant } : undefined;
 }
 
-export function parseAddressees(raw: string): string[] {
+export function parseAddressees(raw: string, flag = "--to"): string[] {
   const values = raw.split(",").map((v) => v.trim());
   if (values.length > 16 || values.some((v) => !isValidUuid(v) && !isValidSession(v)))
-    throw fail("VALIDATION", "--to requires 1..16 full ISC UUIDs or session IDs");
+    throw fail("VALIDATION", `${flag} requires 1..16 full ISC UUIDs or session IDs`);
   return [...new Set(values.map((v) => isValidUuid(v) ? sessionOf(v) : v))];
 }
 

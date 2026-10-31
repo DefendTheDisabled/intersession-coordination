@@ -69,7 +69,7 @@ test("a console post is one triplet, enters peers' unread, addresses latest join
   const status = JSON.parse((await isc(["status", "--job", "demo/j", "--json"])).stdout);
   expect(status.participants.map((p: { by: string }) => p.by)).toEqual([A, B]);
   expect(r.stdout).toContain("wrote seq 5 (file line 5)"); expect(r.stdout).toContain("unread for 2 other active participant(s)");
-  expect(r.stdout).toContain(`${B}: in job`); expect(r.stdout).toContain("user posts do not wake"); expect(r.stdout).not.toContain("add --wake");
+  expect(r.stdout).toContain(`${B}: in job`); expect(r.stdout).toContain("wake not requested"); expect(r.stdout).not.toContain("add --wake");
   const notice = renderNotice([{ canonical: "demo/j", closed: false, lastActivity: st.lastActivityTs!, unread: unreadFor(st, st.bySession.get("ses_a")!) }], { enabled: true, maxItems: 5, maxSubjectChars: 80 });
   expect(notice).toContain("user NOTE"); expect(notice).not.toContain(U);
   expect((await post(["--tag", "answer", "--group", "main", "--subject", "Subject"], "")).code).toBe(0);
@@ -84,12 +84,13 @@ for (const key of ["ISC_SESSION", "OPENCODE_SESSION_ID", "ICM_SESSION_ID"]) test
 });
 
 test("console flag, body, tag, subject and addressee failures append no enrollment prefix", async () => {
-  for (const flags of [["--uuid", A], ["--uuid", ""], ["--wake"], ["--group", "build"], ["--tag", ""], ["--tag", "x".repeat(33)],
+  for (const flags of [["--uuid", A], ["--uuid", ""], ["--group", "build"], ["--tag", ""], ["--tag", "x".repeat(33)],
     ["--to", ""], ["--to", "ses_unknown"], ["--to", "user"], ["--to", Array(17).fill("ses_b").join(",")], ["--subject", "x".repeat(201)]])
     await refusal(["write", "--job", "demo/j", "--as-user", ...flags, "body"]);
   await refusal(["write", "--job", "demo/j", "--as-user", "🧭".repeat(8001)]);
   await refusal(["write", "--job", "demo/j", "--as-user", ""]);
   await refusal(["write", "--job", "demo/j", "--as-user"], {}, 2);
+  await refusal(["write", "--job", "demo/j", "--as-user", "--wake", "body"], {}, 2, "--wake requires --to");
   await refusal(["leave", "--job", "demo/j", "--as-user", "--uuid", A]);
   await refusal(["write", "--job", "demo/j", "--uuid", A, "body"], {}, 2);
 });

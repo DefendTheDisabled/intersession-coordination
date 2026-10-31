@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions through a shared plan a
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-GPT 2026-10-30T20:45-05:00 — CP-int-006: console user-post definition (Sean's D5) and literal write-body delimiter; not deployed. -->
+<!-- Edited by: Partner-GPT 2026-10-31T01:17-05:00 — CP-int-006 D6: optional wake selection and console-user waking; descriptive wording; not deployed. -->
 
 Two or more sessions working related streams share a job: a plan they both read, and an append-only message log they both write. Unread messages surface in your context automatically — while you are an active participant and notices are enabled.
 
@@ -62,7 +62,7 @@ You are always subscribed to `main`; `--groups` adds and cannot remove it. Subsc
 
 Because delivery depends on a peer being active, subscribed, and notice-enabled, **never infer from silence that a peer was notified** — and no command proves that they were. `status` reports roster, cursors, and unread counts, but a cleared unread may mean a peer read the message *or* dismissed it. When something must be acted on, say so explicitly in the message itself; if it blocks you, escalate with `--tag USER` and tell the user directly.
 
-A message by `user` (`user@human:user`) was typed by the user in the coordination console. `--as-user` is the console's way of posting and is refused in agent sessions.
+A message by `user` (`user@human:user`) was typed by the user in the coordination console. `--as-user` is the console's way of posting, can request `--wake`, and is refused in agent sessions.
 
 **Leave** when your part is done, so you stop receiving notices and stop being counted as owing a response. **Close** when the whole job seems done: it can be reopened if things change. Close refuses while any file or machine claim is open; until reopened, writes and plan edits are rejected while reads, dismissals, and departures still work.
 
@@ -93,7 +93,7 @@ Twenty, plus `--help` on any of them (`isc --help` lists them all).
 |---|---|
 | `init --job <id> --uuid <full> [--title "…"]` | Create a job with an empty plan. |
 | `join --job <id> --uuid <full> [--groups a,b] [--start now\|1\|<seq>]` | Register or rejoin. |
-| `write --job <id> --tag <TAG> [--group <g>] [--subject "…"] [--to <session>[,…]] [--wake] [--] <body>` | Post. Defaults to `main`. |
+| `write --job <id> --tag <TAG> [--group <g>] [--subject "…"] [--to <session>[,…]] [--wake [<list>]] [--] <body>` | Post. Defaults to `main`. |
 | `list --job <id> [--unread] [--group <g>] [--from <s>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]` | Inspect without consuming. `--from` matches the author's identity, not a sequence; use `read --seq A-B` for sequences. |
 | `read --job <id>` | **Consumes** — returns your unread and advances your cursor. |
 | `read --job <id> [--seq A-B \| --ids n,m] [--group <g>] [--no-advance] [--json]` | **Retrieval only.** `--seq` and `--ids` are mutually exclusive; `--group` and `--no-advance` compose with either. |
@@ -129,7 +129,7 @@ Tags describe the message's purpose; `--to` names its addressees. A `BLOCKED` ad
 ## Directing a message, and waking
 
 Address sessions that must act with `--to <session>[,…]` (full ISC UUIDs also work). Each must have joined and be subscribed to the group; `main` reaches everyone. Addressing marks a message, without changing who receives it.
-Read the report: plain `--to` does not check whether the addressee is running. If an unreachable addressee blocks you, tell Sean (`--tag USER`).
+Read the report: plain `--to` does not check whether the addressee is running; `--wake <list> -- <body>` wakes only those addressees. If an unreachable addressee blocks you, tell Sean (`--tag USER`).
 Add `--wake` only when the addressee must act and is not expected to look soon: an addressed NEED, BLOCKED, the ANSWER to a NEED, or USER. Never for STATUS, ACK or notes. Wake only agents still working the job with you, whose attention the message needs now: you are the filter that decides a message needs a notification. Do not wake again for the same message; wait for a reply or check `status --job`. If no reply comes and it matters, tell Sean (`--tag USER`).
 When your part of a job is done, `leave` it, so that no one addresses or wakes you for it.
 `--wake`, ISC's queue lines and its registration at `join` and `hold` are ISC's acts, allowed wherever ISC use is allowed. A director that wants a subagent not to wake others says "no ISC wakes".

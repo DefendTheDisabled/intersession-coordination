@@ -35,8 +35,8 @@ import { type LockedJob, withJobLock } from "../core/store.js";
 
 interface CmdSpec {
   purpose: string;
-  /** Flag name → whether it takes an argument. */
-  flags: Record<string, boolean>;
+  /** Flag name → required, boolean, or optional argument. */
+  flags: Record<string, boolean | "optional">;
   positional?: string;
 }
 
@@ -45,7 +45,7 @@ const GLOBAL: Record<string, boolean> = { "--root": true, "--help": false };
 const COMMANDS: Record<string, CmdSpec> = {
   init: { purpose: "Create a job with an empty plan.", flags: { "--job": true, "--uuid": true, "--title": true } },
   join: { purpose: "Register or rejoin, choosing your backlog.", flags: { "--job": true, "--uuid": true, "--groups": true, "--start": true } },
-  write: { purpose: "Post to main by default; console-only --as-user defaults to NOTE and never wakes.", flags: { "--job": true, "--uuid": true, "--tag": true, "--group": true, "--subject": true, "--to": true, "--wake": false, "--as-user": false }, positional: "<body>" },
+  write: { purpose: "Post to main by default; --wake optionally selects addressees; console-only --as-user defaults to NOTE.", flags: { "--job": true, "--uuid": true, "--tag": true, "--group": true, "--subject": true, "--to": true, "--wake": "optional", "--as-user": false }, positional: "<body>" },
   list: { purpose: "Inspect events without advancing your cursor. --from matches the author's identity, not a sequence; use read --seq A-B for sequences.", flags: { "--job": true, "--uuid": true, "--unread": false, "--group": true, "--from": true, "--tag": true, "--since": true, "--limit": true, "--json": false } },
   read: { purpose: "Consume unread messages, or retrieve selectively.", flags: { "--job": true, "--uuid": true, "--seq": true, "--ids": true, "--group": true, "--no-advance": false, "--json": false } },
   dismiss: { purpose: "Skip messages without reading them; visible to peers.", flags: { "--job": true, "--uuid": true, "--through": true, "--reason": true } },
@@ -68,7 +68,7 @@ const COMMANDS: Record<string, CmdSpec> = {
 const USAGE_LINES: Record<string, string> = {
   init: "init --job <id|project/id|abs-path> --uuid <agent@project:session> [--title \"…\"]",
   join: "join --job <id|project/id|abs-path> --uuid <agent@project:session> [--groups a,b] [--start now|1|<seq>]",
-  write: "write --job <id|project/id|abs-path> [--uuid <uuid|session>] [--tag <TAG>] [--group <g>] [--subject \"…\"] [--to <uuid|session>[,…]] [--wake] [--as-user] [--] <body> (agents require --tag; --as-user forbids --uuid, --wake and non-main groups)",
+  write: "write --job <id|project/id|abs-path> [--uuid <uuid|session>] [--tag <TAG>] [--group <g>] [--subject \"…\"] [--to <uuid|session>[,…]] [--wake [<uuid|session>[,…]]] [--as-user] [--] <body> (agents require --tag; --as-user forbids --uuid and non-main groups)",
   list: "list --job <id|project/id|abs-path> [--uuid <uuid|session>] [--unread] [--group <g>] [--from <author-identity-substring>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]",
   read: "read --job <id|project/id|abs-path> [--uuid <uuid|session>] [--seq <a>-<b> | --ids <n,m>] [--group <g>] [--no-advance] [--json]",
   dismiss: "dismiss --job <id|project/id|abs-path> [--uuid <uuid|session>] --through <seq> [--reason \"…\"]",
@@ -132,7 +132,20 @@ function parseArgs(argv: string[]): Parsed {
       const hint = command === "write" ? "; put -- before a body that begins with --" : "";
       throw fail("USAGE", `unknown flag '${tok}'${command ? ` for command '${command}'` : ""}${hint}`);
     }
-    if (spec[tok]) {
+    if (spec[tok] === "optional") {
+      if (flags.has(tok)) throw fail("USAGE", "give --wake once; separate selected addressees with commas");
+      // Preserve an only body token after old boolean --wake. A delimiter or
+      // separate positional distinguishes the new list; flags never become its value.
+      let separateBody = positionals.length > 0;
+      for (let j = i + 2; !separateBody && j < argv.length; j++) {
+        const next = argv[j]!;
+        if (next === "--" || !next.startsWith("--")) separateBody = true;
+        else if (spec[next] === true) j++;
+      }
+      const value = argv[i + 1];
+      if (value !== undefined && !value.startsWith("--") && separateBody) { flags.set(tok, value); i++; }
+      else flags.set(tok, true);
+    } else if (spec[tok]) {
       const v = argv[i + 1];
       if (v === undefined || v.startsWith("--")) throw fail("USAGE", `flag '${tok}' requires an argument`);
       flags.set(tok, v);
@@ -160,14 +173,14 @@ const opt = (p: Parsed, name: string): string | null => {
   const v = p.flags.get(name);
   return typeof v === "string" ? v : null;
 };
-const has = (p: Parsed, name: string): boolean => p.flags.get(name) === true;
+const has = (p: Parsed, name: string): boolean => p.flags.has(name);
 
 function asConsoleUser(p: Parsed): boolean {
   if (!has(p, "--as-user")) return false;
   if (["ISC_SESSION", "OPENCODE_SESSION_ID", "ICM_SESSION_ID"].some((key) => !!process.env[key]))
     throw fail("VALIDATION", "refused: an agent session is present; --as-user is for the console");
-  if (opt(p, "--uuid") !== null || has(p, "--wake") || (opt(p, "--group") !== null && opt(p, "--group") !== "main"))
-    throw fail("VALIDATION", "--as-user forbids --uuid, --wake and groups other than main");
+  if (opt(p, "--uuid") !== null || (opt(p, "--group") !== null && opt(p, "--group") !== "main"))
+    throw fail("VALIDATION", "--as-user forbids --uuid and groups other than main");
   return true;
 }
 
@@ -208,7 +221,7 @@ function printHelp(command: string | null): void {
   emit(`  isc [--root <abs>] ${USAGE_LINES[command]}`);
   emit("");
   emit("Flags:");
-  for (const [flag, takesValue] of Object.entries(spec.flags)) emit(`  ${flag}${takesValue ? " <value>" : ""}`);
+  for (const [flag, takesValue] of Object.entries(spec.flags)) emit(`  ${flag}${takesValue === "optional" ? " [<value>]" : takesValue ? " <value>" : ""}`);
   if (spec.positional) emit(`  ${spec.positional}`);
   emit("  --root <abs>");
   emit("  --help");
@@ -392,6 +405,8 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   const user = asConsoleUser(p);
   const to = opt(p, "--to"), sessions = to === null ? [] : parseAddressees(to);
   if (has(p, "--wake") && to === null) throw fail("USAGE", "--wake requires --to");
+  const wakeList = opt(p, "--wake"), waking = wakeList === null ? sessions : parseAddressees(wakeList, "--wake");
+  if (waking.some((s) => !sessions.includes(s))) throw fail("USAGE", "every --wake entry must also be in --to; separate the list from the body with --");
   const tagRaw = opt(p, "--tag") ?? (user ? "NOTE" : need(p, "--tag"));
   const group = opt(p, "--group") ?? "main";
   const subject = opt(p, "--subject");
@@ -429,15 +444,19 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
     emit(`unread for ${recipients} other active participant(s)`);
     return { addressees, sender: me.sessionId, message: job.state.messages.find((m) => m.seq === res!.seq)! };
   });
+  const selected = written.addressees.filter((x) => waking.includes(sessionOf(x.by)));
+  if (user) for (const x of written.addressees)
+    emit(`${x.by}: ${x.active ? "in job" : `left at ${x.lastRecordTs}`}; last ISC record ${x.lastRecordTs.slice(11, 16)}; ${has(p, "--wake") && selected.includes(x) ? "wake requested" : "host state not checked (wake not requested)"}`);
   let outcomes: string[] = [];
   if (has(p, "--wake")) {
     process.stdout.write(out.splice(0).join("")); // The committed write survives a later shell timeout.
-    try { outcomes = await routePointers(new Reach(cfg.interlink), written.addressees, written.sender, { kind: "message", job: addr.canonical, message: written.message }); }
-    catch (e) { outcomes = written.addressees.map((x) => `${x.by}: wake failed: ${String(e)}; if this blocks you, tell Sean (--tag USER)`); }
+    try { outcomes = await routePointers(new Reach(cfg.interlink), selected, written.sender, { kind: "message", job: addr.canonical, message: written.message }); }
+    catch (e) { outcomes = selected.map((x) => `${x.by}: wake failed: ${String(e)}${user ? "" : "; if this blocks you, tell Sean (--tag USER)"}`); }
   }
+  if (user) { for (const outcome of outcomes) emit(outcome); return; }
   for (const x of written.addressees) {
-    const state = has(p, "--wake") ? outcomes.filter((s) => s.startsWith(`${x.by}: `)).map((s) => s.slice(x.by.length + 2)).join("; ")
-      : user ? "host state not checked (user posts do not wake)"
+    const state = has(p, "--wake") && selected.includes(x) ? outcomes.filter((s) => s.startsWith(`${x.by}: `)).map((s) => s.slice(x.by.length + 2)).join("; ")
+      : has(p, "--wake") ? "host state not checked (not selected for wake)"
       : x.by === USER_UUID ? "host state not checked (console user; no agent to wake)" : "host state not checked (add --wake to check and wake)";
     emit(`${x.by}: ${x.active ? "in job" : `left at ${x.lastRecordTs}`}; last ISC record ${x.lastRecordTs.slice(11, 16)}; ${state}`);
   }
