@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions through a shared plan a
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-GPT 2026-10-31T01:17-05:00 — CP-int-006 D6: optional wake selection and console-user waking; descriptive wording; not deployed. -->
+<!-- Edited by: Partner-GPT 2026-10-31T15:38-05:00 — clarify list's author-substring filter and non-consuming sequence-range alternative; not deployed. -->
 
 Two or more sessions working related streams share a job: a plan they both read, and an append-only message log they both write. Unread messages surface in your context automatically — while you are an active participant and notices are enabled.
 
@@ -94,7 +94,7 @@ Twenty, plus `--help` on any of them (`isc --help` lists them all).
 | `init --job <id> --uuid <full> [--title "…"]` | Create a job with an empty plan. |
 | `join --job <id> --uuid <full> [--groups a,b] [--start now\|1\|<seq>]` | Register or rejoin. |
 | `write --job <id> --tag <TAG> [--group <g>] [--subject "…"] [--to <session>[,…]] [--wake [<list>]] [--] <body>` | Post. Defaults to `main`. |
-| `list --job <id> [--unread] [--group <g>] [--from <s>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]` | Inspect without consuming. `--from` matches the author's identity, not a sequence; use `read --seq A-B` for sequences. |
+| `list --job <id> [--unread] [--group <g>] [--from <author>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]` | Inspect without consuming. `--from` filters author UUID substrings; sequence ranges use `read --seq A-B --no-advance`. |
 | `read --job <id>` | **Consumes** — returns your unread and advances your cursor. |
 | `read --job <id> [--seq A-B \| --ids n,m] [--group <g>] [--no-advance] [--json]` | **Retrieval only.** `--seq` and `--ids` are mutually exclusive; `--group` and `--no-advance` compose with either. |
 | `dismiss --job <id> --through <seq> [--reason "…"]` | Skip without reading. Visible to peers. |

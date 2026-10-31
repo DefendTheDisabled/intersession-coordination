@@ -46,7 +46,7 @@ const COMMANDS: Record<string, CmdSpec> = {
   init: { purpose: "Create a job with an empty plan.", flags: { "--job": true, "--uuid": true, "--title": true } },
   join: { purpose: "Register or rejoin, choosing your backlog.", flags: { "--job": true, "--uuid": true, "--groups": true, "--start": true } },
   write: { purpose: "Post to main by default; --wake optionally selects addressees; console-only --as-user defaults to NOTE.", flags: { "--job": true, "--uuid": true, "--tag": true, "--group": true, "--subject": true, "--to": true, "--wake": "optional", "--as-user": false }, positional: "<body>" },
-  list: { purpose: "Inspect events without advancing your cursor. --from matches the author's identity, not a sequence; use read --seq A-B for sequences.", flags: { "--job": true, "--uuid": true, "--unread": false, "--group": true, "--from": true, "--tag": true, "--since": true, "--limit": true, "--json": false } },
+  list: { purpose: "Inspect events without advancing your cursor. --from matches an author UUID substring, not a sequence; use read --seq A-B --no-advance for sequence ranges.", flags: { "--job": true, "--uuid": true, "--unread": false, "--group": true, "--from": true, "--tag": true, "--since": true, "--limit": true, "--json": false } },
   read: { purpose: "Consume unread messages, or retrieve selectively.", flags: { "--job": true, "--uuid": true, "--seq": true, "--ids": true, "--group": true, "--no-advance": false, "--json": false } },
   dismiss: { purpose: "Skip messages without reading them; visible to peers.", flags: { "--job": true, "--uuid": true, "--through": true, "--reason": true } },
   leave: { purpose: "Depart the active roster; console-only --as-user recovers an interrupted post.", flags: { "--job": true, "--uuid": true, "--as-user": false } },
@@ -69,7 +69,7 @@ const USAGE_LINES: Record<string, string> = {
   init: "init --job <id|project/id|abs-path> --uuid <agent@project:session> [--title \"…\"]",
   join: "join --job <id|project/id|abs-path> --uuid <agent@project:session> [--groups a,b] [--start now|1|<seq>]",
   write: "write --job <id|project/id|abs-path> [--uuid <uuid|session>] [--tag <TAG>] [--group <g>] [--subject \"…\"] [--to <uuid|session>[,…]] [--wake [<uuid|session>[,…]]] [--as-user] [--] <body> (agents require --tag; --as-user forbids --uuid and non-main groups)",
-  list: "list --job <id|project/id|abs-path> [--uuid <uuid|session>] [--unread] [--group <g>] [--from <author-identity-substring>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]",
+  list: "list --job <id|project/id|abs-path> [--uuid <uuid|session>] [--unread] [--group <g>] [--from <author>] [--tag <T>] [--since <ts>] [--limit <n>] [--json]",
   read: "read --job <id|project/id|abs-path> [--uuid <uuid|session>] [--seq <a>-<b> | --ids <n,m>] [--group <g>] [--no-advance] [--json]",
   dismiss: "dismiss --job <id|project/id|abs-path> [--uuid <uuid|session>] --through <seq> [--reason \"…\"]",
   leave: "leave --job <id|project/id|abs-path> [--uuid <uuid|session> | --as-user]",
@@ -487,6 +487,7 @@ async function cmdList(p: Parsed, resolver: Resolver): Promise<void> {
   if (since !== null) { const cut = tsToInstant(since); events = events.filter((e) => tsToInstant(e.ts) >= cut); }
   if (limitRaw !== null) events = events.slice(-intArg(limitRaw, "--limit"));
 
+  if (from !== null && /^[0-9]+$/.test(from)) warn("isc: note: --from filters authors, not sequence numbers; for a range use: read --seq A-B --no-advance");
   const unread = unreadFor(state, me.participant).length;
   if (has(p, "--json")) {
     emit(JSON.stringify({ command: "list", job: addr.dir, events, shown: events.length, cursor: me.participant.cursor, unread }));

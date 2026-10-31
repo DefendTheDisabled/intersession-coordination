@@ -35,7 +35,7 @@ function isc(args: string[], extraEnv: Record<string, string> = {}): Promise<Run
     ...extraEnv,
   };
   return new Promise((resolve, reject) => {
-    const c = spawn(BUN, ["run", CLI, ...args], { cwd, env, windowsHide: true });
+    const c = spawn(BUN, ["--no-env-file", "run", CLI, ...args], { cwd, env, windowsHide: true });
     let stdout = "";
     let stderr = "";
     c.stdout.on("data", (d) => { stdout += String(d); });
@@ -90,6 +90,15 @@ describe("help affordance (§6.3, AC29)", () => {
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("isc read");
   });
+
+  test("list help distinguishes author substrings from non-consuming sequence ranges", async () => {
+    const r = await isc(["list", "--help"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("--from <author>");
+    expect(r.stdout).toContain("author UUID substring, not a sequence");
+    expect(r.stdout).toContain("read --seq A-B --no-advance");
+    expect(r.stderr).toBe("");
+  });
 });
 
 describe("initialization and creator membership (§6.3.1, AC1)", () => {
@@ -121,6 +130,32 @@ describe("round trip and selective-read safety (§6.3.3-§6.3.5, AC2, AC3)", () 
   beforeEach(async () => {
     await init();
     await joinB("--start", "1");
+  });
+
+  test("numeric --from adds only a stderr hint; author filtering, stdout and exit stay unchanged", async () => {
+    const author = "Agent@demo:ses_13818";
+    expect((await isc(R("join", "--job", "demo/j", "--uuid", author))).code).toBe(0);
+    expect((await isc(R("write", "--job", "demo/j", "--uuid", author, "--tag", "NOTE", "by numeric author"))).code).toBe(0);
+    expect((await isc(R("write", "--job", "demo/j", "--uuid", A, "--tag", "NOTE", "13818 appears only in this body"))).code).toBe(0);
+    const log = join(root, "demo", "j", "events.jsonl"), before = await readFile(log, "utf8");
+    const hint = "isc: note: --from filters authors, not sequence numbers; for a range use: read --seq A-B --no-advance\n";
+    for (const format of [[], ["--json"]]) {
+      const args = R("list", "--job", "demo/j", "--uuid", B, ...format, "--from");
+      const numeric = await isc([...args, "13818"]), named = await isc([...args, "ses_13818"]);
+      expect(numeric.code).toBe(0); expect(named.code).toBe(0);
+      expect(numeric.stdout).toBe(named.stdout);
+      expect(numeric.stderr).toBe(hint); expect(named.stderr).toBe("");
+      if (format.length) {
+        const doc = JSON.parse(numeric.stdout);
+        expect(doc.shown).toBe(2);
+        expect(doc.events.map((e: { by: string }) => e.by)).toEqual([author, author]);
+      }
+      const absent = await isc([...args, "99999999"]), mixed = await isc([...args, "13818x"]);
+      expect(absent.code).toBe(0); expect(mixed.code).toBe(0);
+      expect(absent.stdout).toBe(mixed.stdout);
+      expect(absent.stderr).toBe(hint); expect(mixed.stderr).toBe("");
+    }
+    expect(await readFile(log, "utf8")).toBe(before);
   });
 
   test("list never advances the cursor; a bare read consumes; --no-advance does not", async () => {
