@@ -443,8 +443,8 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
     const state = has(p, "--wake") && selected.includes(x) ? outcomes.filter((s) => s.startsWith(`${x.by}: `)).map((s) => s.slice(x.by.length + 2)).join("; ")
       : has(p, "--wake") ? "host state not checked (not selected for wake)"
       : x.by === USER_UUID ? "host state not checked (console user; no agent to wake)"
-      : x.active ? "not prompted: it sees this only when it next runs; if you will wait on its reply, prompt it"
-      : "not prompted: having left, it gets no ISC notice of this";
+      : x.active ? "not prompted by this post: it sees this only when it next runs; before waiting on its reply, make sure it was prompted"
+      : "not prompted by this post: having left, it gets no ISC notice of this";
     emit(`${x.by}: ${x.active ? "in job" : `left at ${x.lastRecordTs}`}; last ISC record ${x.lastRecordTs.slice(11, 16)}; ${state}`);
   }
 }
