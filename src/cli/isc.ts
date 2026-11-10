@@ -448,7 +448,7 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   if (user) { for (const outcome of outcomes) emit(outcome); return; }
   for (const x of written.addressees) {
     const state = has(p, "--wake") && selected.includes(x) ? outcomes.filter((s) => s.startsWith(`${x.by}: `)).map((s) => s.slice(x.by.length + 2)).join("; ")
-      : has(p, "--wake") ? "not prompted (not selected for wake)"
+      : has(p, "--wake") ? `not prompted by this post (not selected for wake); before waiting on its reply, prompt it by ${INTERLINK_ROUTE}`
       : x.by === USER_UUID ? "host state not checked (console user; no agent to wake)"
       : x.active ? `not prompted by this post: it sees this only when it next runs; before waiting on its reply, prompt it by ${INTERLINK_ROUTE}`
       : "not prompted by this post, and gets no notice since it left";

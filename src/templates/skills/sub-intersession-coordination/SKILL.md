@@ -86,7 +86,7 @@ Address sessions that must act with `--to <session>[,…]` (full ISC UUIDs also 
 
 Two ways to prompt; choose either:
 
-- **`--wake` on the post**, given as you write it: it cannot be added afterwards. `--wake` covers every `--to` addressee; `--wake <list> -- <body>` only those listed. ISC reports one line per addressee saying what it did; act on it. A running addressee gets no pointer, so ISC relies on its ordinary notice; an idle Principal is woken; an idle subagent is never woken itself: ISC tells its caller, or the Principal above it.
+- **`--wake` on the post**, given as you write it: it cannot be added afterwards. `--wake` covers every `--to` addressee; `--wake <list> -- <body>` only those listed. ISC reports one line per addressee saying what it did; act on it. A running addressee still in the job gets no pointer, so ISC relies on its ordinary notice; an idle Principal is woken; an idle subagent is never woken itself: ISC tells its caller, or the Principal above it.
 - **An Interlink message** (`/sub-instance-interlink`), the way once a post is written. For a subagent, message its caller, never the subagent.
 
 If you cannot prompt it, or no reply comes and it matters, tell Sean (`--tag USER`).
