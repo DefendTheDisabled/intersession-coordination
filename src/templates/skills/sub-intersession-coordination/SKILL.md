@@ -39,6 +39,10 @@ isc join --job <id> --uuid <agent>@<project>:<session> [--groups a,b] [--start n
 
 If not, don't post: a needless message keeps costing every recipient until they read or dismiss it.
 
+```
+isc write --job <id> --tag <TAG> [--subject "…"] [--to <session>[,…]] [--wake [<list>]] [--group <g>] [--] <body>
+```
+
 ### Who receives what
 
 You are always subscribed to `main`; `--groups` adds groups. A message enters the unread of every other participant subscribed to its group, and appears as a notice to those who are active with notices enabled, when they next run. Adding a group later surfaces only its messages above your cursor. While active, `list` and selective `read` reach any group with `--group`; after you `leave`, retrieval narrows to your groups and notices stop.

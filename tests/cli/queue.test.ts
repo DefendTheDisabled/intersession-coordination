@@ -495,6 +495,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).toContain("**before you end your turn waiting on a reply, make sure each agent you are waiting on was prompted**");
   expect(text).toContain("the way once a post is written. For a subagent, message its caller, never the subagent.");
   expect(text).toContain("an idle subagent is never woken itself");
+  expect(text).toContain('isc write --job <id> --tag <TAG> [--subject "…"] [--to <session>[,…]] [--wake [<list>]]');
   expect(text).not.toContain("add --wake"); expect(text).not.toContain("Wake only agents still working the job with you");
   expect(text).not.toContain("--as-user"); expect(text).not.toContain("needs no repeat");
   expect(/^description: (.*)$/m.exec(text)![1]).toContain("whole-machine work");
