@@ -164,7 +164,7 @@ test("v2 running subtree count includes self; only descendants imply a held step
     const report = (await route(f)).join(" ");
     expect(report.includes("may be waiting on its subagents")).toBe(busyUnder === 2);
     expect(report.includes("reads it at its next step")).toBe(busyUnder !== 2);
-    expect(report).toContain("sees it in its ISC notice"); expect(f.deliveries()).toHaveLength(0);
+    expect(report).toContain("no pointer sent: relies on its ISC notice at its next step"); expect(f.deliveries()).toHaveLength(0);
   }
 });
 
@@ -259,7 +259,7 @@ test("coalesced root-direct and child pointers name only the root's subagent; a 
 
 test("running plus unknown subtree count follows the running row, but idle plus unknown stays unknown", async () => {
   const f = fake({ ses_b: chain(node("ses_b", null, { state: "running", busyUnder: null })) });
-  expect((await route(f)).join(" ")).toContain("sees it in its ISC notice"); expect(f.deliveries()).toHaveLength(0);
+  expect((await route(f)).join(" ")).toContain("no pointer sent: relies on its ISC notice at its next step"); expect(f.deliveries()).toHaveLength(0);
   const g = fake({ ses_b: chain(node("ses_b", null, { busyUnder: null })) });
   expect((await route(g)).join(" ")).toContain("not delivered"); expect(g.deliveries()).toHaveLength(0);
 });

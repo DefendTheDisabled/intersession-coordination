@@ -386,6 +386,10 @@ async function cmdJoin(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promis
   for (const line of await new Reach(cfg.interlink).register(session)) warn(`isc: ${line}`);
 }
 
+/** Receipt text read at the moment of posting, including by agents whose loaded skill is older (SPEC §6.3.3). */
+const INTERLINK_ROUTE = "Interlink (for a subagent, its caller)";
+const UNPROMPTED_POST = `this post prompted no one; before waiting on a reply, prompt the recipient by ${INTERLINK_ROUTE}`;
+
 async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
   const user = asConsoleUser(p);
   const to = opt(p, "--to"), sessions = to === null ? [] : parseAddressees(to);
@@ -426,7 +430,9 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
     const res = (await job.append(...makers))[messageIndex]!;
     const recipients = activeOthers(job.state, me.sessionId).filter((x) => x.groups.includes(group)).length;
     emit(`wrote seq ${res!.seq} (file line ${res!.line}) to ${addr.canonical}`);
-    emit(`unread for ${recipients} other active participant(s)`);
+    // An unaddressed agent post gets no per-addressee line, so the prompting fact rides on the count.
+    const unprompted = !user && !has(p, "--wake") && addressees.length === 0 ? `; ${UNPROMPTED_POST}` : "";
+    emit(`unread for ${recipients} other active participant(s)${unprompted}`);
     return { addressees, sender: me.sessionId, message: job.state.messages.find((m) => m.seq === res!.seq)! };
   });
   const selected = written.addressees.filter((x) => waking.includes(sessionOf(x.by)));
@@ -444,8 +450,8 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
     const state = has(p, "--wake") && selected.includes(x) ? outcomes.filter((s) => s.startsWith(`${x.by}: `)).map((s) => s.slice(x.by.length + 2)).join("; ")
       : has(p, "--wake") ? "not prompted (not selected for wake)"
       : x.by === USER_UUID ? "host state not checked (console user; no agent to wake)"
-      : x.active ? "not prompted: it sees this only when it next runs; prompt it before waiting on its reply"
-      : "not prompted, and gets no notice since it left";
+      : x.active ? `not prompted by this post: it sees this only when it next runs; before waiting on its reply, prompt it by ${INTERLINK_ROUTE}`
+      : "not prompted by this post, and gets no notice since it left";
     emit(`${x.by}: ${x.active ? "in job" : `left at ${x.lastRecordTs}`}; last ISC record ${x.lastRecordTs.slice(11, 16)}; ${state}`);
   }
 }

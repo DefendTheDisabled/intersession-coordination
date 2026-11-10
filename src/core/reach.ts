@@ -242,7 +242,7 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
       const needsCallers = (s.activity?.task && !s.activity.task.background) || reach.config?.api === "v2";
       const doing = activity(s, needsCallers ? await callers() : senderChain, reach.config?.api, consoleUser);
       context.set(a.by, doing);
-      if (a.active) { report(a, "sees it in its ISC notice at its next step"); continue; }
+      if (a.active) { report(a, "no pointer sent: relies on its ISC notice at its next step"); continue; }
     }
     let target = s, mode: Route["mode"] = state === "running" ? "store" : "turn";
     if (state !== "running" && !s.isRoot) {
