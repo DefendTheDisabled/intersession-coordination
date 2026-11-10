@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions through a shared plan a
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-GPT 2026-10-31T15:38-05:00 — clarify list's author-substring filter and non-consuming sequence-range alternative; not deployed. -->
+<!-- Edited by: Partner-Opus 2026-11-09T19:08-06:00 — a post prompts no one: prompt before waiting on a reply, by --wake or an Interlink message; ANSWER and NOTE tags; not deployed. -->
 
 Two or more sessions working related streams share a job: a plan they both read, and an append-only message log they both write. Unread messages surface in your context automatically — while you are an active participant and notices are enabled.
 
@@ -120,7 +120,7 @@ Twenty, plus `--help` on any of them (`isc --help` lists them all).
 
 Lead with one. They make a notice scannable and force you to name what the message is *for*.
 
-`STATUS` · `DONE` · `NEED` · `BLOCKED` · `PLAN` · `EDIT` · `USER` · `ACK` · `FRICTION`
+`STATUS` · `DONE` · `NEED` · `ANSWER` · `BLOCKED` · `PLAN` · `EDIT` · `NOTE` · `USER` · `ACK` · `FRICTION`
 
 The set is open; unrecognized tags pass through.
 
@@ -128,9 +128,9 @@ Tags describe the message's purpose; `--to` names its addressees. A `BLOCKED` ad
 
 ## Directing a message, and waking
 
-Address sessions that must act with `--to <session>[,…]` (full ISC UUIDs also work). Each must have joined and be subscribed to the group; `main` reaches everyone. Addressing marks a message, without changing who receives it.
-Read the report: plain `--to` does not check whether the addressee is running; `--wake <list> -- <body>` wakes only those addressees. If an unreachable addressee blocks you, tell Sean (`--tag USER`).
-Add `--wake` only when the addressee must act and is not expected to look soon: an addressed NEED, BLOCKED, the ANSWER to a NEED, or USER. Never for STATUS, ACK or notes. Wake only agents still working the job with you, whose attention the message needs now: you are the filter that decides a message needs a notification. Do not wake again for the same message; wait for a reply or check `status --job`. If no reply comes and it matters, tell Sean (`--tag USER`).
+Address sessions that must act with `--to <session>[,…]` (full ISC UUIDs also work), not only by name in the body: `--to` lists the message first in the addressee's notice and is what `--wake` acts on. Each must have joined and be subscribed to the group; `main` reaches everyone. Addressing marks a message, without changing who receives it.
+**A post prompts no one, even with `--to`**: the addressee sees it only when it next runs, and an idle agent runs only when something prompts it. So **before you end your turn waiting on a reply, make sure each agent you are waiting on was prompted**, or nobody acts and the work stops. Prompt an addressee that must act and has not left the job, whether it is running, paused or idle: usually for a NEED, BLOCKED, the ANSWER to a NEED, USER, or a NOTE asking for action. Not for information: a prompt can cost the addressee a turn, so STATUS, ACK and FYI wait until it next runs.
+There are two ways to prompt. `--wake` on the post, chosen as you write since it cannot be added to a posted message, goes through Interlink: a running addressee in the job sees the post at its next step, an idle Principal is woken with a one-line pointer, and an idle subagent's caller is told (below). `--wake` alone covers every `--to` addressee and `--wake <list> -- <body>` only those listed; its line for each says what happened: `woke root`, `pointer stored with` and `pointer admitted with` delivered a pointer, `sees it in its ISC notice at its next step` means it is running, which is enough, and `not delivered` and `wake failed` prompted no one. An Interlink message (`/sub-instance-interlink`) sends your own text to a session, for a subagent to its caller, and is the way to prompt once a post is written. After `admission unknown` it may have arrived. Do not prompt again for the same message; wait for a reply or check `status --job`. If you cannot prompt them, or no reply comes and it matters, tell Sean (`--tag USER`).
 When your part of a job is done, `leave` it, so that no one addresses or wakes you for it.
 `--wake`, ISC's queue lines and its registration at `join` and `hold` are ISC's acts, allowed wherever ISC use is allowed. A director that wants a subagent not to wake others says "no ISC wakes".
 Content meant only for one agent goes by Interlink directly, not ISC.
