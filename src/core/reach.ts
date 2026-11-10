@@ -226,7 +226,10 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
     : sender ? await reach.chain(sender, deadline) : unknownChain("sender session unknown");
   const report = (a: ReachAddressee, detail: string) => {
     const doing = context.has(a.by) ? `${context.get(a.by)}; ` : "";
-    const escalate = !consoleUser && /^(not delivered:|admission unknown)/.test(detail) ? "; if this blocks you, tell Sean (--tag USER)" : "";
+    // Only a confirmed non-delivery of a message invites another prompt; an uncertain admission may have arrived.
+    const escalate = consoleUser ? "" : pointer.kind === "message" && detail.startsWith("not delivered:")
+      ? "; if this blocks you, prompt it by Interlink, or tell Sean (--tag USER)"
+      : /^(not delivered:|admission unknown)/.test(detail) ? "; if this blocks you, tell Sean (--tag USER)" : "";
     reports.push(`${a.by}: ${doing}${detail}${escalate}`);
   };
   for (const a of addressees) {
