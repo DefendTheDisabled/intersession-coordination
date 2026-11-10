@@ -37,7 +37,7 @@ test("empty incomplete chain preserves row 1's reason; other empty results stay 
     const failure = { complete: false, reason, sessions: [] };
     const f = fake({}, "v1", { chain: async () => failure });
     expect(await f.reach.chain("ses_b")).toBe(failure);
-    expect(await route(f)).toEqual([`${B}: not delivered: ${reason}; if this blocks you, prompt it by Interlink, or tell Sean (--tag USER)`]);
+    expect(await route(f)).toEqual([`${B}: not delivered: ${reason}; if this blocks you, prompt it by Interlink, or tell the user (--tag USER)`]);
     expect(f.deliveries()).toHaveLength(0);
   }
   const reason = "lookup failed", valid = { complete: false, reason, sessions: [] };
@@ -269,7 +269,7 @@ test("far caller pointers retain the caller's own child, and failed routes inclu
   await route(f); const line = f.deliveries()[0]!.line!;
   expect(line).toContain("under your subagent agent-ses_p3"); expect(line).toContain("…");
   const failure = fake({}, "v1", { chain: async () => ({ complete: false, reason: "unknown owner", sessions: [] }) });
-  expect((await route(failure)).join(" ")).toContain("if this blocks you, prompt it by Interlink, or tell Sean (--tag USER)");
+  expect((await route(failure)).join(" ")).toContain("if this blocks you, prompt it by Interlink, or tell the user (--tag USER)");
 });
 
 test("registration never publishes a different session's home", async () => {
@@ -329,7 +329,7 @@ test("golden message and queue forms preserve read commands, task-result instruc
 
 test("uncertain admission is not called undelivered, and a coalesced root's activity appears once", async () => {
   const f = fake({}, "v1", { deliver: async (_s, _t, _m, prepared) => { prepared("msg_test"); return { result: "unknown", messageId: "msg_test", detail: "not confirmed" }; } });
-  expect((await route(f)).join(" ")).toBe(`${B}: admission unknown (message msg_test): do not resend; not confirmed; if this blocks you, tell Sean (--tag USER)`);
+  expect((await route(f)).join(" ")).toBe(`${B}: admission unknown (message msg_test): do not resend; not confirmed; if this blocks you, tell the user (--tag USER)`);
   const root = node("ses_b", null, { state: "running", activity: { tools: [{ name: "shell", sinceMs: T, basis: "step" }] } });
   const g = fake({ ses_b: chain(root), ses_c: chain(node("ses_c", "ses_b"), root) });
   const reports = await routePointers(g.reach, [{ by: B, active: false }, { by: C, active: true }], "ses_a", pointer);

@@ -40,7 +40,7 @@ export function parseAddressees(raw: string, flag = "--to"): string[] {
 /** Resolve the latest joins immediately before append, never from a pre-lock snapshot. */
 export function addressedTo(state: JobState, sessions: string[], author: string, group: string): Participant[] {
   const missing = sessions.filter((s) => !state.bySession.has(s));
-  if (missing.length) throw fail("VALIDATION", `addressees must have joined this job: ${missing.join(", ")}; to reach a session outside it, use Interlink; if no addressed session exists, tell Sean`);
+  if (missing.length) throw fail("VALIDATION", `addressees must have joined this job: ${missing.join(", ")}; to reach a session outside it, use Interlink; if no addressed session exists, tell the user`);
   return sessions.map((s) => {
     const p = state.bySession.get(s)!;
     if (s === author) throw fail("VALIDATION", "--to cannot address your own session");

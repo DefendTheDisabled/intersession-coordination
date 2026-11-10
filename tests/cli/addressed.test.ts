@@ -76,7 +76,7 @@ test("write wake reports membership, last record, activity and outcome on one li
 test("committed write stays visible if a wake throws or the invoking shell kills its slow call", async () => {
   const thrown = await run(write("--to", "ses_b", "--wake"), { routeThrow: true });
   expect(thrown.code).toBe(0); expect(thrown.stdout).toContain("wrote seq 6"); expect(thrown.stdout).toContain("wake failed");
-  expect(thrown.stdout).toContain("; it may have arrived, so do not resend; if this blocks you, tell Sean (--tag USER)");
+  expect(thrown.stdout).toContain("; it may have arrived, so do not resend; if this blocks you, tell the user (--tag USER)");
   const killed = await run(write("--to", "ses_b", "--wake"), { stall: true, shellTimeout: 500 });
   expect(killed.code).not.toBe(0); expect(killed.stdout).toContain("wrote seq 7");
   expect(replay(await readFile(join(dir, "events.jsonl"))).messages).toHaveLength(2);

@@ -443,7 +443,7 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
     process.stdout.write(out.splice(0).join("")); // The committed write survives a later shell timeout.
     try { outcomes = await routePointers(new Reach(cfg.interlink), selected, written.sender, { kind: "message", job: addr.canonical, message: written.message }); }
     // The catch spans the whole routing call, so an earlier delivery cannot be excluded.
-    catch (e) { outcomes = selected.map((x) => `${x.by}: wake failed: ${String(e)}; it may have arrived, so do not resend${user ? "" : "; if this blocks you, tell Sean (--tag USER)"}`); }
+    catch (e) { outcomes = selected.map((x) => `${x.by}: wake failed: ${String(e)}; it may have arrived, so do not resend${user ? "" : "; if this blocks you, tell the user (--tag USER)"}`); }
   }
   if (user) { for (const outcome of outcomes) emit(outcome); return; }
   for (const x of written.addressees) {

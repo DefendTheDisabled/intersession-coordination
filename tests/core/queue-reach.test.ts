@@ -176,6 +176,6 @@ test("empty incomplete chain reason survives idle timeout and turn diagnostics",
   const turn = await fixture(claim(), { kind: "release", claim: 6 }, claim(B)), lines: string[] = [];
   const g = fake({}, "v1", { chain: async () => failure });
   await new QueueReach(g.reach, false, (s) => lines.push(s), c.r).turn(turn, 6, 8, A);
-  expect(lines).toEqual([`ISC machine queue: ${B}: not delivered: ${reason}; if this blocks you, tell Sean (--tag USER)`]);
+  expect(lines).toEqual([`ISC machine queue: ${B}: not delivered: ${reason}; if this blocks you, tell the user (--tag USER)`]);
   expect(g.deliveries()).toHaveLength(0);
 });

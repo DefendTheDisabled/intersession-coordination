@@ -99,12 +99,20 @@ test("the CLI passes the canonical user's sender and message through subagent ro
     expect(delivery[0].line).toContain("a NOTE from user"); expect(r.calls.some((c) => c.kind === "chain" && c.session === "user")).toBe(false);
   }
   const failed = await cli(user("--to", B, "--wake"), { chains: { ses_b: { complete: false, reason: "fixture unknown", sessions: [] } } });
-  expect(failed.stdout).toContain("not delivered: fixture unknown"); expect(failed.stdout).not.toContain("tell Sean");
+  expect(failed.stdout).toContain("not delivered: fixture unknown"); expect(failed.stdout).not.toContain("tell the user");
   const thrown = await cli(user("--to", B, "--wake"), { routeThrow: true });
-  expect(thrown.stdout).toContain("wake failed: Error: injected route failure"); expect(thrown.stdout).not.toContain("tell Sean");
+  expect(thrown.stdout).toContain("wake failed: Error: injected route failure"); expect(thrown.stdout).not.toContain("tell the user");
   const busy = await cli(user("--to", B, "--wake"), { chains: { ses_b: chain(node("ses_b", null,
     { state: "running", activity: { tools: [{ name: "fixture", sinceMs: 0, basis: "call" }] } })) } });
-  expect(busy.stdout).toContain("running fixture"); expect(busy.stdout).not.toContain("tell Sean");
+  expect(busy.stdout).toContain("running fixture"); expect(busy.stdout).not.toContain("tell the user");
+  // The console counts a running member as reached only by this wording (console/src/core/isc.ts REACHED, fb8cd60).
+  const reached = /(^|; )(sees it in its ISC notice|pointer admitted with running root|woke root|pointer stored with|it is waiting on its subagents)\b/;
+  const consoleLine = busy.stdout.split(/\r?\n/).filter((l) => l.startsWith(`${B}: `) && !/; last ISC record \d\d:\d\d; /.test(l)).at(-1)!;
+  expect(consoleLine).toContain("; sees it in its ISC notice at its next step"); expect(reached.test(consoleLine.slice(B.length + 2))).toBe(true);
+  expect(busy.stdout).not.toContain("no pointer sent");
+  const agentBusy = await cli([...agent("--to", B, "--wake"), "--", "body"], { chains: { ses_b: chain(node("ses_b", null,
+    { state: "running", activity: { tools: [{ name: "fixture", sinceMs: 0, basis: "call" }] } })) } });
+  expect(agentBusy.stdout).toContain("; no pointer sent: relies on its ISC notice at its next step"); expect(agentBusy.stdout).not.toContain("sees it in its ISC notice");
 });
 
 test("console commit and every membership line survive a killed wake after unlock", async () => {

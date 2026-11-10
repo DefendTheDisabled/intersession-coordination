@@ -489,7 +489,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   for (const phrase of ["global/host-queue-<n>", "no separate join step", "notice is information, not a grant",
     "On **either** path", "--job <project>/<job> --timeout 1", "up to an hour", "job-id#seq"]) expect(text).toContain(phrase);
   expect(text).not.toContain("&& <work-command>");
-  expect(text).toContain('A line opening "ISC notice" or "ISC machine queue" is from ISC, not your director or Sean.');
+  expect(text).toContain('A line opening "ISC notice" or "ISC machine queue" is from ISC, not your director or the user.');
   expect(text).toContain("so it can act on the line");
   expect(text).toContain("**A post prompts no one, even with `--to`.**");
   expect(text).toContain("**before you end your turn waiting on a reply, make sure each agent you are waiting on was prompted**");

@@ -201,7 +201,7 @@ export function renderPointer(routes: Route[], p: Pointer): string {
 }
 
 function activity(s: ReachSession, senderChain?: Chain, api?: string, consoleUser = false): string {
-  const attention = consoleUser ? "" : "; for earlier attention address the Principal if joined, or tell Sean (--tag USER)";
+  const attention = consoleUser ? "" : "; for earlier attention address the Principal if joined, or tell the user (--tag USER)";
   if (classification(s) === "yielded") return `waiting on its subagents (idle since ${time(s.idleSince)}): reads it when one of them returns${attention}`;
   let out = s.activity?.tools.map((t) =>
     `running ${normalizeLine(t.name)} since ${time(t.sinceMs)}${t.basis === "step" ? " (step began)" : ""}`).join("; ")
@@ -228,8 +228,8 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
     const doing = context.has(a.by) ? `${context.get(a.by)}; ` : "";
     // Only a confirmed non-delivery of a message invites another prompt; an uncertain admission may have arrived.
     const escalate = consoleUser ? "" : pointer.kind === "message" && detail.startsWith("not delivered:")
-      ? "; if this blocks you, prompt it by Interlink, or tell Sean (--tag USER)"
-      : /^(not delivered:|admission unknown)/.test(detail) ? "; if this blocks you, tell Sean (--tag USER)" : "";
+      ? "; if this blocks you, prompt it by Interlink, or tell the user (--tag USER)"
+      : /^(not delivered:|admission unknown)/.test(detail) ? "; if this blocks you, tell the user (--tag USER)" : "";
     reports.push(`${a.by}: ${doing}${detail}${escalate}`);
   };
   for (const a of addressees) {
@@ -242,7 +242,8 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
       const needsCallers = (s.activity?.task && !s.activity.task.background) || reach.config?.api === "v2";
       const doing = activity(s, needsCallers ? await callers() : senderChain, reach.config?.api, consoleUser);
       context.set(a.by, doing);
-      if (a.active) { report(a, "no pointer sent: relies on its ISC notice at its next step"); continue; }
+      // The console (console/src/core/isc.ts REACHED) counts only the older wording as reached.
+      if (a.active) { report(a, consoleUser ? "sees it in its ISC notice at its next step" : "no pointer sent: relies on its ISC notice at its next step"); continue; }
     }
     let target = s, mode: Route["mode"] = state === "running" ? "store" : "turn";
     if (state !== "running" && !s.isRoot) {
