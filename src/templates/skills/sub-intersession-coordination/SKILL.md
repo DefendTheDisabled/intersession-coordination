@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions — a shared plan, a me
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-Opus 2026-11-10T11:18-06:00 — prompt-craft pass: one prompting section, command table moved to --help, transitional and rarely-acted lines cut; not deployed. -->
+<!-- Edited by: Principal-Opus 2026-11-10T12:31-06:00 — prompt-craft pass (Partner-Opus): one prompting section, command table moved to --help, transitional and rarely-acted lines cut; user-neutral wording. -->
 
 Sessions working related streams share a job: a plan they all read and an append-only message log they all write. Your unread messages appear in your context when you next run, while you are an active participant with notices enabled; a post prompts no one (see *Addressing and prompting*).
 
