@@ -65,6 +65,7 @@ test("agent boolean trailing-body calls remain valid; agents also get selective 
   expect(legacy.stdout).toContain("woke root");
   const narrowed = await cli([...agent("--to", `${B},${C}`, "--wake", "ses_b"), "--", "body"]);
   expect(narrowed.code).toBe(0); expect(narrowed.calls.filter((c) => c.kind === "deliver").map((c) => c.session)).toEqual(["ses_b"]);
+  expect(narrowed.stdout).toContain(`${C}: in job; last ISC record `); expect(narrowed.stdout).toContain("; not prompted (not selected for wake)\n");
 });
 
 test("a wake not also in --to is USAGE before any user or agent record is written", async () => {

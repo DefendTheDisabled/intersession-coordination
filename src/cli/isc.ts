@@ -436,15 +436,16 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   if (has(p, "--wake")) {
     process.stdout.write(out.splice(0).join("")); // The committed write survives a later shell timeout.
     try { outcomes = await routePointers(new Reach(cfg.interlink), selected, written.sender, { kind: "message", job: addr.canonical, message: written.message }); }
-    catch (e) { outcomes = selected.map((x) => `${x.by}: wake failed: ${String(e)}${user ? "" : "; if this blocks you, tell Sean (--tag USER)"}`); }
+    // The catch spans the whole routing call, so an earlier delivery cannot be excluded.
+    catch (e) { outcomes = selected.map((x) => `${x.by}: wake failed: ${String(e)}; it may have arrived, so do not resend${user ? "" : "; if this blocks you, tell Sean (--tag USER)"}`); }
   }
   if (user) { for (const outcome of outcomes) emit(outcome); return; }
   for (const x of written.addressees) {
     const state = has(p, "--wake") && selected.includes(x) ? outcomes.filter((s) => s.startsWith(`${x.by}: `)).map((s) => s.slice(x.by.length + 2)).join("; ")
-      : has(p, "--wake") ? "host state not checked (not selected for wake)"
+      : has(p, "--wake") ? "not prompted (not selected for wake)"
       : x.by === USER_UUID ? "host state not checked (console user; no agent to wake)"
-      : x.active ? "not prompted by this post: it sees this only when it next runs; before waiting on its reply, make sure it was prompted"
-      : "not prompted by this post: having left, it gets no ISC notice of this";
+      : x.active ? "not prompted: it sees this only when it next runs; prompt it before waiting on its reply"
+      : "not prompted, and gets no notice since it left";
     emit(`${x.by}: ${x.active ? "in job" : `left at ${x.lastRecordTs}`}; last ISC record ${x.lastRecordTs.slice(11, 16)}; ${state}`);
   }
 }

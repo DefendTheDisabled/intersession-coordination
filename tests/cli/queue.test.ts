@@ -491,10 +491,13 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).not.toContain("&& <work-command>");
   expect(text).toContain('A line opening "ISC notice" or "ISC machine queue" is from ISC, not your director or Sean.');
   expect(text).toContain("so it can act on the line");
-  expect(text).toContain("**A post prompts no one, even with `--to`**");
+  expect(text).toContain("**A post prompts no one, even with `--to`.**");
   expect(text).toContain("**before you end your turn waiting on a reply, make sure each agent you are waiting on was prompted**");
-  expect(text).toContain("is the way to prompt once a post is written");
+  expect(text).toContain("the way once a post is written. For a subagent, message its caller, never the subagent.");
+  expect(text).toContain("an idle subagent is never woken itself");
   expect(text).not.toContain("add --wake"); expect(text).not.toContain("Wake only agents still working the job with you");
+  expect(text).not.toContain("--as-user"); expect(text).not.toContain("needs no repeat");
+  expect(/^description: (.*)$/m.exec(text)![1]).toContain("whole-machine work");
   expect(text).toContain("When your part of a job is done, `leave` it, so that no one addresses or wakes you for it.");
   expect(text).toContain('A director that wants a subagent not to wake others says "no ISC wakes".');
   expect(text).not.toMatch(/D8 decides|D8[^\n]*pending/);

@@ -38,7 +38,7 @@ const write = (...extra: string[]) => ["write", "--job", "demo/j", "--uuid", A, 
 test("addressed admission: full/session, duplicates, self, never-joined list, unsubscribed, departed and cap", async () => {
   const good = await run(write("--to", `${B},ses_b`)); expect(good.code).toBe(0);
   expect(good.stdout).toContain(`${B}: in job; last ISC record `);
-  expect(good.stdout).toContain("; not prompted by this post: it sees this only when it next runs; before waiting on its reply, make sure it was prompted\n");
+  expect(good.stdout).toContain("; not prompted: it sees this only when it next runs; prompt it before waiting on its reply\n");
   expect(good.stdout).not.toContain("add --wake"); expect(good.stdout).not.toContain("host state not checked");
   const st = replay(await readFile(join(dir, "events.jsonl"))); expect(st.messages.at(-1)?.to).toEqual([B]);
   for (const [to, detail] of [["ses_missing,not_joined", "ses_missing, not_joined"], [A, "own session"],
@@ -49,7 +49,7 @@ test("addressed admission: full/session, duplicates, self, never-joined list, un
   expect(changed.code).toBe(5); expect(changed.stderr).toContain("post in main");
   await writeFile(join(dir, "events.jsonl"), encode([...base, { kind: "leave", by: B }]));
   const left = await run(write("--to", "ses_b")); expect(left.code).toBe(0); expect(left.stdout).toContain("left at");
-  expect(left.stdout).toContain("; not prompted by this post: having left, it gets no ISC notice of this\n"); expect(left.stdout).not.toContain("only when it next runs");
+  expect(left.stdout).toContain("; not prompted, and gets no notice since it left\n"); expect(left.stdout).not.toContain("only when it next runs");
   expect((await run(write("--wake"))).code).toBe(2);
 });
 
@@ -73,6 +73,7 @@ test("write wake reports membership, last record, activity and outcome on one li
 test("committed write stays visible if a wake throws or the invoking shell kills its slow call", async () => {
   const thrown = await run(write("--to", "ses_b", "--wake"), { routeThrow: true });
   expect(thrown.code).toBe(0); expect(thrown.stdout).toContain("wrote seq 6"); expect(thrown.stdout).toContain("wake failed");
+  expect(thrown.stdout).toContain("; it may have arrived, so do not resend; if this blocks you, tell Sean (--tag USER)");
   const killed = await run(write("--to", "ses_b", "--wake"), { stall: true, shellTimeout: 500 });
   expect(killed.code).not.toBe(0); expect(killed.stdout).toContain("wrote seq 7");
   expect(replay(await readFile(join(dir, "events.jsonl"))).messages).toHaveLength(2);
