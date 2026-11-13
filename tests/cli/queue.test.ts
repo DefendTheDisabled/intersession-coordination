@@ -482,7 +482,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   for (const phrase of ["peak committed memory", "summed over its processes", "not working set",
     "meets the `memory` criterion", "that meet none of these criteria run without a claim after a quick look at memory and commit headroom",
     "it cannot exclude unclaimed runs", "agree a short quiet window with their owners before you hold", "never stop them",
-    "release and hold again later rather than take the turn and leave it idle", "A leftover-load warning is different"]) expect(text).toContain(phrase);
+    "release and hold again later rather than keep the claim idle, whether or not `wait` has already granted it", "A leftover-load warning is different"]) expect(text).toContain(phrase);
   expect(text).not.toContain("typecheck and suites run without a claim");
   const tags = text.slice(text.indexOf("## Tags"), text.indexOf("## Waiting for the whole machine"));
   expect(tags).not.toContain("`HOLD`"); expect(tags).not.toContain("`RELEASE`");
