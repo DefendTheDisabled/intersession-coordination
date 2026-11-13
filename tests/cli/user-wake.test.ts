@@ -130,7 +130,7 @@ test("a stopped root receives a user-attributed turn pointer with the exact labe
   const f = fake({ ses_b: chain(node("ses_b")) });
   await routePointers(f.reach, [{ by: B, active: true }], "user", pointer);
   expect(f.deliveries()).toHaveLength(1); expect(f.deliveries()[0]).toMatchObject({ session: "ses_b", mode: "turn" });
-  expect(f.deliveries()[0]!.line).toBe("ISC notice: a NOTE from user is for you: Please decide. Read it: `isc read --job demo/j --ids 16`.");
+  expect(f.deliveries()[0]!.line).toBe("ISC notice: a NOTE from user is for you: Please decide. Read it: `isc read --job demo/j --ids 16` (`isc` is `bun run` with the path in the `ISC_CLI` environment variable).");
   expect(f.deliveries()[0]!.options.description).toBe("ISC notice · NOTE from user · demo/j#16 · Please decide");
 });
 

@@ -145,6 +145,8 @@ function pointerDescription(p: Pointer): string {
   return capSummary(row, 160);
 }
 const CARRY = " Then carry on, and end with your full task result as usual.";
+/** The skill alone defines the `isc` shorthand; a receiver without it needs the runnable form (§6.7.3). */
+const ISC_IS = "`isc` is `bun run` with the path in the `ISC_CLI` environment variable";
 export function renderPointer(routes: Route[], p: Pointer): string {
   const { target, mode } = routes[0]!;
   const storedChild = mode === "store" && !target.isRoot;
@@ -177,7 +179,7 @@ export function renderPointer(routes: Route[], p: Pointer): string {
       const attribution = `a ${label(p.message!.tag!, 16)} from ${p.message!.by === USER_UUID ? "user" : `${label(agent!)}@${label(project!)}`}`;
       const alsoYou = routes.some((r) => r.source[0]!.session === target.session) ? "you and " : "";
       const recipients = `${alsoYou}${described}`;
-      body = own ? `${attribution} is for you: ${subject}. Read it: \`isc read --job ${p.job} --ids ${p.message!.seq}\``
+      body = own ? `${attribution} is for you: ${subject}. Read it: \`isc read --job ${p.job} --ids ${p.message!.seq}\` (${ISC_IS})`
         : `${attribution} is for ${recipients}: ${subject}. It is #${p.message!.seq} in ISC job ${p.job}. `
           + (farther ? `Resume them as needed so the ${indirect.length > 1 ? "addressees" : "addressee"} can read #${p.message!.seq}, or answer`
             : `If it bears on your work, resume the ${indirect.length > 1 ? "subagents" : "subagent"} or answer`);
@@ -185,7 +187,7 @@ export function renderPointer(routes: Route[], p: Pointer): string {
       const whoseTurn = own ? "your turn" : `the turn of ${between.length ? "" : "your subagent "}${names}${under}`;
       body = `${whoseTurn} has come (${p.job.split("/").at(-1)}#${p.claim}). `
         + `${own ? "Run:" : "Resume it to run"} isc wait --job ${p.job} --timeout 1, by ${time(p.deadline!)}, `
-        + (own ? "or it passes to the next claim" : "or release the claim");
+        + (own ? `or it passes to the next claim (${ISC_IS})` : "or release the claim");
       if (p.director && sessionOf(p.director) !== source[0]!.parent) body += `; recorded director ${label(p.director)}`;
     } else {
       body = `released ${own ? "your" : "the"} started claim ${p.job.split("/").at(-1)}#${p.claim}${own ? "" : ` of ${names}${under}`} `
