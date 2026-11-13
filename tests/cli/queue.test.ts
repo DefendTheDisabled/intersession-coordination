@@ -477,13 +477,16 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text.split("\n").length - 1).toBeLessThanOrEqual(200);
   expect(text).toContain("Twenty, plus");
   for (const command of ["init", "join", "write", "list", "read", "dismiss", "leave", "status", "view", "watch", "close", "reopen", "archive", "restore", "edit", "edit-done", "hold", "wait", "release", "queue"]) expect(text).toContain(`\`${command}`);
-  for (const phrase of ["whole-machine queue", "more than about 4 GB", "about 2 GB", "false failures", "Run work only after wait succeeds", "LOCKED", "NOT_FOUND", "Never poll", "ISC_HOST_PID = ''", "async subagent", "leftover-load warning"]) expect(text).toContain(phrase);
-  // v0.11.2 criteria: reserved (commit) memory, routine runs unclaimed, quiet windows for timing and load tests.
-  for (const phrase of ["peak committed memory", "summed over its processes", "not working set",
-    "meets the `memory` criterion", "that meet none of these criteria run without a claim after a quick look at memory and commit headroom",
-    "it cannot exclude unclaimed runs", "agree a short quiet window with their owners before you hold", "never stop them",
+  for (const phrase of ["whole-machine queue", "false failures", "Run work only after wait succeeds", "LOCKED", "NOT_FOUND", "Never poll", "ISC_HOST_PID = ''", "async subagent", "leftover-load warning"]) expect(text).toContain(phrase);
+  // v0.11.2 criteria: queue only GPU and contention-sensitive work; assess memory per run, never by a size threshold.
+  for (const phrase of ["Queue only work that needs the machine to itself", "installs and copies of any size",
+    "The exception is tight memory", "check that the machine has room for it, in proportion to its size", "Estimate an unfamiliar run from a comparable one", "expected peak commit", "summed over its processes", "not working set",
+    "with the current commit headroom and what else is running", "If it fits with a sensible margin, run it",
+    "retire helper servers you no longer need as `/sub-instance-interlink` permits", "they take turns by holding `memory` claims", "a grant reserves no memory, so recheck the fit before you start",
+    "it cannot exclude unclaimed runs", "check what running work could disturb it and agree a short quiet window with its owners before you hold", "Let that work finish and never stop it",
     "release and hold again later rather than keep the claim idle, whether or not `wait` has already granted it", "A leftover-load warning is different"]) expect(text).toContain(phrase);
-  expect(text).not.toContain("typecheck and suites run without a claim");
+  // Retired size rules (v0.11.1's thresholds and option 3) must not return.
+  for (const phrase of ["about 4 GB", "about 2 GB", "about 20 GB", "typecheck and suites run without a claim", "the one stability risk"]) expect(text).not.toContain(phrase);
   const tags = text.slice(text.indexOf("## Tags"), text.indexOf("## Waiting for the whole machine"));
   expect(tags).not.toContain("`HOLD`"); expect(tags).not.toContain("`RELEASE`");
   expect(text).not.toContain("## Contending for the host");
@@ -504,7 +507,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).toContain('isc write --job <id> --tag <TAG> [--subject "…"] [--to <session>[,…]] [--wake [<list>]]');
   expect(text).not.toContain("add --wake"); expect(text).not.toContain("Wake only agents still working the job with you");
   expect(text).not.toContain("--as-user"); expect(text).not.toContain("needs no repeat");
-  expect(/^description: (.*)$/m.exec(text)![1]).toContain("whole-machine work");
+  expect(/^description: (.*)$/m.exec(text)![1]).toContain("whole-machine work (GPU, timing, load-sensitive tests or memory-heavy runs)");
   // v0.11.2: the description, always in the skills list, single-homes the isc shorthand that pointers and notices use.
   expect(/^description: (.*)$/m.exec(text)![1]).toContain("(`isc` is `bun run` with the path in the `ISC_CLI` environment variable)");
   expect(text).toContain("When your part of a job is done, `leave` it, so that no one addresses or wakes you for it.");

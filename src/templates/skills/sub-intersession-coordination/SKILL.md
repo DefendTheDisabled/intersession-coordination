@@ -1,11 +1,11 @@
 ---
 name: sub-intersession-coordination
-description: Peer coordination between parallel sessions — a shared plan, a message log and the whole-machine queue, through the isc CLI (`isc` is `bun run` with the path in the `ISC_CLI` environment variable). Load when two or more sessions work related streams that can affect each other — parallel implementation, shared worktrees — when a launch prompt names an ISC job, or before whole-machine work (GPU, timing, multi-GB memory or copies).
+description: Peer coordination between parallel sessions — a shared plan, a message log and the whole-machine queue, through the isc CLI (`isc` is `bun run` with the path in the `ISC_CLI` environment variable). Load when two or more sessions work related streams that can affect each other — parallel implementation, shared worktrees — when a launch prompt names an ISC job, or before whole-machine work (GPU, timing, load-sensitive tests or memory-heavy runs).
 ---
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-Opus 2026-11-12T20:48-06:00 — v0.11.2 draft: the description defines `isc`; machine-queue criteria count committed memory; routine runs unclaimed; quiet windows for timing and load tests. -->
+<!-- Edited by: Partner-Opus 2026-11-12T21:30-06:00 — v0.11.2 draft: the description defines `isc`; the queue is for GPU and contention-sensitive work, with memory assessed per run and quiet windows for timing and load tests. -->
 
 Sessions working related streams share a job: a plan they all read and an append-only message log they all write. Your unread messages appear in your context when you next run, while you are an active participant with notices enabled; a post prompts no one (see *Addressing and prompting*).
 
@@ -98,9 +98,11 @@ On v1, `join` and `hold` register you (or your Principal) so wakes can find you;
 
 ## Waiting for the whole machine
 
-Queue only GPU work (`gpu`), timing measurements (`timing`), runs that will commit more than about 4 GB of memory (`memory`), copies/downloads above about 2 GB (`disk`), or tests with recorded false failures under load (`load`: cite that evidence in the purpose). Count a run's peak committed memory, its private bytes summed over its processes, not working set or Task Manager's default Memory column: by that measure the SAMS Full (about 10 GB committed, 3 GB working set) meets the `memory` criterion and the ISC Full (about 1–2.5 GB) does not. Suites and typecheck that meet none of these criteria run without a claim after a quick look at memory and commit headroom; edits, documents and Git need neither.
+Queue only work that needs the machine to itself: GPU work (`gpu`), timing measurements (`timing`), and tests with recorded false failures under load (`load`: cite that evidence in the purpose). Everything else runs without a claim, including suites, typecheck, installs and copies of any size: CPU contention only slows work that isn't latency-sensitive. The exception is tight memory, below.
 
-A claim orders claimants; it cannot exclude unclaimed runs. Before a timing measurement or a `load` test, check for running suites and agree a short quiet window with their owners before you hold. Let their runs finish and never stop them; if they are still running when your turn comes, release and hold again later rather than keep the claim idle, whether or not `wait` has already granted it. A leftover-load warning is different: follow its paragraph below.
+Before starting a run, check that the machine has room for it, in proportion to its size. Memory caused the one crash, so for a run that may commit a lot, compare its expected peak commit (private bytes summed over its processes, not working set or Task Manager's default Memory column; a SAMS full suite commits about 10 GB with a 3 GB working set) with the current commit headroom and what else is running. Estimate an unfamiliar run from a comparable one, or try a smaller run first. If it fits with a sensible margin, run it. If not, first change what has to change: wait for a heavy run to finish, ask its owner, retire helper servers you no longer need as `/sub-instance-interlink` permits, or tell the user. When memory is tight enough that heavy runs could collide, they take turns by holding `memory` claims; a grant reserves no memory, so recheck the fit before you start.
+
+A claim orders claimants; it cannot exclude unclaimed runs. Before a timing measurement or a `load` test, check what running work could disturb it and agree a short quiet window with its owners before you hold. Let that work finish and never stop it; if it is still running when your turn comes, release and hold again later rather than keep the claim idle, whether or not `wait` has already granted it. A leftover-load warning is different: follow its paragraph below.
 
 `hold`, `wait`, `release` and `queue` use the current open `global/host-queue-<n>`; `hold` joins it, with no separate join step. Only the deployer opens the first job: `machine queue not open yet` is not an instruction to create it. `--job` selects an explicit queue, such as a test queue. Run queue commands from Windows, not WSL or another PID namespace: claims record Windows PIDs. Queue records reach nobody's unread; your turn, lapse and release lines arrive in your normal notice. **Do not post messages in the queue job** — every member would receive them. Reach a holder through its recorded director, your ordinary coordination job, or the user.
 
