@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions — a shared plan, a me
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Principal-Opus 2026-11-10T12:31-06:00 — prompt-craft pass (Partner-Opus): one prompting section, command table moved to --help, transitional and rarely-acted lines cut; user-neutral wording. -->
+<!-- Edited by: Partner-Opus 2026-11-12T19:51-06:00 — v0.11.2 draft: machine-queue criteria count reserved (commit) memory; routine runs unclaimed; quiet windows for timing and load tests. -->
 
 Sessions working related streams share a job: a plan they all read and an append-only message log they all write. Your unread messages appear in your context when you next run, while you are an active participant with notices enabled; a post prompts no one (see *Addressing and prompting*).
 
@@ -98,7 +98,9 @@ On v1, `join` and `hold` register you (or your Principal) so wakes can find you;
 
 ## Waiting for the whole machine
 
-Queue only GPU work (`gpu`), timing measurements (`timing`), runs needing more than about 4 GB RAM (`memory`), copies/downloads above about 2 GB (`disk`), or tests with recorded false failures under load (`load`: cite that evidence in the purpose). Ordinary edits, documents, Git, typecheck and suites run without a claim.
+Queue only GPU work (`gpu`), timing measurements (`timing`), runs that will reserve more than about 4 GB of memory (`memory`), copies/downloads above about 2 GB (`disk`), or tests with recorded false failures under load (`load`: cite that evidence in the purpose). Reserved memory is commit (a process's private bytes), not working set or Task Manager's Memory column: a SAMS Full suite (about 10 GB commit, 3 GB working set) qualifies; an ISC Full (about 1 GB) does not. Other suites and typecheck run without a claim after a quick look at memory and commit headroom; edits, documents and Git need neither.
+
+A claim orders claimants; it cannot exclude unclaimed runs. Before a timing measurement or a `load` test, check for running suites and agree a short quiet window with their owners. Let their runs finish and never stop them; don't keep a granted claim idle while you wait.
 
 `hold`, `wait`, `release` and `queue` use the current open `global/host-queue-<n>`; `hold` joins it, with no separate join step. Only the deployer opens the first job: `machine queue not open yet` is not an instruction to create it. `--job` selects an explicit queue, such as a test queue. Run queue commands from Windows, not WSL or another PID namespace: claims record Windows PIDs. Queue records reach nobody's unread; your turn, lapse and release lines arrive in your normal notice. **Do not post messages in the queue job** — every member would receive them. Reach a holder through its recorded director, your ordinary coordination job, or the user.
 
