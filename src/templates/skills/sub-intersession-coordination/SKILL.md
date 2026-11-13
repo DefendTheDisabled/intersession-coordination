@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions — a shared plan, a me
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-Opus 2026-11-12T21:30-06:00 — v0.11.2 draft: the description defines `isc`; the queue is for GPU and contention-sensitive work, with memory assessed per run and quiet windows for timing and load tests. -->
+<!-- Edited by: Principal-Opus 2026-11-12T22:30-06:00 — v0.11.2 (drafted by Partner-Opus): the description defines `isc`; the queue is for GPU and contention-sensitive work, with memory assessed per run and quiet windows for timing and load tests. -->
 
 Sessions working related streams share a job: a plan they all read and an append-only message log they all write. Your unread messages appear in your context when you next run, while you are an active participant with notices enabled; a post prompts no one (see *Addressing and prompting*).
 
