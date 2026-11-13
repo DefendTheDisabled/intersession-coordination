@@ -479,9 +479,10 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   for (const command of ["init", "join", "write", "list", "read", "dismiss", "leave", "status", "view", "watch", "close", "reopen", "archive", "restore", "edit", "edit-done", "hold", "wait", "release", "queue"]) expect(text).toContain(`\`${command}`);
   for (const phrase of ["whole-machine queue", "more than about 4 GB", "about 2 GB", "false failures", "Run work only after wait succeeds", "LOCKED", "NOT_FOUND", "Never poll", "ISC_HOST_PID = ''", "async subagent", "leftover-load warning"]) expect(text).toContain(phrase);
   // v0.11.2 criteria: reserved (commit) memory, routine runs unclaimed, quiet windows for timing and load tests.
-  for (const phrase of ["Reserved memory is commit", "not working set", "after a quick look at memory and commit headroom",
-    "it cannot exclude unclaimed runs", "agree a short quiet window with their owners", "never stop them",
-    "don't keep a granted claim idle while you wait"]) expect(text).toContain(phrase);
+  for (const phrase of ["peak committed memory", "summed over its processes", "not working set",
+    "meets the `memory` criterion", "that meet none of these criteria run without a claim after a quick look at memory and commit headroom",
+    "it cannot exclude unclaimed runs", "agree a short quiet window with their owners before you hold", "never stop them",
+    "release and hold again later rather than take the turn and leave it idle", "A leftover-load warning is different"]) expect(text).toContain(phrase);
   expect(text).not.toContain("typecheck and suites run without a claim");
   const tags = text.slice(text.indexOf("## Tags"), text.indexOf("## Waiting for the whole machine"));
   expect(tags).not.toContain("`HOLD`"); expect(tags).not.toContain("`RELEASE`");
