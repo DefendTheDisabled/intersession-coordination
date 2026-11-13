@@ -1,11 +1,11 @@
 ---
 name: sub-intersession-coordination
-description: Peer coordination between parallel sessions — a shared plan, a message log and the whole-machine queue, through the isc CLI. Load when two or more sessions work related streams that can affect each other — parallel implementation, shared worktrees — when a launch prompt names an ISC job, or before whole-machine work (GPU, timing, multi-GB memory or copies).
+description: Peer coordination between parallel sessions — a shared plan, a message log and the whole-machine queue, through the isc CLI (`isc` is `bun run` with the path in the `ISC_CLI` environment variable). Load when two or more sessions work related streams that can affect each other — parallel implementation, shared worktrees — when a launch prompt names an ISC job, or before whole-machine work (GPU, timing, multi-GB memory or copies).
 ---
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-Opus 2026-11-12T19:51-06:00 — v0.11.2 draft: machine-queue criteria count committed memory; routine runs unclaimed; quiet windows for timing and load tests. -->
+<!-- Edited by: Partner-Opus 2026-11-12T20:48-06:00 — v0.11.2 draft: the description defines `isc`; machine-queue criteria count committed memory; routine runs unclaimed; quiet windows for timing and load tests. -->
 
 Sessions working related streams share a job: a plan they all read and an append-only message log they all write. Your unread messages appear in your context when you next run, while you are an active participant with notices enabled; a post prompts no one (see *Addressing and prompting*).
 

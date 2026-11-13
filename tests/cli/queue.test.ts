@@ -505,6 +505,8 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).not.toContain("add --wake"); expect(text).not.toContain("Wake only agents still working the job with you");
   expect(text).not.toContain("--as-user"); expect(text).not.toContain("needs no repeat");
   expect(/^description: (.*)$/m.exec(text)![1]).toContain("whole-machine work");
+  // v0.11.2: the description, always in the skills list, single-homes the isc shorthand that pointers and notices use.
+  expect(/^description: (.*)$/m.exec(text)![1]).toContain("(`isc` is `bun run` with the path in the `ISC_CLI` environment variable)");
   expect(text).toContain("When your part of a job is done, `leave` it, so that no one addresses or wakes you for it.");
   expect(text).toContain('A director that wants a subagent not to wake others says "no ISC wakes".');
   expect(text).not.toMatch(/D8 decides|D8[^\n]*pending/);
