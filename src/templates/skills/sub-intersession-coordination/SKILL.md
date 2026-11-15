@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions — a shared plan, a me
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-Opus 2026-11-15T13:09-06:00 — v0.11.3 draft: an Interlink message goes by your own `interlink` tool where it can address the recipient, otherwise through `/sub-instance-interlink`. -->
+<!-- Edited by: Partner-Opus 2026-11-15T13:09-06:00 — v0.11.3 draft: an Interlink message goes by your own `interlink` tool where it can address the recipient, otherwise through `/sub-instance-interlink`; a subagent caller that is itself a subagent is passed over for the top-level session. -->
 
 Sessions working related streams share a job: a plan they all read and an append-only message log they all write. Your unread messages appear in your context when you next run, while you are an active participant with notices enabled; a post prompts no one (see *Addressing and prompting*).
 
