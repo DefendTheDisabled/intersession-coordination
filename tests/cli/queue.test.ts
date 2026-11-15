@@ -503,9 +503,9 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).toContain("**A post prompts no one, even with `--to`.**");
   expect(text).toContain("**before you end your turn waiting on a reply, make sure each agent you are waiting on was prompted**");
   expect(text).toContain("the way once a post is written. For a subagent, message its caller, never the subagent; if that caller is a subagent too, message the top-level session above them.");
-  // v0.11.3: your own subagents are prompted through your Task; otherwise the route turns on the reader's own native tool and what it can address, not on its role.
+  // v0.11.3: your own subagents are prompted through your Task; otherwise the route turns on the reader's own native tool and whom it can contact, not on its role.
   expect(text).toContain("If the addressee is your own subagent, or runs under one, prompt it through your Task: resume that subagent or add to its open Task. For anyone else, two ways to prompt; choose either:");
-  expect(text).toContain("Send it with your `interlink` tool if you have one that can address the recipient, otherwise through `/sub-instance-interlink`.");
+  expect(text).toContain("Send it with your `interlink` tool if you have one that can contact the recipient, otherwise through `/sub-instance-interlink`.");
   expect(text).toContain("through Interlink, by the route under *Addressing and prompting*.");
   expect(text).not.toContain("**An Interlink message** (`/sub-instance-interlink`)");
   expect(text).toContain("an idle subagent is never woken itself");
