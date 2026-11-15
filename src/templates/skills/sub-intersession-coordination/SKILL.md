@@ -5,13 +5,13 @@ description: Peer coordination between parallel sessions — a shared plan, a me
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Principal-Opus 2026-11-12T22:30-06:00 — v0.11.2 (drafted by Partner-Opus): the description defines `isc`; the queue is for GPU and contention-sensitive work, with memory assessed per run and quiet windows for timing and load tests. -->
+<!-- Edited by: Partner-Opus 2026-11-15T13:09-06:00 — v0.11.3 draft: an Interlink message goes by your own `interlink` tool where it can address the recipient, otherwise through `/sub-instance-interlink`. -->
 
 Sessions working related streams share a job: a plan they all read and an append-only message log they all write. Your unread messages appear in your context when you next run, while you are an active participant with notices enabled; a post prompts no one (see *Addressing and prompting*).
 
 ISC content is **transitory** — archived, then discarded. Nothing that must outlast the job belongs only in an ISC message.
 
-ISC carries operational traffic between peer sessions: status, blockers, requests, plan changes. Substantial content goes in a relay file (`/sub-relay-files`), lasting understanding in the durable state system, multi-round subagent deliberation through `/sub-correspondences`, and driving a session, or content meant only for one agent, through `/sub-instance-interlink`. ISC uses Interlink only to deliver its own pointers; it controls no process.
+ISC carries operational traffic between peer sessions: status, blockers, requests, plan changes. Substantial content goes in a relay file (`/sub-relay-files`), lasting understanding in the durable state system, multi-round subagent deliberation through `/sub-correspondences`, and driving a session, or content meant only for one agent, through Interlink, by the route under *Addressing and prompting*. ISC uses Interlink only to deliver its own pointers; it controls no process.
 
 ## Workflow
 
@@ -87,7 +87,7 @@ Address sessions that must act with `--to <session>[,…]` (full ISC UUIDs also 
 Two ways to prompt; choose either:
 
 - **`--wake` on the post**, given as you write it: it cannot be added afterwards. `--wake` covers every `--to` addressee; `--wake <list> -- <body>` only those listed. ISC reports one line per addressee saying what it did; act on it. A running addressee still in the job gets no pointer, so ISC relies on its ordinary notice; an idle Principal is woken; an idle subagent is never woken itself: ISC tells its caller, or the Principal above it.
-- **An Interlink message** (`/sub-instance-interlink`), the way once a post is written. For a subagent, message its caller, never the subagent.
+- **An Interlink message**, the way once a post is written. For a subagent, message its caller, never the subagent. Send it with your `interlink` tool if you have one that can address the recipient, otherwise through `/sub-instance-interlink`.
 
 If you cannot prompt it, or no reply comes and it matters, tell the user (`--tag USER`).
 

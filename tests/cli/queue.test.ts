@@ -503,6 +503,10 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).toContain("**A post prompts no one, even with `--to`.**");
   expect(text).toContain("**before you end your turn waiting on a reply, make sure each agent you are waiting on was prompted**");
   expect(text).toContain("the way once a post is written. For a subagent, message its caller, never the subagent.");
+  // v0.11.3: the route turns on the reader's own native tool and what it can address, not on its role.
+  expect(text).toContain("Send it with your `interlink` tool if you have one that can address the recipient, otherwise through `/sub-instance-interlink`.");
+  expect(text).toContain("through Interlink, by the route under *Addressing and prompting*.");
+  expect(text).not.toContain("**An Interlink message** (`/sub-instance-interlink`)");
   expect(text).toContain("an idle subagent is never woken itself");
   expect(text).toContain('isc write --job <id> --tag <TAG> [--subject "…"] [--to <session>[,…]] [--wake [<list>]]');
   expect(text).not.toContain("add --wake"); expect(text).not.toContain("Wake only agents still working the job with you");
