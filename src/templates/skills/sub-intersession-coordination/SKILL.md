@@ -5,13 +5,13 @@ description: Peer coordination between parallel sessions — a shared plan, a me
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Principal-Opus 2026-11-15T15:06-06:00 — v0.11.3 (drafted by Partner-Opus): your own subagents are prompted through your Task; an Interlink message goes by your own `interlink` tool where it can contact the recipient, otherwise through `/sub-instance-interlink`; a subagent caller that is itself a subagent is passed over for the top-level session. -->
+<!-- Edited by: Partner-Opus 2026-11-15T17:02-06:00 — v0.11.3 redo, define-the-system: *Addressing and prompting* defines what can prompt an agent (`--wake`, an Interlink message, the subagent tool) and how a subagent is reached. -->
 
 Sessions working related streams share a job: a plan they all read and an append-only message log they all write. Your unread messages appear in your context when you next run, while you are an active participant with notices enabled; a post prompts no one (see *Addressing and prompting*).
 
 ISC content is **transitory** — archived, then discarded. Nothing that must outlast the job belongs only in an ISC message.
 
-ISC carries operational traffic between peer sessions: status, blockers, requests, plan changes. Substantial content goes in a relay file (`/sub-relay-files`), lasting understanding in the durable state system, multi-round subagent deliberation through `/sub-correspondences`, and driving a session, or content meant only for one agent, through Interlink, by the route under *Addressing and prompting*. ISC uses Interlink only to deliver its own pointers; it controls no process.
+ISC carries operational traffic between peer sessions: status, blockers, requests, plan changes. Substantial content goes in a relay file (`/sub-relay-files`), lasting understanding in the durable state system, multi-round subagent deliberation through `/sub-correspondences`, and driving a session, or content meant only for one agent, through Interlink or the subagent tool (see *Addressing and prompting*). ISC uses Interlink only to deliver its own pointers; it controls no process.
 
 ## Workflow
 
@@ -84,10 +84,11 @@ Address sessions that must act with `--to <session>[,…]` (full ISC UUIDs also 
 
 **A post prompts no one, even with `--to`.** The addressee sees it only when it next runs, and an idle agent runs only when something prompts it. So **before you end your turn waiting on a reply, make sure each agent you are waiting on was prompted**. Prompt each addressee that must act — including the asker when you answer its `NEED` — whether or not you think it is running. A post no one must act on now needs no prompt: a prompt can cost the addressee a turn.
 
-If the addressee is your own subagent, or runs under one, prompt it through your Task: resume that subagent or add to its open Task. For anyone else, two ways to prompt; choose either:
+Each of these can prompt an addressee; which to use is your choice:
 
 - **`--wake` on the post**, given as you write it: it cannot be added afterwards. `--wake` covers every `--to` addressee; `--wake <list> -- <body>` only those listed. ISC reports one line per addressee saying what it did; act on it. A running addressee still in the job gets no pointer, so ISC relies on its ordinary notice; an idle Principal is woken; an idle subagent is never woken itself: ISC tells its caller, or the Principal above it.
-- **An Interlink message**, the way once a post is written. For a subagent, message its caller, never the subagent; if that caller is a subagent too, message the top-level session above them. Send it with your `interlink` tool if you have one that can contact the recipient, otherwise through `/sub-instance-interlink`.
+- **An Interlink message.** Where the native `interlink` tool is enabled, it carries messages and tasks between top-level sessions on one service, as its description defines. `/sub-instance-interlink` reaches the sessions its description names.
+- **The subagent tool.** Through it a parent resumes its own subagent or adds to its open Task; the subagent answers by its return. A subagent is reached through its parent, so from outside its tree, through the top-level session it runs under.
 
 If you cannot prompt it, or no reply comes and it matters, tell the user (`--tag USER`).
 
