@@ -37,7 +37,7 @@ test("empty incomplete chain preserves row 1's reason; other empty results stay 
     const failure = { complete: false, reason, sessions: [] };
     const f = fake({}, "v1", { chain: async () => failure });
     expect(await f.reach.chain("ses_b")).toBe(failure);
-    expect(await route(f)).toEqual([`${B}: not delivered: ${reason}; if this blocks you, prompt it by Interlink, or tell the user (--tag USER)`]);
+    expect(await route(f)).toEqual([`${B}: not delivered: ${reason}; if this blocks you, prompt it another way, or tell the user (--tag USER)`]);
     expect(f.deliveries()).toHaveLength(0);
   }
   const reason = "lookup failed", valid = { complete: false, reason, sessions: [] };
@@ -269,7 +269,7 @@ test("far caller pointers retain the caller's own child, and failed routes inclu
   await route(f); const line = f.deliveries()[0]!.line!;
   expect(line).toContain("under your subagent agent-ses_p3"); expect(line).toContain("…");
   const failure = fake({}, "v1", { chain: async () => ({ complete: false, reason: "unknown owner", sessions: [] }) });
-  expect((await route(failure)).join(" ")).toContain("if this blocks you, prompt it by Interlink, or tell the user (--tag USER)");
+  expect((await route(failure)).join(" ")).toContain("if this blocks you, prompt it another way, or tell the user (--tag USER)");
 });
 
 test("registration never publishes a different session's home", async () => {

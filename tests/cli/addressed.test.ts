@@ -38,12 +38,12 @@ const write = (...extra: string[]) => ["write", "--job", "demo/j", "--uuid", A, 
 test("addressed admission: full/session, duplicates, self, never-joined list, unsubscribed, departed and cap", async () => {
   const good = await run(write("--to", `${B},ses_b`)); expect(good.code).toBe(0);
   expect(good.stdout).toContain(`${B}: in job; last ISC record `);
-  expect(good.stdout).toContain("; not prompted by this post: it sees this only when it next runs; before waiting on its reply, prompt it by Interlink (for a subagent, its caller)\n");
+  expect(good.stdout).toContain("; not prompted by this post: it sees this only when it next runs; before waiting on its reply, prompt it (for a subagent, its caller)\n");
   expect(good.stdout).not.toContain("this post prompted no one");
   expect(good.stdout).not.toContain("add --wake"); expect(good.stdout).not.toContain("host state not checked");
   const st = replay(await readFile(join(dir, "events.jsonl"))); expect(st.messages.at(-1)?.to).toEqual([B]);
   const plain = await run(["write", "--job", "demo/j", "--uuid", A, "--tag", "STATUS", "body"]); expect(plain.code).toBe(0);
-  expect(plain.stdout).toMatch(/unread for \d+ other active participant\(s\); this post prompted no one; before waiting on a reply, prompt the recipient by Interlink \(for a subagent, its caller\)\n/);
+  expect(plain.stdout).toMatch(/unread for \d+ other active participant\(s\); this post prompted no one; before waiting on a reply, prompt the recipient \(for a subagent, its caller\)\n/);
   for (const [to, detail] of [["ses_missing,not_joined", "ses_missing, not_joined"], [A, "own session"],
     [Array.from({ length: 17 }, (_, i) => `ses_${i}`).join(","), "1..16"], ["", "1..16"]]) {
     const result = await run(write("--to", to!)); expect(result.code).toBe(5); expect(result.stdout).toBe(""); expect(result.stderr).toContain(detail!);

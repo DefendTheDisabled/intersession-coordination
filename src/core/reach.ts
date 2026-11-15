@@ -228,7 +228,7 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
     const doing = context.has(a.by) ? `${context.get(a.by)}; ` : "";
     // Only a confirmed non-delivery of a message invites another prompt; an uncertain admission may have arrived.
     const escalate = consoleUser ? "" : pointer.kind === "message" && detail.startsWith("not delivered:")
-      ? "; if this blocks you, prompt it by Interlink, or tell the user (--tag USER)"
+      ? "; if this blocks you, prompt it another way, or tell the user (--tag USER)"
       : /^(not delivered:|admission unknown)/.test(detail) ? "; if this blocks you, tell the user (--tag USER)" : "";
     reports.push(`${a.by}: ${doing}${detail}${escalate}`);
   };
