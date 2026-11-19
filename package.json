@@ -1,20 +1,24 @@
 {
-  "name": "isc",
-  "version": "0.1.0",
-  "description": "InterSession Coordination - peer coordination between parallel OpenCode sessions through a shared plan and a notified append-only message log",
+  "name": "intersession-coordination",
+  "version": "1.0.0",
+  "description": "Shared plans, messages and a machine queue for cooperating acf-opencode sessions.",
   "type": "module",
-  "main": "src/plugin-entry.ts",
-  "private": true,
+  "main": "src/v2/plugin-entry.ts",
+  "exports": {
+    ".": "./src/v2/plugin-entry.ts"
+  },
+  "files": ["src", "schemas"],
+  "license": "MIT",
+  "repository": "https://github.com/DefendTheDisabled/intersession-coordination",
+  "engines": { "bun": "1.4.2" },
   "scripts": {
     "test": "bun test",
-    "typecheck": "bunx tsc --noEmit",
-    "isc": "bun run src/cli/isc.ts",
-    "lines": "bun run scripts/measure-lines.ts"
+    "typecheck": "bun run --bun tsc --noEmit",
+    "isc": "bun run src/cli/isc.ts"
   },
   "devDependencies": {
-    "@opencode-ai/plugin": "^1.18.10",
-    "@types/bun": "latest",
-    "ajv": "^8.17.1",
-    "typescript": "^5.7.0"
+    "@types/bun": "1.3.14",
+    "ajv": "8.20.0",
+    "typescript": "5.9.3"
   }
 }

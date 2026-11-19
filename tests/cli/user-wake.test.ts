@@ -1,4 +1,4 @@
-/** CP-int-006 v0.7: optional wake selection and a known caller-less console user. */
+/** Optional wake selection and a known caller-less console user. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { routePointers } from "../../src/core/reach.js";
 import { replay, unreadFor } from "../../src/core/replay.js";
-import { A, B, C, base, chain, encode, fake, message, node } from "../helpers/cp-int-005-fixtures.js";
+import { A, B, C, base, chain, encode, fake, message, node } from "../helpers/reach-fixtures.js";
 
 let root: string, dir: string, xdg: string;
 beforeEach(async () => {
@@ -18,20 +18,20 @@ beforeEach(async () => {
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 async function cli(args: string[], script: object = {}, killOnChain = false) {
-  const c = spawn(process.execPath, ["--no-env-file", "run", join(import.meta.dir, "../helpers/cp-int-005-cli.ts"), ...args], {
+  const c = spawn(process.execPath, ["--no-env-file", "run", join(import.meta.dir, "../helpers/reach-cli.ts"), ...args], {
     cwd: root, windowsHide: true, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP,
       TMP: process.env.TEMP, TMPDIR: process.env.TEMP, XDG_CONFIG_HOME: xdg, XDG_STATE_HOME: join(root, "state"),
-      CP005_JOB: dir, CP005_SCRIPT: JSON.stringify(script) },
+      ISC_TEST_JOB: dir, ISC_TEST_SCRIPT: JSON.stringify(script) },
   });
   let stdout = "", stderr = "";
   c.stdout.on("data", (x) => { stdout += x; }); c.stderr.on("data", (x) => {
-    stderr += x; if (killOnChain && stderr.includes('CP005:{"kind":"chain"')) c.kill();
+    stderr += x; if (killOnChain && stderr.includes('TRACE:{"kind":"chain"')) c.kill();
   });
   const timer = setTimeout(() => c.kill(), 4000);
   let code: number | null;
   try { code = await new Promise<number | null>((resolve, reject) => { c.on("error", reject); c.on("close", resolve); }); }
   finally { clearTimeout(timer); }
-  const calls = stderr.split(/\r?\n/).filter((s) => s.startsWith("CP005:")).map((s) => JSON.parse(s.slice(6)));
+  const calls = stderr.split(/\r?\n/).filter((s) => s.startsWith("TRACE:")).map((s) => JSON.parse(s.slice(6)));
   return { code, stdout, stderr, calls };
 }
 const user = (...flags: string[]) => ["write", "--job", "demo/j", "--as-user", ...flags, "--", "body"];
@@ -105,7 +105,7 @@ test("the CLI passes the canonical user's sender and message through subagent ro
   const busy = await cli(user("--to", B, "--wake"), { chains: { ses_b: chain(node("ses_b", null,
     { state: "running", activity: { tools: [{ name: "fixture", sinceMs: 0, basis: "call" }] } })) } });
   expect(busy.stdout).toContain("running fixture"); expect(busy.stdout).not.toContain("tell the user");
-  // The console counts a running member as reached only by this wording (console/src/core/isc.ts REACHED, fb8cd60).
+  // A console that reads these lines counts a running member as reached only by this wording.
   const reached = /(^|; )(sees it in its ISC notice|pointer admitted with running root|woke root|pointer stored with|it is waiting on its subagents)\b/;
   const consoleLine = busy.stdout.split(/\r?\n/).filter((l) => l.startsWith(`${B}: `) && !/; last ISC record \d\d:\d\d; /.test(l)).at(-1)!;
   expect(consoleLine).toContain("; sees it in its ISC notice at its next step"); expect(reached.test(consoleLine.slice(B.length + 2))).toBe(true);

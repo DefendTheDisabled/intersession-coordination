@@ -1,4 +1,4 @@
-/** CP-int-003 U-9/U-10. Child-only pass-through mocks over parent-marked real filesystem fixtures. */
+/** U-9/U-10. Child-only pass-through mocks over parent-marked real filesystem fixtures. */
 import { mock } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { nowTs } from "../../src/core/model.js";
 
 const OWNER_MARK = "isc archive-race-worker: parent-owned scratch\n";
 const GATE_MS = 15_000, PASS_MS = 20_000, HOLD_MS = 10_000;
-const BY = "Principal-GPT@proj:ses_b";
+const BY = "Writer-Second@proj:ses_b";
 const BATCH = ["race", "vanish-no-archive", "open-denied"];
 const ORDER = ["ownership-lost", "repair-missing", "rmdir-success", "late-claim-residue", "remove-entry-error"];
 const [mode = "", scratchArg = "", modeArg = ""] = process.argv.slice(2);

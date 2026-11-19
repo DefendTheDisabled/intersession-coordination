@@ -1,4 +1,4 @@
-/** CP-int-004 §3.9: derived family discovery, successor convergence and bound waits. */
+/** Derived family discovery, successor convergence and bound waits. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,8 +30,8 @@ function clock() {
   return { runtime, advance: (n: number) => { ms += n; polls++; }, polls: () => polls, elapsed: () => ms };
 }
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), "isc-cp004-family-")); root = join(scratch, "root");
-  await writeFile(join(scratch, "owner.json"), JSON.stringify({ owner: "ses_e880c7c9bffewSEjgOUMm1QSfb", kind: "queue-family-unit" }));
+  scratch = await mkdtemp(join(tmpdir(), "isc-queue-family-")); root = join(scratch, "root");
+  await writeFile(join(scratch, "owner.json"), JSON.stringify({ owner: "fixture-owner-a", kind: "queue-family-unit" }));
 });
 afterEach(async () => { await rm(scratch, { recursive: true, force: true }); });
 

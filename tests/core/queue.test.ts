@@ -1,4 +1,4 @@
-/** CP-int-004 §5.1: deterministic replay, observer schedules, wait recovery and exclusion. */
+/** Deterministic replay, observer schedules, wait recovery and exclusion. */
 import { afterEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
@@ -47,8 +47,8 @@ function clock(start = T, statuses: Record<number, "alive" | "gone" | "unknown">
 }
 const roots: string[] = [];
 async function fixture(...rows: Input[]) {
-  const root = await mkdtemp(join(tmpdir(), "isc-cp004-queue-")); roots.push(root);
-  await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "ses_e880c7c9bffewSEjgOUMm1QSfb", kind: "queue-test" }));
+  const root = await mkdtemp(join(tmpdir(), "isc-queue-core-")); roots.push(root);
+  await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "fixture-owner-a", kind: "queue-test" }));
   const job = join(root, "demo", "j");
   await mkdir(job, { recursive: true });
   await writeFile(join(job, "plan.md"), "");

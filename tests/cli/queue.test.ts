@@ -1,4 +1,4 @@
-/** CP-int-004 public commands, real child-process cancellation, and the success-only recipe. */
+/** Queue public commands, real child-process cancellation, and the success-only recipe. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -42,10 +42,10 @@ async function until(check: () => boolean | Promise<boolean>, label: string) {
 }
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "isc-cp004-cli-")); xdg = join(root, "config");
+  root = await mkdtemp(join(tmpdir(), "isc-queue-cli-")); xdg = join(root, "config");
   job = join(root, "global", "host-queue-1");
   await mkdir(job, { recursive: true }); await mkdir(xdg);
-  await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "ses_e880c7c9bffewSEjgOUMm1QSfb", kind: "queue-cli-test" }));
+  await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "fixture-owner-a", kind: "queue-cli-test" }));
   const events: IscEvent[] = [
     { seq: 1, kind: "job_open", ts: nowTs(), by: A },
     ...[A, B, D].map((by, i) => ({ seq: i + 2, kind: "join" as const, ts: nowTs(), by, groups: ["main"], start_at: 1 })),
@@ -478,14 +478,14 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).toContain("Twenty, plus");
   for (const command of ["init", "join", "write", "list", "read", "dismiss", "leave", "status", "view", "watch", "close", "reopen", "archive", "restore", "edit", "edit-done", "hold", "wait", "release", "queue"]) expect(text).toContain(`\`${command}`);
   for (const phrase of ["whole-machine queue", "false failures", "Run work only after wait succeeds", "LOCKED", "NOT_FOUND", "Never poll", "ISC_HOST_PID = ''", "async subagent", "leftover-load warning"]) expect(text).toContain(phrase);
-  // v0.11.2 criteria: queue only GPU and contention-sensitive work; assess memory per run, never by a size threshold.
+  // Queue criteria: queue only GPU and contention-sensitive work; assess memory per run, never by a size threshold.
   for (const phrase of ["Queue only work that needs the machine to itself", "installs and copies of any size",
     "The exception is tight memory", "check that the machine has room for it, in proportion to its size", "Estimate an unfamiliar run from a comparable one", "expected peak commit", "summed over its processes", "not working set",
-    "with the current commit headroom and what else is running", "If it fits with a sensible margin, run it",
+    "with the current commit headroom", "in proportion to its size and what else is running", "If it fits with a sensible margin, run it",
     "retire helper servers you no longer need as `/sub-instance-interlink` permits", "they take turns by holding `memory` claims", "a grant reserves no memory, so recheck the fit before you start",
     "it cannot exclude unclaimed runs", "check what running work could disturb it and agree a short quiet window with its owners before you hold", "Let that work finish and never stop it",
     "release and hold again later rather than keep the claim idle, whether or not `wait` has already granted it", "A leftover-load warning is different"]) expect(text).toContain(phrase);
-  // Retired size rules (v0.11.1's thresholds and option 3) must not return.
+  // Retired size rules (fixed thresholds and the earlier suite-exemption wording) must not return.
   for (const phrase of ["about 4 GB", "about 2 GB", "about 20 GB", "typecheck and suites run without a claim", "the one stability risk"]) expect(text).not.toContain(phrase);
   const tags = text.slice(text.indexOf("## Tags"), text.indexOf("## Waiting for the whole machine"));
   expect(tags).not.toContain("`HOLD`"); expect(tags).not.toContain("`RELEASE`");
@@ -494,7 +494,23 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   for (const phrase of ["longer than the CLI wait, in milliseconds", "2100000", "Directors give their session ID",
     "release ends the record, not the work", "keep the turn, do not start heavy work", "ParentProcessId",
     "empty descendant list alone is not clearance", "append lock is held", "repeated lock error",
-    "Do not post messages in the queue job", "Release before leaving", "Windows, not WSL"]) expect(text).toContain(phrase);
+    "Do not post messages in the queue job", "Release before leaving"]) expect(text).toContain(phrase);
+  // Host portability: queue commands run in the host's own OS and PID namespace; the leftover-load descendant walk is recursive
+  // with a Windows and a Linux form; the manual ISC_HOST_PID clear has a PowerShell and a POSIX form.
+  for (const phrase of ["Run queue commands in the host's OS and PID namespace; on a Windows host, not from WSL: claims record host PIDs.",
+    "on Windows inspect descendants of the warning's `host_pid` with `Get-CimInstance Win32_Process` / `ParentProcessId` recursively",
+    "on Linux, only while the original host is confirmed still running, recursively follow `pgrep -P PID` and inspect the selected PIDs with `ps -p PID -o pid,ppid,args`",
+    "After a Linux parent exits its children are reparented", "a reused PID identifies unrelated work", "that walk cannot recover their ownership",
+    "Use known worker identities or handles plus GPU or memory use",
+    "On Linux, compare expected peak memory demand with available RAM, usable swap and any container or VM limits",
+    "`$env:ISC_HOST_PID = ''` in PowerShell, or `unset ISC_HOST_PID` in a POSIX shell"]) expect(text).toContain(phrase);
+  // Invocation on the one remaining host: the session comes from OPENCODE_SESSION_ID, with a PowerShell form of the CLI path.
+  expect(text).toContain("Agent shells get `ISC_ROOT`, `ISC_CLI` and `ISC_HOST_PID` (the host process ID); the CLI takes your session from `OPENCODE_SESSION_ID`.");
+  expect(text).toContain('In PowerShell, use `"$env:ISC_CLI"`.');
+  // Retired forms must not return: the old host's session variable, registration and foreground-wait clauses, and size or incident anecdotes.
+  expect(text).not.toMatch(/\bv1\b/); expect(text).not.toContain("ISC_SESSION");
+  expect(text).not.toMatch(/\b\d+ GB\b|one crash/);
+  expect(text).not.toContain("its registration at `join` and `hold`");
   for (const phrase of ["global/host-queue-<n>", "no separate join step", "notice is information, not a grant",
     "On **either** path", "--job <project>/<job> --timeout 1", "up to an hour", "job-id#seq"]) expect(text).toContain(phrase);
   expect(text).not.toContain("&& <work-command>");
@@ -502,7 +518,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).toContain("so it can act on the line");
   expect(text).toContain("**A post prompts no one, even with `--to`.**");
   expect(text).toContain("**before you end your turn waiting on a reply, make sure each agent you are waiting on was prompted**");
-  // v0.11.3: the skill defines what can prompt an agent and how a subagent is reached; it routes no reader by role or tool.
+  // The skill defines what can prompt an agent and how a subagent is reached; it routes no reader by role or tool.
   expect(text).toContain("Each of these can prompt an addressee; which to use is your choice:");
   expect(text).toContain("- **An Interlink message.** Where the native `interlink` tool is enabled, it carries messages and tasks between top-level sessions on one service, as its description defines. `/sub-instance-interlink` reaches the sessions its description names.");
   expect(text).toContain("- **The subagent tool.** Through it a parent resumes its own subagent or adds to its open Task; the subagent answers by its return. A subagent is reached through its parent, so from outside its tree, through the top-level session it runs under.");
@@ -514,7 +530,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).not.toContain("add --wake"); expect(text).not.toContain("Wake only agents still working the job with you");
   expect(text).not.toContain("--as-user"); expect(text).not.toContain("needs no repeat");
   expect(/^description: (.*)$/m.exec(text)![1]).toContain("whole-machine work (GPU, timing, load-sensitive tests or memory-heavy runs)");
-  // v0.11.2: the description, always in the skills list, single-homes the isc shorthand that pointers and notices use.
+  // The description, always in the skills list, single-homes the isc shorthand that pointers and notices use.
   expect(/^description: (.*)$/m.exec(text)![1]).toContain("(`isc` is `bun run` with the path in the `ISC_CLI` environment variable)");
   expect(text).toContain("When your part of a job is done, `leave` it, so that no one addresses or wakes you for it.");
   expect(text).toContain('A director that wants a subagent not to wake others says "no ISC wakes".');

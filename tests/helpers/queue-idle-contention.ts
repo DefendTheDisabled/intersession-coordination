@@ -5,7 +5,7 @@ import { fail } from "../../src/core/errors.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { replay } from "../../src/core/replay.js";
-import { B, T, chain, fake, node } from "./cp-int-005-fixtures.js";
+import { B, T, chain, fake, node } from "./reach-fixtures.js";
 const original = store.withJobLock, dir = process.argv[2]!;
 let mono = 0, injected = false;
 mock.module("../../src/core/store.js", () => ({ ...store,

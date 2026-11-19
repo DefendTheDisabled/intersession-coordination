@@ -1,5 +1,5 @@
 /**
- * ISC tolerant reading, replay, and derived state — SPEC-ISC v0.5 §5.2, §5.4, §7.3.
+ * ISC tolerant reading, replay and derived state.
  *
  * "One log, all event-derived job state" (§2.4). Every roster, cursor, unread,
  * status, terminality and activity value in ISC is computed here by scanning
@@ -56,7 +56,7 @@ export interface JobState {
   /** True when the raw text is nonempty and does not end with `\n` (§7.2). */
   unterminatedTail: boolean;
   warnings: ReplayWarning[];
-  /** Open queue claims, in sequence order (CP-int-004 §3.2). */
+  /** Open queue claims, in sequence order. */
   claims: QueueClaim[];
   pendingWarning: GrantWarning | null;
 }

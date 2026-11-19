@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * ISC command-line interface — SPEC-ISC v0.5 §6.
+ * ISC command-line interface and command admission.
  *
  * Single-homed: this file is the only executable form of the CLI. There is no global
  * binary, template copy, generated CLI, or build step (§6, AC31).
@@ -30,7 +30,7 @@ import { Reach, routePointers } from "../core/reach.js";
 import { type LockedJob, withJobLock } from "../core/store.js";
 
 // ---------------------------------------------------------------------------
-// Command surface — exactly twenty, plus universal --help (§6.3, CP-int-006)
+// Command surface — exactly twenty, plus universal --help
 // ---------------------------------------------------------------------------
 
 interface CmdSpec {
@@ -1074,7 +1074,7 @@ async function cmdEditDone(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pr
 }
 
 // ---------------------------------------------------------------------------
-// Whole-machine queue commands — CP-int-004 §3.4
+// Whole-machine queue commands
 // ---------------------------------------------------------------------------
 
 async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {

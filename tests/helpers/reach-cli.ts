@@ -6,11 +6,11 @@ import * as store from "../../src/core/store.js";
 import * as fs from "node:fs/promises";
 import * as reach from "../../src/core/reach.js";
 import { nowTs } from "../../src/core/model.js";
-import { node, chain } from "./cp-int-005-fixtures.js";
+import { node, chain } from "./reach-fixtures.js";
 const realLock = store.withJobLock, realRead = fs.readFile, realStat = fs.stat;
-const script = JSON.parse(process.env.CP005_SCRIPT ?? "{}"), dir = process.env.CP005_JOB!;
+const script = JSON.parse(process.env.ISC_TEST_SCRIPT ?? "{}"), dir = process.env.ISC_TEST_JOB!;
 let changed = false, reads = 0, injecting = false;
-const print = (value: unknown) => console.error(`CP005:${JSON.stringify(value)}`);
+const print = (value: unknown) => console.error(`TRACE:${JSON.stringify(value)}`);
 const fakePath = join(process.env.XDG_CONFIG_HOME!, "memory-reach.ts");
 mock.module(fakePath, () => {
   print({ kind: "import" });

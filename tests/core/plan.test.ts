@@ -1,5 +1,5 @@
 /**
- * Protocol-markdown front matter — SPEC-ISC v0.5 §5.3.
+ * Protocol-markdown front matter — specification §5.3.
  * Covers the AC34 durability/encoding portion and the AC35 shared-predicate portion.
  */
 import { afterEach, describe, expect, test } from "bun:test";
@@ -11,7 +11,7 @@ import {
   parseBlock, renderAvailable, renderEditing, replaceSpan, resolveProtocolFile, RESERVED_TMP,
 } from "../../src/core/plan.js";
 
-const UUID = "Principal-Opus@state-model:ses_a";
+const UUID = "Writer-Primary@sample-work:ses_a";
 const TS = "2026-07-28T09:00:00.000-06:00";
 const TS2 = "2026-07-28T10:30:00.000-06:00";
 const CLAIM = ".lock.isc-tmp-break-2147483647-1700000000";

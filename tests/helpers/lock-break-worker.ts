@@ -1,4 +1,4 @@
-/** CP-int-003 lock scenarios. Child-only module mock; real store and owned filesystem. */
+/** Lock scenarios. Child-only module mock; real store and owned filesystem. */
 import { mock } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { strict as assert } from "node:assert";
@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 const real = { ...fs };
 const root = process.argv[2]!;
 const scenario = process.argv[3]!;
-assert.equal(JSON.parse(await real.readFile(join(root, "owner.json"), "utf8")).kind, "cp-int-003-unit");
+assert.equal(JSON.parse(await real.readFile(join(root, "owner.json"), "utf8")).kind, "isc-lock-unit");
 const DEAD = "2147483647", GONE_CLAIMANT = "2147483646", ME = String(process.pid);
 const actors = new AsyncLocalStorage<string>();
 const errno = (code: string, message = code) => Object.assign(new Error(message), { code });

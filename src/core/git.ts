@@ -1,5 +1,5 @@
 /**
- * Job-local Git recovery snapshots — SPEC-ISC v0.5 §10.5.
+ * Job-local Git recovery snapshots.
  *
  * Git here mitigates EXTERNAL reversion — host snapshot restoration and logical-mtime
  * regression have both reverted files in this project's history. It is explicitly not an
@@ -24,11 +24,10 @@ export type GitOutcome = "committed" | "committed-recovery" | "already-committed
  * Deterministic local author configuration (§10.5), so a boundary commit does not depend
  * on ambient user configuration.
  *
- * Verified rather than assumed: against a repository whose global AND system config are
- * both absent, a bare `git commit` fails `128 fatal: unable to auto-detect email
- * address`, while the same commit carrying these two `-c` overrides succeeds with both
- * author and committer exactly `ISC <isc@local.invalid>`. `-c` is therefore sufficient
- * and no `git config` write into the job repository is needed.
+ * Tests exclude ambient identity and disable Git's platform-dependent identity guess:
+ * a bare commit must fail, while these per-command overrides must produce author and
+ * committer exactly `ISC <isc@local.invalid>`. No repository configuration write is
+ * needed.
  */
 const IDENTITY = ["-c", "user.name=ISC", "-c", "user.email=isc@local.invalid"];
 

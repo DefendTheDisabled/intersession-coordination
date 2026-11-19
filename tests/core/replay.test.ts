@@ -1,13 +1,13 @@
 /**
- * Replay and derived-state tests — SPEC-ISC v0.5 §5.1, §5.2, §5.4.
+ * Replay and derived-state tests — specification §5.1, §5.2, §5.4.
  * Covers AC4, AC5, AC10, AC11 (lexical portion), AC13 (derived portion), AC17.
  */
 import { describe, expect, test } from "bun:test";
 import { isTerminal, replay, unreadFor, type JobState } from "../../src/core/replay.js";
 
-const A = "Principal-Opus@state-model:ses_a";
-const B = "Principal-GPT@state-model:ses_b";
-const C = "Partner-GPT@state-model:ses_c";
+const A = "Writer-Primary@sample-work:ses_a";
+const B = "Writer-Second@sample-work:ses_b";
+const C = "Worker-Next@sample-work:ses_c";
 
 const ts = (i: number): string => `2026-07-28T09:${String(i).padStart(2, "0")}:00.000-06:00`;
 const L = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`;
@@ -207,7 +207,7 @@ describe("record shape (§5.1)", () => {
   test("by must be a full ISC UUID", () => {
     const m = (by: unknown) => ({ seq: 4, kind: "message", ts: ts(4), by, group: "main", tag: "T", body: "b" });
     expect(bad(m("ses_a"))).toBe(true);
-    expect(bad(m("Principal-Opus@state-model"))).toBe(true);
+    expect(bad(m("Writer-Primary@sample-work"))).toBe(true);
     expect(bad(m("1bad@p:s"))).toBe(true);
     // Membership uses the session component alone (§5.2), so a different agent and
     // project on an active session is shape-valid and accepted.

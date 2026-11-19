@@ -1,4 +1,4 @@
-/** Whole-machine queue — CP-int-004 §3.2–3.4. No state survives outside the log. */
+/** Whole-machine queue. No authoritative queue state survives outside the log. */
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fail, IscError } from "./errors.js";

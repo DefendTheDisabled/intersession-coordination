@@ -1,0 +1,492 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://acf.local/isc/v0.5/output.schema.json",
+  "oneOf": [
+    { "$ref": "#/$defs/listOutput" },
+    { "$ref": "#/$defs/readOutput" },
+    { "$ref": "#/$defs/statusRootOutput" },
+    { "$ref": "#/$defs/statusJobOutput" },
+    { "$ref": "#/$defs/statusArchivedOutput" },
+    { "$ref": "#/$defs/viewOutput" },
+    { "$ref": "#/$defs/holdOutput" },
+    { "$ref": "#/$defs/waitOutput" },
+    { "$ref": "#/$defs/releaseOutput" },
+    { "$ref": "#/$defs/queueOutput" }
+  ],
+  "$defs": {
+    "safeSeq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "safeCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}(?:[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)$"
+    },
+    "uuid": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,63}@[A-Za-z0-9_][A-Za-z0-9._-]{0,127}:[A-Za-z0-9_][A-Za-z0-9._-]{0,255}$"
+    },
+    "sessionId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,255}$"
+    },
+    "groupName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^(?!\\s)(?![\\s\\S]*\\s$)[^,]+$"
+    },
+    "storedTag": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^(?![\\s\\S]*[a-z])[\\s\\S]+$"
+    },
+    "canonicalJob": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}/(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$"
+    },
+    "claimRef": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 81,
+      "pattern": "^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])#)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?#[1-9][0-9]*$"
+    },
+    "baseEvent": {
+      "type": "object",
+      "required": ["seq", "kind", "ts", "by"],
+      "properties": {
+        "seq": { "$ref": "#/$defs/safeSeq" },
+        "kind": { "enum": ["job_open", "join", "message", "read", "dismiss", "leave", "job_close", "reopen", "claim", "wait", "start", "release"] },
+        "ts": { "$ref": "#/$defs/timestamp" },
+        "by": { "$ref": "#/$defs/uuid" }
+      }
+    },
+    "jobOpen": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        {
+          "properties": {
+            "kind": { "const": "job_open" },
+            "title": { "type": "string", "minLength": 1 }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "join": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        {
+          "required": ["groups", "start_at"],
+          "properties": {
+            "kind": { "const": "join" },
+            "groups": { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "$ref": "#/$defs/groupName" }, "contains": { "const": "main" } },
+            "start_at": { "$ref": "#/$defs/safeSeq" }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "message": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        {
+          "required": ["group", "tag", "body"],
+          "properties": {
+            "kind": { "const": "message" },
+            "group": { "$ref": "#/$defs/groupName" },
+            "tag": { "$ref": "#/$defs/storedTag" },
+            "subject": { "type": "string" },
+            "body": { "type": "string" },
+            "to": { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "$ref": "#/$defs/uuid" } }
+          }
+        },
+        {
+          "if": { "properties": { "body": { "const": "" } }, "required": ["body"] },
+          "then": { "required": ["subject"], "properties": { "subject": { "type": "string", "minLength": 1 } } }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "readEvent": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        { "required": ["through"], "properties": { "kind": { "const": "read" }, "through": { "$ref": "#/$defs/safeSeq" } } }
+      ],
+      "unevaluatedProperties": false
+    },
+    "dismiss": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        {
+          "required": ["through"],
+          "properties": {
+            "kind": { "const": "dismiss" },
+            "through": { "$ref": "#/$defs/safeSeq" },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "leave": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        { "properties": { "kind": { "const": "leave" } } }
+      ],
+      "unevaluatedProperties": false
+    },
+    "jobClose": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        { "properties": { "kind": { "const": "job_close" }, "note": { "type": "string" } } }
+      ],
+      "unevaluatedProperties": false
+    },
+    "reopenEvent": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        { "required": ["reason"], "properties": { "kind": { "const": "reopen" }, "reason": { "type": "string", "minLength": 1 } } }
+      ],
+      "unevaluatedProperties": false
+    },
+    "claimEvent": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        {
+          "required": ["class", "eta", "note"],
+          "properties": {
+            "kind": { "const": "claim" },
+            "class": { "enum": ["gpu", "timing", "memory", "disk", "load"] },
+            "eta": { "type": "integer", "minimum": 1, "maximum": 1440 },
+            "note": { "type": "string", "minLength": 1 },
+            "director": { "oneOf": [{ "$ref": "#/$defs/uuid" }, { "$ref": "#/$defs/sessionId" }] },
+            "host_pid": { "$ref": "#/$defs/safeSeq" }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "waitEvent": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        {
+          "required": ["claim", "pid"],
+          "properties": {
+            "kind": { "const": "wait" },
+            "claim": { "$ref": "#/$defs/safeSeq" },
+            "pid": { "$ref": "#/$defs/safeSeq" }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "startEvent": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        { "required": ["claim"], "properties": { "kind": { "const": "start" }, "claim": { "$ref": "#/$defs/safeSeq" } } }
+      ],
+      "unevaluatedProperties": false
+    },
+    "releaseEvent": {
+      "allOf": [
+        { "$ref": "#/$defs/baseEvent" },
+        {
+          "required": ["claim"],
+          "properties": {
+            "kind": { "const": "release" },
+            "claim": { "$ref": "#/$defs/safeSeq" },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "event": {
+      "oneOf": [
+        { "$ref": "#/$defs/jobOpen" },
+        { "$ref": "#/$defs/join" },
+        { "$ref": "#/$defs/message" },
+        { "$ref": "#/$defs/readEvent" },
+        { "$ref": "#/$defs/dismiss" },
+        { "$ref": "#/$defs/leave" },
+        { "$ref": "#/$defs/jobClose" },
+        { "$ref": "#/$defs/reopenEvent" },
+        { "$ref": "#/$defs/claimEvent" },
+        { "$ref": "#/$defs/waitEvent" },
+        { "$ref": "#/$defs/startEvent" },
+        { "$ref": "#/$defs/releaseEvent" }
+      ]
+    },
+    "participant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["by", "sessionId", "groups", "cursor", "unread", "lastRecordTs"],
+      "properties": {
+        "by": { "$ref": "#/$defs/uuid" },
+        "sessionId": { "$ref": "#/$defs/sessionId" },
+        "groups": { "type": "array", "items": { "$ref": "#/$defs/groupName" }, "minItems": 1, "maxItems": 16, "uniqueItems": true, "contains": { "const": "main" } },
+        "cursor": { "$ref": "#/$defs/safeCount" },
+        "unread": { "$ref": "#/$defs/safeCount" },
+        "lastRecordTs": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+    "jobSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path", "status", "participantCount", "eventCount", "messageCount", "lastActivity"],
+      "properties": {
+        "id": { "$ref": "#/$defs/canonicalJob" },
+        "path": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["open", "closed"] },
+        "participantCount": { "$ref": "#/$defs/safeCount" },
+        "eventCount": { "$ref": "#/$defs/safeCount" },
+        "messageCount": { "$ref": "#/$defs/safeCount" },
+        "lastActivity": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+    "listOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "job", "events", "shown", "cursor", "unread"],
+      "properties": {
+        "command": { "const": "list" },
+        "job": { "type": "string", "minLength": 1 },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/event" } },
+        "shown": { "$ref": "#/$defs/safeCount" },
+        "cursor": { "$ref": "#/$defs/safeCount" },
+        "unread": { "$ref": "#/$defs/safeCount" }
+      }
+    },
+    "readOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "job", "messages", "advancing", "readRecordSeq", "cursorBefore", "cursorAfter", "unreadRemaining"],
+      "properties": {
+        "command": { "const": "read" },
+        "job": { "type": "string", "minLength": 1 },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/message" } },
+        "advancing": { "type": "boolean" },
+        "readRecordSeq": { "oneOf": [{ "$ref": "#/$defs/safeSeq" }, { "type": "null" }] },
+        "cursorBefore": { "$ref": "#/$defs/safeCount" },
+        "cursorAfter": { "$ref": "#/$defs/safeCount" },
+        "unreadRemaining": { "$ref": "#/$defs/safeCount" }
+      },
+      "oneOf": [
+        { "properties": { "advancing": { "const": true }, "readRecordSeq": { "$ref": "#/$defs/safeSeq" } } },
+        { "properties": { "advancing": { "const": false }, "readRecordSeq": { "type": "null" } } }
+      ]
+    },
+    "statusRootOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "scope", "root", "jobs", "jobCount"],
+      "properties": {
+        "command": { "const": "status" },
+        "scope": { "const": "root" },
+        "root": { "type": "string", "minLength": 1 },
+        "jobs": { "type": "array", "items": { "$ref": "#/$defs/jobSummary" } },
+        "jobCount": { "$ref": "#/$defs/safeCount" }
+      }
+    },
+    "archivedJobSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path", "status", "participantCount", "eventCount", "messageCount", "lastActivity", "source", "archive"],
+      "properties": {
+        "id": { "$ref": "#/$defs/canonicalJob" },
+        "path": { "type": "string", "minLength": 1 },
+        "status": { "const": "closed" },
+        "participantCount": { "$ref": "#/$defs/safeCount" },
+        "eventCount": { "$ref": "#/$defs/safeCount" },
+        "messageCount": { "$ref": "#/$defs/safeCount" },
+        "lastActivity": { "$ref": "#/$defs/timestamp" },
+        "source": { "const": "archive" },
+        "archive": { "type": "string", "minLength": 1 }
+      }
+    },
+    "statusArchivedOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "scope", "root", "jobs", "jobCount", "unreadable"],
+      "properties": {
+        "command": { "const": "status" },
+        "scope": { "const": "archived" },
+        "root": { "type": "string", "minLength": 1 },
+        "jobs": { "type": "array", "items": { "$ref": "#/$defs/archivedJobSummary" } },
+        "jobCount": { "$ref": "#/$defs/safeCount" },
+        "unreadable": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["archive", "reason"],
+            "properties": { "archive": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } }
+          }
+        }
+      }
+    },
+    "planFileTime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "ts", "format"],
+      "properties": {
+        "source": { "const": "file" },
+        "ts": { "type": "string", "minLength": 1 },
+        "format": { "enum": ["iso", "tar-listing"] }
+      },
+      "allOf": [{ "if": { "properties": { "format": { "const": "iso" } } }, "then": { "properties": { "ts": { "$ref": "#/$defs/timestamp" } } } }]
+    },
+    "planChanged": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/planFileTime" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "ts", "by", "seq"],
+          "properties": {
+            "source": { "const": "edit" },
+            "ts": { "$ref": "#/$defs/timestamp" },
+            "by": { "$ref": "#/$defs/uuid" },
+            "seq": { "$ref": "#/$defs/safeSeq" },
+            "fileTime": { "$ref": "#/$defs/planFileTime" }
+          }
+        }
+      ]
+    },
+    "viewOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "source", "job", "participants", "plan", "planChanged", "events"],
+      "properties": {
+        "command": { "const": "view" },
+        "source": { "enum": ["live", "archive"] },
+        "archive": { "type": "string", "minLength": 1 },
+        "job": { "$ref": "#/$defs/jobSummary" },
+        "participants": { "type": "array", "items": { "$ref": "#/$defs/participant" } },
+        "plan": { "type": "string" },
+        "planChanged": { "$ref": "#/$defs/planChanged" },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/event" } }
+      },
+      "oneOf": [
+        { "properties": { "source": { "const": "live" } }, "not": { "required": ["archive"] } },
+        { "properties": { "source": { "const": "archive" }, "job": { "properties": { "status": { "const": "closed" } } } }, "required": ["archive"] }
+      ]
+    },
+    "queueEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claim", "claimRef", "by", "director", "class", "eta", "note", "host_pid", "becameHolderAt", "start", "startedAt", "state", "waiting", "process", "pending"],
+      "properties": {
+        "claim": { "$ref": "#/$defs/safeSeq" },
+        "claimRef": { "$ref": "#/$defs/claimRef" },
+        "by": { "$ref": "#/$defs/uuid" },
+        "director": { "oneOf": [{ "$ref": "#/$defs/uuid" }, { "$ref": "#/$defs/sessionId" }, { "type": "null" }] },
+        "class": { "enum": ["gpu", "timing", "memory", "disk", "load"] },
+        "eta": { "type": "integer", "minimum": 1, "maximum": 1440 },
+        "note": { "type": "string", "minLength": 1 },
+        "host_pid": { "oneOf": [{ "$ref": "#/$defs/safeSeq" }, { "type": "null" }] },
+        "becameHolderAt": { "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "start": { "oneOf": [{ "$ref": "#/$defs/safeSeq" }, { "type": "null" }] },
+        "startedAt": { "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "state": { "type": "string", "minLength": 1 },
+        "waiting": { "enum": ["waiting", "not waiting", "unknown"] },
+        "process": { "enum": ["alive", "gone", "unknown"] },
+        "pending": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] }
+      },
+      "oneOf": [
+        { "properties": { "start": { "type": "null" }, "startedAt": { "type": "null" } } },
+        { "properties": { "start": { "$ref": "#/$defs/safeSeq" }, "startedAt": { "$ref": "#/$defs/timestamp" } } }
+      ]
+    },
+    "grantWarning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claim", "release"],
+      "properties": {
+        "claim": { "$ref": "#/$defs/claimEvent" },
+        "release": { "$ref": "#/$defs/releaseEvent" }
+      }
+    },
+    "holdOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "job", "claim", "claimRef", "place", "holder", "next"],
+      "properties": {
+        "command": { "const": "hold" },
+        "job": { "type": "string", "minLength": 1 },
+        "claim": { "$ref": "#/$defs/safeSeq" },
+        "claimRef": { "$ref": "#/$defs/claimRef" },
+        "place": { "$ref": "#/$defs/safeSeq" },
+        "holder": { "$ref": "#/$defs/queueEntry" },
+        "next": { "type": "string" }
+      }
+    },
+    "waitOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "job", "claim", "claimRef", "result", "start", "startedAt", "alreadyStarted", "warning"],
+      "properties": {
+        "command": { "const": "wait" },
+        "job": { "type": "string", "minLength": 1 },
+        "claim": { "$ref": "#/$defs/safeSeq" },
+        "claimRef": { "$ref": "#/$defs/claimRef" },
+        "result": { "const": "granted" },
+        "start": { "$ref": "#/$defs/safeSeq" },
+        "startedAt": { "$ref": "#/$defs/timestamp" },
+        "alreadyStarted": { "type": "boolean" },
+        "warning": { "oneOf": [{ "$ref": "#/$defs/grantWarning" }, { "type": "null" }] }
+      }
+    },
+    "releaseOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "job", "claim", "claimRef", "seq", "by", "reason", "started", "startedAt"],
+      "properties": {
+        "command": { "const": "release" },
+        "job": { "type": "string", "minLength": 1 },
+        "claim": { "$ref": "#/$defs/safeSeq" },
+        "claimRef": { "$ref": "#/$defs/claimRef" },
+        "seq": { "$ref": "#/$defs/safeSeq" },
+        "by": { "$ref": "#/$defs/uuid" },
+        "reason": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] },
+        "started": { "type": "boolean" },
+        "startedAt": { "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] }
+      },
+      "oneOf": [
+        { "properties": { "started": { "const": false }, "startedAt": { "type": "null" } } },
+        { "properties": { "started": { "const": true }, "startedAt": { "$ref": "#/$defs/timestamp" } } }
+      ]
+    },
+    "queueOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "job", "claims", "recordCount", "rolloverDue", "warning"],
+      "properties": {
+        "command": { "const": "queue" },
+        "job": { "type": "string", "minLength": 1 },
+        "claims": { "type": "array", "items": { "$ref": "#/$defs/queueEntry" } },
+        "recordCount": { "$ref": "#/$defs/safeCount" },
+        "rolloverDue": { "type": "boolean" },
+        "warning": { "oneOf": [{ "$ref": "#/$defs/grantWarning" }, { "type": "null" }] }
+      }
+    },
+    "statusJobOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "scope", "job", "participants"],
+      "properties": {
+        "command": { "const": "status" },
+        "scope": { "const": "job" },
+        "job": { "$ref": "#/$defs/jobSummary" },
+        "participants": { "type": "array", "items": { "$ref": "#/$defs/participant" } }
+      }
+    }
+  }
+}

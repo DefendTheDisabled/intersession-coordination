@@ -7,11 +7,11 @@ import { idleReleaseReason, hostExitReason, nowTs, type IscEvent } from "../../s
 import { replay, unreadFor } from "../../src/core/replay.js";
 import { renderNotice, scanRoot, resetCache } from "../../src/plugin/notice.js";
 import { noticeSet, noticeKey } from "../../src/plugin/stored-notice.js";
-import { A, B, T, base, claim, encode, message, type Input } from "../helpers/cp-int-005-fixtures.js";
+import { A, B, T, base, claim, encode, message, type Input } from "../helpers/reach-fixtures.js";
 const roots: string[] = [];
 afterEach(async () => { resetCache(); for (const r of roots.splice(0)) await rm(r, { recursive: true, force: true }); });
 async function fixture(rows: Input[]) {
-  const root = await mkdtemp(join(tmpdir(), "isc-cp005-notice-")); roots.push(root);
+  const root = await mkdtemp(join(tmpdir(), "isc-addressed-notice-")); roots.push(root);
   const put = async (id: string, records: Input[]) => {
     const dir = join(root, "global", id); await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "plan.md"), ""); await writeFile(join(dir, "events.jsonl"), encode([...base, ...records]));
@@ -61,7 +61,7 @@ test("own voluntary release does not show; self exit, self idle and another sess
   }
 });
 
-test("addressed first within cap, heading and omitted counts; no addresses preserves v0.9 selection", () => {
+test("addressed first within cap, heading and omitted counts; no addresses keeps the default most-recent selection", () => {
   const messages: IscEvent[] = Array.from({ length: 500 }, (_, i) => ({ ...message, seq: i + 1, by: B, to: [A] }));
   const job = { canonical: "demo/j", closed: false, lastActivity: message.ts, unread: messages, sessionID: "ses_a" };
   const rendered = renderNotice([job], DEFAULT_VALUES.notice);

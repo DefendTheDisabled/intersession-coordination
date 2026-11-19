@@ -1,5 +1,5 @@
 /**
- * ISC UUID and participant resolution — SPEC-ISC §6.2, §8.7.3.
+ * ISC UUID and participant resolution.
  *
  * Membership comparisons use the session component (§5.2), so a supplied full UUID is
  * CHECKED against the roster rather than used to select from it — which is why a stale

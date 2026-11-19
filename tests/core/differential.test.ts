@@ -1,12 +1,12 @@
 /**
- * Differential replay gate — SPEC-ISC v0.5 AC14 / AC17 ("an independent scan",
+ * Differential replay gate — AC14 / AC17 ("an independent scan",
  * "an independent replay").
  *
  * `tests/oracle/` is a second, deliberately naive implementation written from the
- * SPEC by a different model family, which never read `src/`. Agreement between two
- * independent readings over a generated corpus is evidence no single-implementation
- * suite can produce; a disagreement is a defect in one of them, to be adjudicated
- * against the SPEC rather than reconciled by making one match the other.
+ * specification without reading `src/`. Agreement between two independent readings
+ * over a generated corpus is evidence no single-implementation suite can produce;
+ * a disagreement is a defect in one of them, to be adjudicated against the
+ * specification rather than reconciled by making one match the other.
  */
 import { describe, expect, test } from "bun:test";
 import { isTerminal, replay, unreadFor } from "../../src/core/replay.js";

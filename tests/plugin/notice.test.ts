@@ -1,17 +1,17 @@
 /**
- * Plugin scan, cache, and notice rendering — SPEC-ISC v0.5 §8.3, §8.4.
+ * Plugin scan, cache, and notice rendering — specification §8.3, §8.4.
  * Covers AC19 (scan/terminal-skip/cache) and AC22 (multiple jobs and safe summaries).
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NoticeConfig } from "../../src/core/config.js";
 import type { IscEvent } from "../../src/core/model.js";
 import { capSummary, type JobUnread, normalizeLine, renderNotice, resetCache, scanRoot } from "../../src/plugin/notice.js";
 
-const A = "Principal-Opus@state-model:ses_a";
-const B = "Principal-GPT@state-model:ses_b";
+const A = "Writer-Primary@sample-work:ses_a";
+const B = "Writer-Second@sample-work:ses_b";
 const CFG: NoticeConfig = { enabled: true, maxItems: 5, maxSubjectChars: 80 };
 
 const ts = (i: number): string => `2026-07-28T09:${String(i).padStart(2, "0")}:00.000-06:00`;
@@ -81,14 +81,14 @@ describe("notice rendering (§8.4, AC22)", () => {
   });
 
   test("renders only the agent-name component of the author identity", () => {
-    const text = renderNotice([job("p/j", [msg(1, { by: "Partner-GPT@some-project:ses_zzz" })])], CFG);
-    expect(text).toContain(" Partner-GPT STATUS ");
+    const text = renderNotice([job("p/j", [msg(1, { by: "Worker-Next@some-project:ses_zzz" })])], CFG);
+    expect(text).toContain(" Worker-Next STATUS ");
     expect(text).not.toContain("ses_zzz");
   });
 
   test("an empty normalized tag renders as an em dash", () => {
     // Tag position becomes "—", then the fixed " — " separator, then the summary.
-    expect(renderNotice([job("p/j", [msg(1, { tag: " \t " })])], CFG)).toContain(" Principal-Opus — — s1");
+    expect(renderNotice([job("p/j", [msg(1, { tag: " \t " })])], CFG)).toContain(" Writer-Primary — — s1");
   });
 
   test("an absent or blank subject falls back to the first nonempty body line", () => {
@@ -144,13 +144,15 @@ describe("root scan and cache (§8.3, AC19)", () => {
     L({ seq: 3, kind: "join", ts: ts(2), by: B, groups: ["main"], start_at: 3 });
 
   test("an absent root is an empty successful no-op", async () => {
-    expect(await scanRoot(join(tmpdir(), "isc-absent-root-xyz"), "ses_b", noop)).toEqual([]);
+    const parent = await makeRoot(), absent = join(parent, "absent");
+    expect(await scanRoot(absent, "ses_b", noop)).toEqual([]);
+    expect(await stat(absent).catch(() => null)).toBeNull();
   });
 
   test("an active participant with unread is reported; the author is not", async () => {
     const root = await makeRoot();
-    await makeJob(root, "state-model", "j1", opened + L({ seq: 4, kind: "message", ts: ts(4), by: A, group: "main", tag: "T", body: "x" }));
-    expect((await scanRoot(root, "ses_b", noop)).map((j) => j.canonical)).toEqual(["state-model/j1"]);
+    await makeJob(root, "sample-work", "j1", opened + L({ seq: 4, kind: "message", ts: ts(4), by: A, group: "main", tag: "T", body: "x" }));
+    expect((await scanRoot(root, "ses_b", noop)).map((j) => j.canonical)).toEqual(["sample-work/j1"]);
     resetCache();
     expect(await scanRoot(root, "ses_a", noop)).toEqual([]);
   });
@@ -170,6 +172,7 @@ describe("root scan and cache (§8.3, AC19)", () => {
     const r = await scanRoot(root, "ses_b", noop);
     expect(r[0]!.closed).toBe(true);
     expect(r[0]!.unread).toHaveLength(1);
+    expect(renderNotice(r, CFG)).toContain("p/open-unread · 1 unread · closed");
 
     resetCache();
     const root2 = await makeRoot();

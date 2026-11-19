@@ -1,5 +1,5 @@
 /**
- * Configuration — SPEC-ISC v0.5 §9.
+ * Configuration loading and command-input limits.
  *
  * Configuration governs whether a NEW agent-supplied command value is admitted. It
  * never determines whether an existing record is valid, which is why nothing in
@@ -209,7 +209,7 @@ export function renderConfigFile(root: string): string {
 
   // Idle releases stay off until all queue writers are upgraded and activation is authorized
   "queue": { "idleRelease": false }
-  // Optional once installed: "interlink": { "module": "<absolute path to isc-reach.ts>", "api": "v1" }
+  // Optional once installed: "interlink": { "module": "<absolute path to isc-reach.ts>", "api": "v2" }
 }
 `;
 }

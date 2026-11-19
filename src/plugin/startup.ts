@@ -1,4 +1,4 @@
-/** Shared plugin startup — SPEC-ISC §6.1, §9 (creation side), §10.4. */
+/** Shared configuration startup and initialization archive pass. */
 import { access, mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { archiveJob, evaluateEligibility, withCollision } from "../core/archive.js";

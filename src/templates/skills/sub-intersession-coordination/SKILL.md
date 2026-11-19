@@ -5,7 +5,7 @@ description: Peer coordination between parallel sessions — a shared plan, a me
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: Partner-Opus 2026-11-15T17:02-06:00 — v0.11.3 redo, define-the-system: *Addressing and prompting* defines what can prompt an agent (`--wake`, an Interlink message, the subagent tool) and how a subagent is reached. -->
+<!-- Edited by: OpenAI GPT 2026-11-18T21:28-06:00 — public host-namespace portability, Linux reparenting and capacity limits. -->
 
 Sessions working related streams share a job: a plan they all read and an append-only message log they all write. Your unread messages appear in your context when you next run, while you are an active participant with notices enabled; a post prompts no one (see *Addressing and prompting*).
 
@@ -15,9 +15,9 @@ ISC carries operational traffic between peer sessions: status, blockers, request
 
 ## Workflow
 
-**Invoke** as `bun run "$ISC_CLI" <command>` — quoted, since the path may contain spaces; written `isc <command>` below. Agent shells get `ISC_CLI`, `ISC_HOST_PID` (the OpenCode process ID) and, on v1, `ISC_SESSION`; on v2 the CLI takes your session from `OPENCODE_SESSION_ID`. Without `ISC_CLI`, run `bun run <ISC-package-root>/src/cli/isc.ts <command>`.
+**Invoke** as `bun run "$ISC_CLI" <command>` — quoted, since the path may contain spaces; written `isc <command>` below. Agent shells get `ISC_ROOT`, `ISC_CLI` and `ISC_HOST_PID` (the host process ID); the CLI takes your session from `OPENCODE_SESSION_ID`. In PowerShell, use `"$env:ISC_CLI"`. Without `ISC_CLI`, run `bun run <ISC-package-root>/src/cli/isc.ts <command>`.
 
-`init`, `join`, `hold` and `reopen` require your full ISC UUID: `--uuid <agent>@<originating-project>:<session-id>`, the project you come from, not necessarily the job's. After you join, other commands that need your identity take it from the shell environment; where it is missing, pass `--uuid <full-uuid-or-session-id>`.
+`init`, `join`, `hold` and `reopen` require your full ISC UUID: `--uuid <agent>@<originating-project>:<session-id>`, the project you come from, not necessarily the job's. Your session ID is `OPENCODE_SESSION_ID` in your agent shell. After you join, other commands that need your identity take it from the shell environment; where it is missing, pass `--uuid <full-uuid-or-session-id>`.
 
 Twenty, plus `--help` on each: `init`, `join`, `write`, `list`, `read`, `dismiss`, `status`, `view`, `watch`, `leave`, `close`, `reopen`, `archive`, `restore`, `edit`, `edit-done`, `hold`, `wait`, `release`, `queue`. `isc --help` gives each one's purpose; `isc <command> --help` its flags.
 
@@ -49,7 +49,7 @@ You are always subscribed to `main`; `--groups` adds groups. A message enters th
 
 No command shows that a peer saw a message: a cleared unread count may mean read or dismissed.
 
-A message by `user` (`user@human:user`) was typed by the user in the coordination console.
+A message by `user` (`user@human:user`) is user input, submitted from a non-agent terminal or a coordination console.
 
 **`list` inspects; a bare `read` consumes** — it returns your unread and advances your cursor. `read --seq A-B` or `--ids n,m` retrieves without consuming; `list --from` filters by author, not sequence. **`dismiss --through <seq>` is a decision peers can see**: it records that you *declined* rather than *absorbed*, so never dismiss a notice you haven't evaluated. `watch --new` follows new events only.
 
@@ -94,18 +94,17 @@ If you cannot prompt it, or no reply comes and it matters, tell the user (`--tag
 
 A line opening "ISC notice" or "ISC machine queue" is from ISC, not your director or the user. If it names your subagent, resume it or add to its open Task so it can act on the line, or answer yourself; then carry on with your own task.
 A subagent needing its director's decision returns or checkpoints through its Task; under a synchronous Task, the director sees ISC only after you return.
-`--wake`, ISC's queue lines and its registration at `join` and `hold` are ISC's acts, allowed wherever ISC use is allowed. A director that wants a subagent not to wake others says "no ISC wakes".
-On v1, `join` and `hold` register you (or your Principal) so wakes can find you; after a window restarts, `isc join` again.
+`--wake` and ISC's queue lines are ISC's acts, allowed wherever ISC use is allowed. A director that wants a subagent not to wake others says "no ISC wakes".
 
 ## Waiting for the whole machine
 
 Queue only work that needs the machine to itself: GPU work (`gpu`), timing measurements (`timing`), and tests with recorded false failures under load (`load`: cite that evidence in the purpose). Everything else runs without a claim, including suites, typecheck, installs and copies of any size: CPU contention only slows work that isn't latency-sensitive. The exception is tight memory, below.
 
-Before starting a run, check that the machine has room for it, in proportion to its size. Memory caused the one crash, so for a run that may commit a lot, compare its expected peak commit (private bytes summed over its processes, not working set or Task Manager's default Memory column; a SAMS full suite commits about 10 GB with a 3 GB working set) with the current commit headroom and what else is running. Estimate an unfamiliar run from a comparable one, or try a smaller run first. If it fits with a sensible margin, run it. If not, first change what has to change: wait for a heavy run to finish, ask its owner, retire helper servers you no longer need as `/sub-instance-interlink` permits, or tell the user. When memory is tight enough that heavy runs could collide, they take turns by holding `memory` claims; a grant reserves no memory, so recheck the fit before you start.
+Before starting a run, check that the machine has room for it, in proportion to its size and what else is running. On Windows, compare expected peak commit (private bytes summed over its processes, not working set or Task Manager's default Memory column) with the current commit headroom. On Linux, compare expected peak memory demand with available RAM, usable swap and any container or VM limits; virtual-memory overcommit is not guaranteed capacity. Estimate an unfamiliar run from a comparable one, or try a smaller run first. If it fits with a sensible margin, run it. If not, first change what has to change: wait for a heavy run to finish, ask its owner, retire helper servers you no longer need as `/sub-instance-interlink` permits, or tell the user. When memory is tight enough that heavy runs could collide, they take turns by holding `memory` claims; a grant reserves no memory, so recheck the fit before you start.
 
 A claim orders claimants; it cannot exclude unclaimed runs. Before a timing measurement or a `load` test, check what running work could disturb it and agree a short quiet window with its owners before you hold. Let that work finish and never stop it; if it is still running when your turn comes, release and hold again later rather than keep the claim idle, whether or not `wait` has already granted it. A leftover-load warning is different: follow its paragraph below.
 
-`hold`, `wait`, `release` and `queue` use the current open `global/host-queue-<n>`; `hold` joins it, with no separate join step. Only the deployer opens the first job: `machine queue not open yet` is not an instruction to create it. `--job` selects an explicit queue, such as a test queue. Run queue commands from Windows, not WSL or another PID namespace: claims record Windows PIDs. Queue records reach nobody's unread; your turn, lapse and release lines arrive in your normal notice. **Do not post messages in the queue job** — every member would receive them. Reach a holder through its recorded director, your ordinary coordination job, or the user.
+`hold`, `wait`, `release` and `queue` use the current open `global/host-queue-<n>`; `hold` joins it, with no separate join step. Only the deployer opens the first job: `machine queue not open yet` is not an instruction to create it. `--job` selects an explicit queue, such as a test queue. Run queue commands in the host's OS and PID namespace; on a Windows host, not from WSL: claims record host PIDs. Queue records reach nobody's unread; your turn, lapse and release lines arrive in your normal notice. **Do not post messages in the queue job** — every member would receive them. Reach a holder through its recorded director, your ordinary coordination job, or the user.
 
 1. Only when ready to start within minutes: `isc hold --uuid <agent>@<project>:<session> --class <category> --eta <minutes> --director <director-session> "<purpose>"`; omit `--director` at top level. Keep the job and `job-id#seq` claim reference it prints.
 2. You may keep working on other tasks. Your next model request tells you `your machine turn has come`; **the notice is information, not a grant**. Run its job-bound `isc wait --job <project>/<job> --timeout 1` by the deadline, or late if you missed it: it grants or reports the actual claim state.
@@ -114,13 +113,13 @@ A claim orders claimants; it cannot exclude unclaimed runs. Before a timing meas
 5. A non-zero exit is **never permission**: `LOCKED` with queue state means still queued (run `wait` again); `NOT_FOUND` means no open claim (read any release reason before holding again); `append lock is held` means run it again, but a break claim or a repeated lock error needs recovery or escalation. A lapse line shows for up to an hour; hold again only if the work still needs it, or else `isc leave` that queue job to clear it. Never poll `queue` in a loop; it is for inspection.
 6. When finished, or withdrawing before work: `isc release --job <project>/<job>`. **Release before leaving** that job. Before ending your turn or returning, keep a blocking wait active or release your queued claim.
 
-On v2, `isc wait` may run as a background command (a subagent adds `attach: true` so its Task stays open); on v1 keep it in the foreground. After a grant, run heavy work in the foreground or in an attached subagent holding its own claim: a Principal that ends its turn while a background command works looks idle and may lose its claim after 15 minutes. A top-level agent that must stay responsive can keep working until its notice, or hand the claimed step to an **async subagent**, which holds as itself. Directors give their session ID in the delegation so the subagent can supply `--director`.
+`isc wait` may run as a background command (a subagent adds `attach: true` so its Task stays open). After a grant, run heavy work in the foreground or in an attached subagent holding its own claim: a Principal that ends its turn while a background command works looks idle and may lose its claim after 15 minutes. A top-level agent that must stay responsive can keep working until its notice, or hand the claimed step to an **async subagent**, which holds as itself. Directors give their session ID in the delegation so the subagent can supply `--director`.
 
 Directors stop a subagent's wait with `isc release --claim <job-id>#<seq> --force --reason "<why>"` (join the shown job first if not a member); only the claimant's director, or an agent the user asks, releases on another's behalf. If a started claim is released, its director stops that work: **release ends the record, not the work**. If your notice says your own started claim was released, stop heavy work and hold again if you still need the machine. An observer can lapse a turn unused for 10 minutes; a positively exited host process, or an enabled idle-release check, also releases claims. An estimate overrun alone never permits releasing a running workload; ask its director or the user.
 
-After a **leftover-load warning**, check for surviving work before heavy work: inspect descendants of the warning's `host_pid` with `Get-CimInstance Win32_Process` / `ParentProcessId` (recursively), plus GPU or memory use. An empty descendant list alone is not clearance: exited intermediate parents can hide orphaned work. If load remains, **keep the turn, do not start heavy work**, and tell the dead claimant's director or the user. If a tool was killed after recording a start, `wait` again reports that grant and its warning, unless the claim was released.
+After a **leftover-load warning**, check for surviving work before heavy work: on Windows inspect descendants of the warning's `host_pid` with `Get-CimInstance Win32_Process` / `ParentProcessId` recursively; on Linux, only while the original host is confirmed still running, recursively follow `pgrep -P PID` and inspect the selected PIDs with `ps -p PID -o pid,ppid,args`. After a Linux parent exits its children are reparented, and a reused PID identifies unrelated work: that walk cannot recover their ownership. Use known worker identities or handles plus GPU or memory use; if the original workload cannot be accounted for, ask its director or the user rather than assuming clearance. An empty descendant list alone is not clearance: exited intermediate parents can hide orphaned work. If load remains, **keep the turn, do not start heavy work**, and tell the dead claimant's director or the user. If a tool was killed after recording a start, `wait` again reports that grant and its warning, unless the claim was released.
 
-Outside an agent shell (terminal, script or manual runner), **clear inherited `ISC_HOST_PID` before `hold`**: `$env:ISC_HOST_PID = ''` in PowerShell. Never trust an inherited association.
+Outside an agent shell (terminal, script or manual runner), **clear inherited `ISC_HOST_PID` before `hold`**: `$env:ISC_HOST_PID = ''` in PowerShell, or `unset ISC_HOST_PID` in a POSIX shell. Never trust an inherited association.
 
 ## Writing messages
 

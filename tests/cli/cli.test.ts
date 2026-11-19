@@ -1,5 +1,5 @@
 /**
- * CLI end-to-end behaviour — SPEC-ISC v0.5 §6.
+ * CLI end-to-end behaviour — specification §6.
  * Covers AC1, AC2, AC3, AC6, AC13, AC24 (output + mapping), AC29, AC33, and the
  * §6.5 invariant that stdout is EMPTY on every nonzero exit.
  *
@@ -16,8 +16,8 @@ import { join } from "node:path";
 
 const BUN = process.execPath; // subprocesses use the runtime selected for this suite
 const CLI = join(import.meta.dir, "..", "..", "src", "cli", "isc.ts");
-const A = "Principal-Opus@demo:ses_alpha";
-const B = "Principal-GPT@demo:ses_beta";
+const A = "Writer-Primary@demo:ses_alpha";
+const B = "Writer-Second@demo:ses_beta";
 
 interface Run { code: number; stdout: string; stderr: string }
 
@@ -284,7 +284,7 @@ describe("exit-code mapping sweep (§6.5)", () => {
   });
 });
 
-describe("resolved SPEC ambiguities (§14)", () => {
+describe("resolved specification ambiguities (§14)", () => {
   test("O-5: a present but RELATIVE ISC_ROOT fails loudly rather than being ignored", async () => {
     // Silently ignoring it is the worst outcome: the operator believes storage was
     // redirected and jobs are created somewhere else entirely.
@@ -372,7 +372,7 @@ describe("status output contract (§6.3.8, AC37)", () => {
     expect(JSON.parse(r.stdout)).toMatchObject({ scope: "root", jobs: [], jobCount: 0 });
   });
 });
-describe("edit target refusal (§5.3, §6.3.14; CP-int-003 lock-break claim)", () => {
+describe("edit target refusal (§5.3, §6.3.14; lock-break claim)", () => {
   test("a lock-break claim name is refused as ISC-reserved without a file or log change", async () => {
     await init();
     const jobDir = join(root, "demo", "j");

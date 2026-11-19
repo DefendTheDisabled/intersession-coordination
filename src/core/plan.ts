@@ -1,5 +1,5 @@
 /**
- * Protocol-markdown front matter — SPEC-ISC v0.5 §5.3.
+ * Protocol-markdown front matter and cooperative editing claims.
  *
  * This block is file-local edit metadata, NOT a projection of event state (§2.4): it
  * affects no derived value, notice, or archive eligibility. It arbitrates concurrent

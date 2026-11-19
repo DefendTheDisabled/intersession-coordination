@@ -1,5 +1,5 @@
 /**
- * Root scan, in-process cache, and notice rendering — SPEC-ISC v0.5 §8.3, §8.4.
+ * Root scan, in-process cache and notice rendering.
  *
  * The cache holds parsed file content and validation verdicts only. It is never
  * persisted and has no authority (§5). Steady-state cost is one `stat` per live job,

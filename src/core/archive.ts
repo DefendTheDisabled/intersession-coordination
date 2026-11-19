@@ -1,5 +1,5 @@
 /**
- * Archive and restore — SPEC-ISC v0.5 §10.1–§10.4.
+ * Archive, restore and read-only archive inspection.
  *
  * Terminality — closed with an empty unread set for every active participant — supplies
  * the "finished versus merely old" guarantee age alone cannot. That is why no

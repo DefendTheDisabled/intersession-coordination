@@ -1,8 +1,0 @@
-{
-  "identity": { "script": "assert-files.ps1" },
-  "locks": { "script": "assert-files.ps1" },
-  "singleton": { "inProcess": true },
-  "resources": { "inProcess": true },
-  "readiness": { "na": "ISC exposes no readiness, broker or service another Location depends on; B's fake turns are H1." },
-  "specifics": { "na": "Harness sessions do not join ISC jobs; per-session notices and shell identity are exercised in T-H, not claimed from this startup/disposal walk." }
-}

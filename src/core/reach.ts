@@ -1,4 +1,4 @@
-/** CP-int-005 §3.3–3.4. Only this CLI-side boundary loads Interlink; no job state is stored here. */
+/** Only this CLI-side boundary loads optional Interlink; no job state is stored here. */
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { InterlinkConfig } from "./config.js";

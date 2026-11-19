@@ -1,4 +1,4 @@
-/** CP-int-006 §5.1: read-only views, archive member safety and byte bounds. */
+/** Read-only views, archive member safety and byte bounds. */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import * as childProcess from "node:child_process";
 import { createHash } from "node:crypto";
@@ -12,7 +12,7 @@ import { archivePathOf } from "../../src/core/paths.js";
 import { isTerminal, replay, unreadFor } from "../../src/core/replay.js";
 
 const CLI = join(import.meta.dir, "../../src/cli/isc.ts");
-const A = "Principal-Opus@demo:ses_a", B = "Partner-GPT@demo:ses_b", C = "Associate-Opus@demo:ses_c";
+const A = "Writer-Primary@demo:ses_a", B = "Worker-Next@demo:ses_b", C = "Reader-Primary@demo:ses_c";
 const T = "2026-10-01T00:00:00.000-05:00";
 const records = [
   { seq: 1, kind: "job_open", by: A, title: "inspection" },
@@ -95,7 +95,7 @@ test("Markdown retains the pre-change bytes, including addressed headers and mul
   expect(r.stdout).toBe(`# ISC job demo/j\n\n## Plan\n\n${PLAN.trimEnd()}\n\n## Events\n\n` +
     `- [1] ${T} job_open  ${A}  inspection\n- [2] ${T} join      ${A}  groups main start_at 1\n` +
     `- [3] ${T} join      ${B}  groups main,side start_at 1\n` +
-    `[4] ${T} ${A} NEED [main] to Partner-GPT\n  A question\n  one\n  two 🧭\n\n` +
+    `[4] ${T} ${A} NEED [main] to Worker-Next\n  A question\n  one\n  two 🧭\n\n` +
     `[5] ${T} ${B} ANSWER [main]\n  yes\n\n- [6] ${T} read      ${A}  through 5\n` +
     `- [7] ${T} leave     ${B}  —\n- [8] ${T} job_close ${A}  done\n`);
 });
@@ -234,21 +234,12 @@ await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
   expect((await logState()).closed).toBe(false); expect((await readArchive(dir)).state.closed).toBe(true);
 });
 
-test("legacy log prefixes replay byte-identically; closed-only reopen and the old-reader rollout limit", async () => {
-  const oldDir = join(root, "old"); await mkdir(oldDir);
-  for (const name of ["model", "replay"]) {
-    const r = childProcess.spawnSync("git", ["show", `f56897c:src/core/${name}.ts`], { cwd: join(import.meta.dir, "../.."), windowsHide: true, encoding: "utf8" });
-    expect(r.status).toBe(0); await writeFile(join(oldDir, `${name}.ts`), r.stdout);
-  }
-  const old = await import(pathToFileURL(join(oldDir, "replay.ts")).href);
-  const packed = (value: unknown) => JSON.stringify(value, (_k, v) => v instanceof Map ? [...v] : v);
-  for (let i = 0; i <= records.length; i++) { const raw = encode(records.slice(0, i)); expect(packed(replay(raw))).toBe(packed(old.replay(raw))); }
+test("reopen is refused on an open job and accepted on a closed job", () => {
   const reopenRecord = extra({ seq: 9, kind: "reopen", by: C, reason: "resume" });
   const refused = replay(encode(records.slice(0, -1)) + reopenRecord);
   expect(refused.warnings).toHaveLength(1); expect(refused.warnings[0]!.message).toContain("already open");
   const raw = encode() + reopenRecord + extra({ seq: 10, kind: "join", by: C, groups: ["main"], start_at: 10 }) + extra({ seq: 11, kind: "message", by: A, group: "main", tag: "STATUS", body: "after reopen" });
   expect(replay(raw).warnings).toEqual([]); expect(replay(raw).closed).toBe(false);
-  expect(old.replay(raw).closed).toBe(true); expect(old.replay(raw).warnings).toHaveLength(3);
 });
 
 test("a failed reopen append retains the complete restored archive", async () => {

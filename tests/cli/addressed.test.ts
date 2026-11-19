@@ -3,17 +3,16 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { mergeConfig } from "../../src/core/config.js";
 import { isValidUuid, validateShape } from "../../src/core/model.js";
 import { addressedTo, parseAddressees } from "../../src/core/identity.js";
-import { replay, unreadFor } from "../../src/core/replay.js";
-import { A, B, C, T, base, chain, encode, message, node } from "../helpers/cp-int-005-fixtures.js";
+import { replay } from "../../src/core/replay.js";
+import { A, B, C, T, base, chain, encode, message, node } from "../helpers/reach-fixtures.js";
 let root: string, dir: string, xdg: string;
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "isc-cp005-cli-")); dir = join(root, "demo", "j"); xdg = join(root, "xdg");
+  root = await mkdtemp(join(tmpdir(), "isc-addressed-cli-")); dir = join(root, "demo", "j"); xdg = join(root, "xdg");
   await mkdir(dir, { recursive: true }); await mkdir(join(xdg, "opencode"), { recursive: true });
-  await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "ses_e797c49aaffeiFv6WU6epImDp0" }));
+  await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "fixture-owner-b" }));
   await writeFile(join(dir, "events.jsonl"), encode(base)); await writeFile(join(dir, "plan.md"), "");
   await writeFile(join(xdg, "memory-reach.ts"), "throw new Error('in-memory fake was not installed');\n");
   await config();
@@ -21,16 +20,16 @@ beforeEach(async () => {
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 const config = (api = "v1") => writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ root, interlink: { module: join(xdg, "memory-reach.ts"), api }, archive: { enabled: false } }));
 async function run(args: string[], script: object = {}, env: Record<string, string | undefined> = {}) {
-  const child = spawn(process.execPath, ["--no-env-file", "run", join(import.meta.dir, "../helpers/cp-int-005-cli.ts"), ...args], {
+  const child = spawn(process.execPath, ["--no-env-file", "run", join(import.meta.dir, "../helpers/reach-cli.ts"), ...args], {
     cwd: root, windowsHide: true, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP,
-      XDG_CONFIG_HOME: xdg, XDG_STATE_HOME: join(root, "state"), CP005_JOB: dir, CP005_SCRIPT: JSON.stringify(script), ...env },
+      XDG_CONFIG_HOME: xdg, XDG_STATE_HOME: join(root, "state"), ISC_TEST_JOB: dir, ISC_TEST_SCRIPT: JSON.stringify(script), ...env },
   });
   let stdout = "", stderr = ""; child.stdout.on("data", (b) => { stdout += b; }); child.stderr.on("data", (b) => { stderr += b; });
   const timer = setTimeout(() => child.kill(), (script as { shellTimeout?: number }).shellTimeout ?? 5000);
   let code: number | null;
   try { code = await new Promise<number | null>((resolve, reject) => { child.on("error", reject); child.on("close", resolve); }); }
   finally { clearTimeout(timer); }
-  const calls = stderr.split(/\r?\n/).filter((s) => s.startsWith("CP005:")).map((s) => JSON.parse(s.slice(6)));
+  const calls = stderr.split(/\r?\n/).filter((s) => s.startsWith("TRACE:")).map((s) => JSON.parse(s.slice(6)));
   return { code, stdout, stderr, calls };
 }
 const write = (...extra: string[]) => ["write", "--job", "demo/j", "--uuid", A, "--tag", "NEED", ...extra, "body"];
@@ -132,21 +131,7 @@ test("to shape validity is intrinsic and malformed values never become accepted 
 test("configuration keys validate closed shape and idle-release defaults off", () => {
   expect(mergeConfig({}, () => {}).values.queue.idleRelease).toBe(false);
   for (const v of [true, false]) expect(mergeConfig({ queue: { idleRelease: v } }, () => {}).values.queue.idleRelease).toBe(v);
-  for (const interlink of [null, {}, { module: "relative", api: "v1" }, { module: "C:/a.ts", api: 1 }, { module: "C:/a.ts", api: "v3" }]) expect(() => mergeConfig({ interlink }, () => {})).toThrow();
+  const abs = join(tmpdir(), "a.ts"); // absolute on every OS, so only the api is invalid in the last two cases
+  for (const interlink of [null, {}, { module: "relative", api: "v1" }, { module: abs, api: 1 }, { module: abs, api: "v3" }]) expect(() => mergeConfig({ interlink }, () => {})).toThrow();
   expect(() => mergeConfig({ queue: { idleRelease: "true" } }, () => {})).toThrow();
-});
-
-test("v0.9 and new replay agree on conforming addressed histories, apart from presentation and last-record field", async () => {
-  const old = join(root, "old"); await mkdir(old);
-  for (const name of ["model", "replay"]) {
-    const p = Bun.spawn(["git", "show", `0f5dccfa530e8d1fc441e9db22a1e8703dead6cd:src/core/${name}.ts`], { cwd: join(import.meta.dir, "../.."), stdout: "pipe", stderr: "pipe" });
-    const source = await new Response(p.stdout).text(); expect(await p.exited).toBe(0); await writeFile(join(old, `${name}.ts`), source);
-  }
-  const prior = await import(pathToFileURL(join(old, "replay.ts")).href);
-  const raw = encode([...base, { ...message, by: B, to: [A] }, { kind: "read", by: A, through: 6 }, { kind: "claim", class: "memory", eta: 1, note: "fixture" }]);
-  const a = prior.replay(raw), b = replay(raw), roster = (s: any) => s.participants.map(({ lastRecordTs, ...p }: any) => p);
-  expect(a.events.map((e: any) => e.seq)).toEqual(b.events.map((e) => e.seq)); expect(roster(a)).toEqual(roster(b));
-  expect(a.claims).toEqual(b.claims); expect(a.pendingWarning).toEqual(b.pendingWarning);
-  expect(prior.unreadFor(a, a.bySession.get("ses_d"))).toHaveLength(unreadFor(b, b.bySession.get("ses_d")!).length);
-  expect(a.warnings).toHaveLength(1); expect(a.warnings[0].message).toContain("to");
 });

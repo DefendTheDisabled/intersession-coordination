@@ -1,5 +1,5 @@
 /**
- * Centralized exit-code mapping — SPEC-ISC §6.5; CP-int-003.
+ * Centralized exit-code mapping.
  *
  * "Implementations do not invent per-command symbols." Every failure in ISC is
  * raised as an `IscError` carrying one of these six symbols, and exactly one place

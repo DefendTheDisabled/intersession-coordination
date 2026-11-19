@@ -1,15 +1,15 @@
 /**
- * ISC UUID and participant resolution — SPEC-ISC v0.5 §6.2. Covers AC33.
+ * ISC UUID and participant resolution — specification §6.2. Covers AC33.
  */
 import { describe, expect, test } from "bun:test";
 import type { IscError } from "../../src/core/errors.js";
 import { requireFullUuid, resolveParticipant } from "../../src/core/identity.js";
 import { replay } from "../../src/core/replay.js";
 
-const A = "Principal-Opus@state-model:ses_a";
-const B = "Principal-GPT@state-model:ses_b";
+const A = "Writer-Primary@sample-work:ses_a";
+const B = "Writer-Second@sample-work:ses_b";
 /** Same agent name as A, different session — must stay independently addressable. */
-const A2 = "Principal-Opus@state-model:ses_c";
+const A2 = "Writer-Primary@sample-work:ses_c";
 
 const ts = (i: number): string => `2026-07-28T09:${String(i).padStart(2, "0")}:00.000-06:00`;
 const L = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`;
@@ -52,13 +52,13 @@ describe("post-join resolution (§6.2)", () => {
   });
 
   test("a mismatching or stale full form is VALIDATION", () => {
-    expect(codeOf(() => resolveParticipant(state, "Principal-Opus@other:ses_a", null, true))).toBe("VALIDATION");
-    expect(codeOf(() => resolveParticipant(state, "Renamed@state-model:ses_a", null, true))).toBe("VALIDATION");
+    expect(codeOf(() => resolveParticipant(state, "Writer-Primary@other:ses_a", null, true))).toBe("VALIDATION");
+    expect(codeOf(() => resolveParticipant(state, "Renamed@sample-work:ses_a", null, true))).toBe("VALIDATION");
   });
 
   test("a repeat join that changes the displayed UUID makes the OLD full form stale", () => {
-    const renamed = replay(`${log}${L({ seq: 6, kind: "join", ts: ts(5), by: "Renamed@state-model:ses_a", groups: ["main"], start_at: 1 })}`);
-    expect(resolveParticipant(renamed, "ses_a", null, true).by).toBe("Renamed@state-model:ses_a");
+    const renamed = replay(`${log}${L({ seq: 6, kind: "join", ts: ts(5), by: "Renamed@sample-work:ses_a", groups: ["main"], start_at: 1 })}`);
+    expect(resolveParticipant(renamed, "ses_a", null, true).by).toBe("Renamed@sample-work:ses_a");
     expect(codeOf(() => resolveParticipant(renamed, A, null, true))).toBe("VALIDATION");
   });
 

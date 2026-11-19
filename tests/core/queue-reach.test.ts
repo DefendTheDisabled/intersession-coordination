@@ -6,12 +6,12 @@ import { idleReleaseReason, nowTs, sessionOf } from "../../src/core/model.js";
 import { QueueReach, type QueueRuntime, waitForTurn, appendQueue } from "../../src/core/queue.js";
 import { replay } from "../../src/core/replay.js";
 import { withJobLock } from "../../src/core/store.js";
-import { A, B, C, T, base, chain, claim, encode, fake, node, type Input } from "../helpers/cp-int-005-fixtures.js";
+import { A, B, C, T, base, chain, claim, encode, fake, node, type Input } from "../helpers/reach-fixtures.js";
 const roots: string[] = [];
 afterEach(async () => { for (const r of roots.splice(0)) await rm(r, { recursive: true, force: true }); });
 async function fixture(...rows: Input[]) {
-  const root = await mkdtemp(join(tmpdir(), "isc-cp005-queue-")); roots.push(root);
-  await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "ses_e797c49aaffeiFv6WU6epImDp0" }));
+  const root = await mkdtemp(join(tmpdir(), "isc-queue-reach-")); roots.push(root);
+  await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "fixture-owner-b" }));
   const dir = join(root, "global", "host-queue-1"); await mkdir(dir, { recursive: true });
   await writeFile(join(dir, "events.jsonl"), encode([...base, ...rows])); await writeFile(join(dir, "plan.md"), "");
   return dir;

@@ -1,4 +1,4 @@
-/** CP-int-002 T-11 — SPEC-ISC §6.2 / v2 §8.7 identity precedence. */
+/** T-11 — specification §6.2 / v2 §8.7 identity precedence. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

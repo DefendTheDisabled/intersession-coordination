@@ -1,6 +1,6 @@
 /**
  * Append lock, owner liveness, tail repair, and append durability.
- * SPEC-ISC v0.5 §7.1, §7.2. Covers AC7, AC8, AC9, AC32.
+ * Specification §7.1, §7.2. Covers AC7, AC8, AC9, AC32.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -13,8 +13,8 @@ import { replay } from "../../src/core/replay.js";
 import { repairTail, withJobLock } from "../../src/core/store.js";
 
 const BUN = process.execPath; // subprocesses use the runtime selected for this suite
-const A = "Principal-Opus@state-model:ses_a";
-const B = "Principal-GPT@state-model:ses_b";
+const A = "Writer-Primary@sample-work:ses_a";
+const B = "Writer-Second@sample-work:ses_b";
 const ts = (i: number): string => `2026-07-28T09:${String(i).padStart(2, "0")}:00.000-06:00`;
 const L = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`;
 

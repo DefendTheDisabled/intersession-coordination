@@ -1,4 +1,4 @@
-/** CP-int-003 deterministic interleavings. Every module mock lives in its own process. */
+/** Deterministic lock-break interleavings. Every module mock lives in its own process. */
 import { expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -33,8 +33,8 @@ const cases = [
 ] as const;
 
 async function run(scenario: string, program = worker) {
-  const root = await mkdtemp(join(tmpdir(), "isc-cp003-lock-"));
-  await writeFile(join(root, "owner.json"), JSON.stringify({ kind: "cp-int-003-unit", owner: "ses_e8e2a4f79ffeKyIqX9Vijwv5D3", scenario }));
+  const root = await mkdtemp(join(tmpdir(), "isc-lock-break-"));
+  await writeFile(join(root, "owner.json"), JSON.stringify({ kind: "isc-lock-unit", owner: "fixture-owner-c", scenario }));
   try {
     const result = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
       execFile(process.execPath, ["--no-env-file", "run", program, root, scenario], { timeout: 30_000, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {

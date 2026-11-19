@@ -1,15 +1,14 @@
 /**
- * §6.4 machine-interface schema oracle — AC24.
+ * Public machine-interface schema conformance.
  *
- * The SPEC publishes a JSON Schema Draft 2020-12 as "the public output contract".
+ * The package publishes a JSON Schema Draft 2020-12 output contract.
  * Asserting fields one at a time (as the other CLI tests do) cannot establish
  * conformance to it: the schema encodes `unevaluatedProperties: false`, safe-integer
  * bounds, identity grammars, the mandatory `main`, and the `advancing`/`readRecordSeq`
  * pairing — constraints no hand-written assertion set reliably covers.
  *
- * The schema is EXTRACTED FROM THE SPEC rather than copied, so it cannot drift from
- * the contract it is supposed to enforce. AC24 also names relations the schema cannot
- * express; those are asserted separately at the bottom.
+ * The checked-in schema is loaded directly. Relations the schema cannot express
+ * are asserted separately at the bottom.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -21,20 +20,9 @@ import { join } from "node:path";
 
 const BUN = process.execPath; // subprocesses use the runtime selected for this suite
 const CLI = join(import.meta.dir, "..", "..", "src", "cli", "isc.ts");
-const SPEC = process.env.ISC_SPEC_PATH ?? join(import.meta.dir, "..", "..", "..", "Artifacts_Agents", "SPEC", "SPEC-ISC.md");
-const A = "Principal-Opus@demo:ses_alpha";
-const B = "Principal-GPT@demo:ses_beta";
-
-/** Pull the §6.4 schema out of the SPEC so it can never drift from the contract. */
-export function extractSchema(specText: string): object {
-  const marker = "The public output contract is JSON Schema Draft 2020-12:";
-  const at = specText.indexOf(marker);
-  if (at < 0) throw new Error("SPEC no longer contains the §6.4 schema marker");
-  const open = specText.indexOf("```json", at);
-  const start = specText.indexOf("\n", open) + 1;
-  const end = specText.indexOf("```", start);
-  return JSON.parse(specText.slice(start, end)) as object;
-}
+const SCHEMA = join(import.meta.dir, "..", "..", "schemas", "cli-output.schema.json");
+const A = "Writer-Primary@demo:ses_alpha";
+const B = "Writer-Second@demo:ses_beta";
 
 let validate: ValidateFunction;
 let root: string;
@@ -42,7 +30,7 @@ let xdg: string;
 let cwd: string;
 
 beforeAll(async () => {
-  const schema = extractSchema(await readFile(SPEC, "utf8")) as any;
+  const schema = JSON.parse(await readFile(SCHEMA, "utf8"));
   validate = new Ajv2020({ strict: false, allErrors: true }).compile(schema);
 });
 
@@ -62,7 +50,7 @@ function isc(args: string[], script = CLI): Promise<Run> {
   });
 }
 
-/** Validate against the SPEC schema, surfacing Ajv's errors when it fails. */
+/** Validate against the published schema, surfacing Ajv's errors when it fails. */
 function conforms(payload: unknown): void {
   const ok = validate(payload);
   if (!ok) {
@@ -84,9 +72,9 @@ afterEach(async () => {
   for (const d of [root, xdg, cwd]) await rm(d, { recursive: true, force: true });
 });
 
-describe("the SPEC schema is extractable and compiles", () => {
+describe("the public schema is loadable and compiles", () => {
   test("it is Draft 2020-12 with the ten documented output shapes", async () => {
-    const schema = extractSchema(await readFile(SPEC, "utf8")) as Record<string, unknown>;
+    const schema = JSON.parse(await readFile(SCHEMA, "utf8")) as Record<string, unknown>;
     expect(schema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
     expect((schema.oneOf as unknown[])).toHaveLength(10);
   });

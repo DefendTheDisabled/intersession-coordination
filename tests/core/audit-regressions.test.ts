@@ -1,9 +1,9 @@
 /**
- * Regression coverage for defects found by the independent post-implementation audit
- * (Associate-GPT, cross-family) and by Partner-Opus's cross-review.
+ * Regression coverage for defects found by independent post-implementation review
+ * (an external audit and a cross-review).
  *
- * Each test reproduces the auditor's ORIGINAL demonstration, so a regression fails
- * here for the same reason the defect was found. Numbering follows the audit report.
+ * Each test reproduces the reviewer's ORIGINAL demonstration, so a regression fails
+ * here for the same reason the defect was found. Numbering follows the original findings.
  */
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -16,8 +16,8 @@ import { parseBlock, resolveProtocolFile } from "../../src/core/plan.js";
 import { replay } from "../../src/core/replay.js";
 import { renderNotice } from "../../src/plugin/notice.js";
 
-const A = "Principal-Opus@demo:ses_a";
-const B = "Principal-GPT@demo:ses_b";
+const A = "Writer-Primary@demo:ses_a";
+const B = "Writer-Second@demo:ses_b";
 const TS = "2026-07-28T09:00:00.000-06:00";
 const L = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`;
 const OPEN = L({ seq: 1, kind: "job_open", ts: TS, by: A, title: "x" });
@@ -146,7 +146,7 @@ describe("audit #4 — departed group-selective retrieval is bounded by latest-j
   });
 });
 
-describe("Partner-Opus — Date.parse rolls over rather than rejecting impossible dates", () => {
+describe("cross-review — Date.parse rolls over rather than rejecting impossible dates", () => {
   test("the hazard is real, which is why isValidTs is the sole barrier", () => {
     expect(Number.isNaN(Date.parse("2026-02-30T00:00:00.000-06:00"))).toBe(false);
     expect(Number.isNaN(Date.parse("2026-04-31T00:00:00.000-06:00"))).toBe(false);

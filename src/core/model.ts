@@ -1,5 +1,5 @@
 /**
- * ISC record model — SPEC-ISC v0.5 §5.1 (event records) and §5.2 (lexical rules).
+ * ISC record model: event records and lexical rules.
  *
  * Shape validity is INTRINSIC to a record: required fields, types, lexical forms
  * and cross-field sequence bounds. It never consults configuration (§5.2), which

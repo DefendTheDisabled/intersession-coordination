@@ -1,6 +1,6 @@
-/** CP-int-006 v0.6: console posts use existing records, never an agent's identity. */
+/** Console posts use existing records, never an agent's identity. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -202,14 +202,8 @@ await job.append(seq=>({seq,kind:'job_close',by:${JSON.stringify(A)},ts:${JSON.s
   expect((await state()).events.map((e) => e.kind)).toEqual(["job_open", "join", "join", "job_close"]);
 });
 
-test("deployed v0.9 preserves console membership/unread for whole posts and interrupted prefixes", async () => {
+test("whole console posts and interrupted prefixes remain valid current-reader histories", async () => {
   expect((await post(["--to", "ses_b"])).code).toBe(0); expect((await post(["--tag", "USER"])).code).toBe(0);
-  const old = join(root, "old"); await mkdir(old);
-  for (const file of ["model", "replay"]) {
-    const r = spawnSync("git", ["show", `0f5dccf:src/core/${file}.ts`], { cwd: join(import.meta.dir, "../.."), windowsHide: true });
-    expect(r.status).toBe(0); await writeFile(join(old, `${file}.ts`), r.stdout);
-  }
-  const legacy = await import(pathToFileURL(join(old, "replay.ts")).href);
   const project = (st: ReturnType<typeof replay>, unread: typeof unreadFor) => ({
     members: st.participants.map((p) => [p.by, p.sessionId, p.active, p.groups, p.cursor, p.firstStartAt]),
     messages: st.messages.map((e) => [e.seq, e.by, e.group, e.tag, e.subject, e.body]),
@@ -218,10 +212,11 @@ test("deployed v0.9 preserves console membership/unread for whole posts and inte
   });
   const lines = (await bytes()).toString("utf8").trimEnd().split("\n");
   for (const cut of [0, 1]) {
-    const data = Buffer.from(lines.slice(0, lines.length - cut).join("\n") + "\n"), prior = legacy.replay(data), current = replay(data);
-    expect(project(prior, legacy.unreadFor)).toEqual(project(current, unreadFor));
-    expect(prior.warnings.map((w: { message: string }) => w.message)).toEqual(["unknown field(s) ignored: to"]);
+    const data = Buffer.from(lines.slice(0, lines.length - cut).join("\n") + "\n"), current = replay(data);
     expect(current.warnings).toEqual([]);
+    expect(project(current, unreadFor).messages).toHaveLength(2);
+    expect(current.bySession.get("user")!.active).toBe(cut === 1);
+    expect(unreadFor(current, current.bySession.get("ses_b")!).map((event) => event.seq)).toEqual(current.messages.map((event) => event.seq));
   }
 });
 

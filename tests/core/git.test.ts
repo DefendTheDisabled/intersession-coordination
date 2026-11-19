@@ -1,5 +1,5 @@
 /**
- * Job-local Git recovery snapshots — SPEC-ISC v0.5 §10.5.
+ * Job-local Git recovery snapshots — specification §10.5.
  * Covers AC36 and the `close` HEAD-inspection half of AC12.
  */
 import { afterEach, describe, expect, test } from "bun:test";
@@ -10,8 +10,8 @@ import { join } from "node:path";
 import { IscError } from "../../src/core/errors.js";
 import { commitBoundary, gitAvailable, headHasCloseSeq, initJobRepo } from "../../src/core/git.js";
 
-const A = "Principal-Opus@proj:ses_a";
-const B = "Principal-GPT@proj:ses_b";
+const A = "Writer-Primary@proj:ses_a";
+const B = "Writer-Second@proj:ses_b";
 const CLAIM = ".lock.isc-tmp-break-2147483647-1700000000";
 const ts = (i: number): string => `2026-07-28T09:${String(i).padStart(2, "0")}:00.000-06:00`;
 const L = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`;
@@ -76,19 +76,27 @@ async function withoutGit<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Run `fn` against a Git that can see no global or system configuration at all. */
+/** Exclude ambient configuration/identity and Git's platform-dependent identity guess. */
 async function withoutGitIdentity<T>(fn: () => Promise<T>): Promise<T> {
   const nowhere = join(tmpdir(), "isc-no-such-gitconfig");
-  const saved = { g: process.env.GIT_CONFIG_GLOBAL, s: process.env.GIT_CONFIG_SYSTEM };
+  const keys = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TEMPLATE_DIR", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"];
+  const saved = new Map(keys.map((key) => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
   process.env.GIT_CONFIG_GLOBAL = nowhere;
   process.env.GIT_CONFIG_SYSTEM = nowhere;
+  process.env.GIT_CONFIG_COUNT = "1";
+  process.env.GIT_CONFIG_KEY_0 = "user.useConfigOnly";
+  process.env.GIT_CONFIG_VALUE_0 = "true";
   try {
     return await fn();
   } finally {
-    if (saved.g === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-    else process.env.GIT_CONFIG_GLOBAL = saved.g;
-    if (saved.s === undefined) delete process.env.GIT_CONFIG_SYSTEM;
-    else process.env.GIT_CONFIG_SYSTEM = saved.s;
+    for (const key of keys) {
+      const value = saved.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 }
 

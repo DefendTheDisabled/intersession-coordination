@@ -1,4 +1,4 @@
-/** CP-int-003 U-7: fixed filesystem mtimes and exact production claim names. Child only. */
+/** U-7: fixed filesystem mtimes and exact production claim names. Child only. */
 import { mock } from "bun:test";
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
@@ -6,7 +6,7 @@ import * as fs from "node:fs/promises";
 import { basename, join } from "node:path";
 
 const real = { ...fs }, root = process.argv[2]!, DEAD = "2147483647";
-assert.equal(JSON.parse(await real.readFile(join(root, "owner.json"), "utf8")).kind, "cp-int-003-unit");
+assert.equal(JSON.parse(await real.readFile(join(root, "owner.json"), "utf8")).kind, "isc-lock-unit");
 const base = 1_700_000_000_000_000_000n;
 // Windows FILETIME supports exact 100 ns ticks. The last two pre-boundary cases
 // are 500 ns and 100 ns before the next second, not rounded JS Date fixtures.

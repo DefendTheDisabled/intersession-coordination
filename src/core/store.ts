@@ -1,6 +1,6 @@
 /**
  * Append lock, serialized dead-lock breaking, liveness, tail repair, and append.
- * SPEC-ISC §7.1, §7.2; CP-int-003. Trusted-local, cooperating, same-user processes.
+ * Trusted-local, cooperating, same-user processes.
  *
  * The three correctness mechanisms are: the lock and break claim prevent interleaving,
  * ownership confirmation prevents displaced writers, and tail repair recovers an

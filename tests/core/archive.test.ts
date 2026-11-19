@@ -1,5 +1,5 @@
 /**
- * Archive and restore — SPEC-ISC v0.5 §10.1–§10.4. Covers AC16, AC17, and §10.2's
+ * Archive and restore — specification §10.1–§10.4. Covers AC16, AC17, and §10.2's
  * conservative-failure, high-water and concurrency rules.
  */
 import { afterEach, describe, expect, test } from "bun:test";
@@ -18,8 +18,8 @@ import { replay } from "../../src/core/replay.js";
 import { withJobLock } from "../../src/core/store.js";
 import { initializationArchivePass } from "../../src/plugin/startup.js";
 
-const A = "Principal-Opus@proj:ses_a";
-const B = "Principal-GPT@proj:ses_b";
+const A = "Writer-Primary@proj:ses_a";
+const B = "Writer-Second@proj:ses_b";
 const L = (o: Record<string, unknown>): string => `${JSON.stringify(o)}\n`;
 const DAY = 86_400_000;
 const tsDaysAgo = (d: number): string => nowTs(new Date(Date.now() - d * DAY));
@@ -543,7 +543,7 @@ describe("initialization archive selection (§10.4)", () => {
   });
 });
 
-describe("CP-int-003 U-9 positive acquisition absence", () => {
+describe("U-9 positive acquisition absence", () => {
   test("U-9 confirmed-absent job is NOT_FOUND with exact details and no callback (R-4)", async () => {
     const root = await newRoot(), dir = await makeJob(root, terminalLog(5));
     await rm(dir, { recursive: true, force: true });
@@ -615,14 +615,14 @@ async function expectFaithful(dir: string, log: string, nested = false) {
 function expectLockLast(f: Facts) {
   const s = f.state;
   if (s.eventsAtLockRemoval || s.appendOpens || s.calledBack || s.legacyRecursiveRm) {
-    console.error("CP-int-003 U-10 observed countercase", JSON.stringify(f));
+    console.error("U-10 observed countercase", JSON.stringify(f));
   }
   expect(s.eventsAtLockRemoval).toBe(false); // functional R-6 discriminator, not just call shape
   expect(s.appendOpens).toBe(0); expect(s.calledBack).toBe(false);
   expect(s.legacyRecursiveRm).toBe(false); expect(s.published).toBe(true); expect(s.holdTimedOut).toBe(false);
   expect(f.final.eventsExists).toBe(false);
 }
-describe("CP-int-003 U-9/U-10 instrumented real-filesystem schedules", () => {
+describe("U-9/U-10 instrumented real-filesystem schedules", () => {
   test("U-9 two passes reach acquisition after precheck; loser skips both archived jobs (R-4)", async () => {
     const { scratch, root, log, dirA, dirB } = await seedWorker();
     const f = await runWorker("race", scratch);
@@ -635,7 +635,8 @@ describe("CP-int-003 U-9/U-10 instrumented real-filesystem schedules", () => {
     expect(f.logs.p2).toEqual(["isc: skipping proj/job-a: already archived by a concurrent pass", "isc: skipping proj/job-b: already archived by a concurrent pass"]);
     expect([f.status1, f.status2]).toEqual(["fulfilled", "fulfilled"]); expect(f.faults).toEqual([]);
     expect(await readdir(join(root, "proj"))).toEqual(["_archive"]);
-    expect(await readdir(join(root, "proj", "_archive"))).toEqual(["job-a.tar.gz", "job-b.tar.gz"]);
+    // Directory enumeration order is not part of the archive contract.
+    expect((await readdir(join(root, "proj", "_archive"))).sort()).toEqual(["job-a.tar.gz", "job-b.tar.gz"]);
     await expectFaithful(dirA, log);
     // The second archive has its own top-level member name.
     const out = await newRoot(); expect((await tar(["-xzf", archivePathOf(dirB), "-C", out])).code).toBe(0);

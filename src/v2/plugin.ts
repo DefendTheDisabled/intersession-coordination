@@ -1,7 +1,8 @@
 /**
- * OpenCode v2 adapter — SPEC-ISC §8.6–§8.7, §9, §10.4, §13.1 (CP-int-002).
- * Host shapes verified at acf-main-v2 f4570e46c9. No request content is edited;
- * real-host qualification, not these structural views, establishes compatibility.
+ * Native host adapter. The local structural types below describe only the host
+ * fields ISC consumes; no SDK package is needed at runtime or for typechecking.
+ * Real-host qualification against the release named in README, not these types,
+ * establishes compatibility. No request content is edited.
  */
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -110,7 +111,7 @@ export async function setup(ctx: Context): Promise<(() => Promise<void>) | void>
     event.env.ISC_ROOT = cfg.root;
     event.env.ISC_CLI = cliPath;
     event.env.ISC_HOST_PID = String(process.pid);
-    // v1 launchers can leak their identity; v2 sets its own session after this hook.
+    // A launcher can leak an identity; the host sets the actual shell session after this hook.
     delete event.env.ISC_SESSION;
   }));
 

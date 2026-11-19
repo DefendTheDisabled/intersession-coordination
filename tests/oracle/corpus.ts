@@ -5,10 +5,10 @@ export interface CorpusCase {
 
 type EventObject = Record<string, unknown>;
 
-const A = "Principal-GPT@alpha:ses_oracle_a";
-const B = "Partner-Opus@beta:ses_oracle_b";
-const C = "Principal-GPT@alpha:ses_oracle_c";
-const D = "Associate-GPT@gamma:ses_oracle_d";
+const A = "Writer-Second@alpha:ses_oracle_a";
+const B = "Worker-First@beta:ses_oracle_b";
+const C = "Writer-Second@alpha:ses_oracle_c";
+const D = "Reader-Second@gamma:ses_oracle_d";
 const TS = "2026-07-30T12:00:00.000-06:00";
 
 function jobOpen(seq = 1, extra: EventObject = {}): EventObject {
@@ -341,7 +341,7 @@ export function generateCorpus(): CorpusCase[] {
     log(
       jobOpen(),
       join(2, A, ["main", "ops"], 1),
-      join(3, "Partner-GPT@renamed:ses_oracle_a", ["main", "review"], 2),
+      join(3, "Worker-Next@renamed:ses_oracle_a", ["main", "review"], 2),
     ),
   );
   add(
@@ -361,7 +361,7 @@ export function generateCorpus(): CorpusCase[] {
     log(
       jobOpen(),
       join(2, A),
-      join(3, "Partner-GPT@renamed:ses_oracle_a", ["main"], 1),
+      join(3, "Worker-Next@renamed:ses_oracle_a", ["main"], 1),
       message(4, A),
     ),
   );
@@ -628,8 +628,8 @@ export function generateCorpus(): CorpusCase[] {
   add("dismiss empty reason rejected", log(jobOpen(), join(2, A), dismiss(3, A, 2, { reason: "" })));
   add("job_close empty note accepted", log(jobOpen(), join(2, A), jobClose(3, A, { note: "" })));
   add("job_close null note rejected", log(jobOpen(), join(2, A), jobClose(3, A, { note: null })));
-  add("identity missing at sign rejected", log(jobOpen(1, { by: "Principal-GPT.alpha:ses_oracle_a" })));
-  add("identity missing colon rejected", log(jobOpen(1, { by: "Principal-GPT@alpha_ses_oracle_a" })));
+  add("identity missing at sign rejected", log(jobOpen(1, { by: "Writer-Second.alpha:ses_oracle_a" })));
+  add("identity missing colon rejected", log(jobOpen(1, { by: "Writer-Second@alpha_ses_oracle_a" })));
 
   // Activity follows accepted sequence, not timestamp chronology.
   add(

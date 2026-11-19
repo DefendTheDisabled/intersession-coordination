@@ -1,8 +1,8 @@
-/** CP-int-005 §5.1: pure in-memory isc-reach/1 module; no Interlink installation or host is loaded. */
+/** Pure in-memory isc-reach/1 module; no Interlink installation or host is loaded. */
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { Reach, type Chain, type ReachSession, routePointers } from "../../src/core/reach.js";
-import { fake, chain, node, message, A, B, C, T } from "../helpers/cp-int-005-fixtures.js";
+import { fake, chain, node, message, A, B, C, T } from "../helpers/reach-fixtures.js";
 const pointer = { kind: "message" as const, job: "demo/j", message };
 const to = (by = B, active = true) => [{ by, active }];
 const route = (f: ReturnType<typeof fake>, by = B, active = true, sender: string | null = "ses_a") => routePointers(f.reach, to(by, active), sender, pointer);

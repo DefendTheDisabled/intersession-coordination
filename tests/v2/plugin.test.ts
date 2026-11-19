@@ -1,4 +1,4 @@
-/** CP-int-002 T-1–T-17 plugin cases — SPEC-ISC §8.6–§8.7, §9, §10.4, §13.1. */
+/** Plugin cases T-1–T-17 — specification §8.6–§8.7, §9, §10.4, §13.1. */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -22,8 +22,8 @@ const OPENED = line({ seq: 1, kind: "job_open", by: A, title: "test" }) +
 const message = (seq: number) => line({ seq, kind: "message", by: A, group: "main", tag: "STATUS", subject: `s${seq}`, body: "body" });
 type BusEvent = { type: string; data?: { sessionID?: string } };
 
-// f4570e46c9: plugin/src/promise/adapter.ts:227–230,335–343 encodes the real
-// envelope; client/src/promise/generated/types.ts:1149–1157,1497–1525 pins data.
+// The host's Promise plugin adapter encodes the real event envelope; the host
+// client's generated types pin `data`.
 function encodedEvent(type: "session.revert.staged" | "session.revert.cleared" | "session.revert.committed" | "session.inbox.cancelled" | "session.compaction.ended", sessionID: string) {
   const data = type === "session.revert.staged" ? { sessionID, revert: { messageID: "msg_target" } } :
     type === "session.revert.committed" ? { sessionID, to: "msg_target" } :

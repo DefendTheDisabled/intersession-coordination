@@ -1,6 +1,6 @@
 /**
  * Root resolution, project namespaces, job addressing, and the live-job predicate.
- * SPEC-ISC v0.5 §5 (storage model), §6.1 (root resolution).
+ * Linked worktrees derive the same namespace and centralized root.
  *
  * The live-job predicate is implemented ONCE here because root status, the plugin
  * scan, archive selection and every explicit command consume it and must agree (§5).

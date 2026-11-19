@@ -1,5 +1,5 @@
 /**
- * Configuration — SPEC-ISC v0.5 §9. Covers the AC18 loader portion and AC11's
+ * Configuration — specification §9. Covers the AC18 loader portion and AC11's
  * configuration boundaries.
  */
 import { afterEach, describe, expect, test } from "bun:test";
@@ -133,8 +133,9 @@ describe("boundaries fail closed (§9.1, §9.2)", () => {
   });
 
   test("an absolute root inside a repository is accepted; validity is cwd-independent", async () => {
-    const cfg = await loadConfig(noop, await withFile('{"root":"C:\\\\ai-work\\\\DTD\\\\inter-coordination\\\\.isc"}'));
-    expect(cfg.explicitRoot).toBe("C:\\ai-work\\DTD\\inter-coordination\\.isc");
+    const inside = join(tmpdir(), "sample-repository", ".isc");
+    const cfg = await loadConfig(noop, await withFile(JSON.stringify({ root: inside })));
+    expect(cfg.explicitRoot).toBe(inside);
   });
 
   test("unknown keys warn with their full dotted path and are ignored", async () => {
@@ -148,11 +149,12 @@ describe("boundaries fail closed (§9.1, §9.2)", () => {
 
 describe("the file the plugin creates (§9)", () => {
   test("carries explanatory comments and the resolved absolute root, and round-trips", async () => {
-    const text = renderConfigFile("C:\\ai-work\\DTD\\.isc");
+    const root = join(tmpdir(), "sample-shared", ".isc");
+    const text = renderConfigFile(root);
     expect(text).toContain("// Absolute centralized ISC root");
-    expect(text).toContain('"root": "C:\\\\ai-work\\\\DTD\\\\.isc"');
+    expect(text).toContain(`"root": ${JSON.stringify(root)}`);
     const cfg = await loadConfig(noop, await withFile(text));
-    expect(cfg.explicitRoot).toBe("C:\\ai-work\\DTD\\.isc");
+    expect(cfg.explicitRoot).toBe(root);
     expect(cfg.values).toEqual(DEFAULT_VALUES);
   });
 });
