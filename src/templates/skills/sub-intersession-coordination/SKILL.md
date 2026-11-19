@@ -5,8 +5,6 @@ description: Peer coordination between parallel sessions — a shared plan, a me
 
 # InterSession Coordination (ISC)
 
-<!-- Edited by: OpenAI GPT 2026-11-18T21:28-06:00 — public host-namespace portability, Linux reparenting and capacity limits. -->
-
 Sessions working related streams share a job: a plan they all read and an append-only message log they all write. Your unread messages appear in your context when you next run, while you are an active participant with notices enabled; a post prompts no one (see *Addressing and prompting*).
 
 ISC content is **transitory** — archived, then discarded. Nothing that must outlast the job belongs only in an ISC message.

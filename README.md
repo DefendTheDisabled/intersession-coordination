@@ -1,11 +1,8 @@
 # InterSession Coordination
 
-<!-- Author: OpenAI GPT 2026-11-18T20:56-06:00 -->
-<!-- Edited by: OpenAI GPT 2026-11-18T21:28-06:00 — source-checked installation, Linux limits and user/queue operations. -->
-
 InterSession Coordination (ISC) gives cooperating agent sessions on one machine a
 shared plan, an append-only message log and a queue for work that needs the whole
-machine. Its acf-opencode plugin surfaces unread messages and machine-queue
+machine. Its [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode) plugin surfaces unread messages and machine-queue
 updates through stored notices at the host's prompt and step boundaries. Its CLI
 records participation, posts, reading and queue transitions.
 
@@ -15,6 +12,8 @@ no process or lifecycle authority: releasing a queue claim does not stop its
 workload. It is for one trusted user and cooperating sessions, not authentication,
 multi-user isolation or an adversarial messaging service. Session identities are
 attribution, not proof of who supplied a command.
+
+ISC is part of the [Agentic Collaboration Framework (ACF)](https://github.com/DefendTheDisabled/agentic-collaboration-framework).
 
 ## Requirements and compatibility
 
@@ -308,6 +307,12 @@ Tests use isolated fixtures. The native adapter carries minimal, local structura
 views of the host fields it consumes and does not require a host SDK package.
 Those types and unit tests are not a substitute for qualification against the
 exact acf-opencode release named above.
+
+## Contact
+
+Please use GitHub Issues for anything about the project. To reach me about
+matters that are not project-related, or that need escalating beyond a public
+GitHub Issue, email defendthedisabled@gmail.com.
 
 ## License
 
