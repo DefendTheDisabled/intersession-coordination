@@ -316,5 +316,4 @@ GitHub Issue, email defendthedisabled@gmail.com.
 
 ## License
 
-MIT; see [LICENSE](LICENSE). The copyright-holder placeholder must be resolved
-before publication.
+MIT; see [LICENSE](LICENSE). Copyright (c) 2026 Sean P. Smith.
