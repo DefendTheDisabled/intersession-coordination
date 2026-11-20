@@ -17,8 +17,9 @@ tool that agents run from their shells (`isc` below is shorthand; see [Using ISC
   works, so no agent has to remember to check. A notice does not wake an idle session.
 - **Addressing and waking.** `isc write --to` names the members a post is for, without making it
   private; their notices give it priority within the job, marking it `→you` if shown. `--wake`
-  optionally asks for them, or some of them, to be prompted; it needs a separate Interlink module,
-  not public with ISC 1.0.0 (below). Without `--wake`, a post prompts no one.
+  optionally asks for them, or some of them, to be prompted; it needs a module of Interlink's
+  command-line client, which acf-opencode does not include and which is not yet published (below).
+  Without `--wake`, a post prompts no one.
 - **The machine queue.** A first-in, first-out queue, kept in the current `global/host-queue-<n>`
   job, for work that needs the machine to itself: GPU runs, timing measurements, load-sensitive
   tests and heavy runs that would collide when memory is tight. An agent places a *claim* with
@@ -36,10 +37,12 @@ Basic ISC needs no other part of the
 [Agentic Collaboration Framework (ACF)](https://github.com/DefendTheDisabled/agentic-collaboration-framework),
 the framework for long, complex work by teams of AI agents that acf-opencode was made for
 ([why ACF exists](https://github.com/DefendTheDisabled/agentic-collaboration-framework#why-acf-exists)).
-Three optional features use a module of Interlink, ACF's messaging between sessions, that is not
-publicly available with ISC 1.0.0: [waking](#addressing-and-waking), prompting a machine-queue
-claimant when its turn comes, and [idle release](docs/reference.md#configuration) of machine
-claims. ISC was built for ACF's own work, where several sessions often run at once in different
+Three optional features need a module of Interlink's command-line client (Interlink is ACF's
+messaging between sessions): [waking](#addressing-and-waking), prompting a machine-queue claimant
+when its turn comes, and [idle release](docs/reference.md#configuration) of machine claims.
+acf-opencode does not include that client, and acf-opencode's built-in Interlink tool cannot stand
+in for it ([Optional waking](#optional-waking)). The client is not yet published; it is planned for
+a later ACF release. ISC was built for ACF's own work, where several sessions often run at once in different
 projects and worktrees; ACF's projects have used it nearly every day since early October 2026
 ([Evidence](#evidence)).
 
@@ -444,7 +447,8 @@ output and exit codes, the machine queue, archives and recovery.
 ### Optional waking
 
 **`--wake` is optional and needs Interlink**: specifically `isc-reach.ts`, a module of
-Interlink's command-line client, not acf-opencode's built-in Interlink tool. Ordinary
+Interlink's command-line client, not acf-opencode's built-in Interlink tool. acf-opencode does not
+include the client, and it is not yet published; it is planned for a later ACF release. Ordinary
 posts and notices work without the module, as do the queue's ten-minute lapse and the
 release of claims whose recorded host process has exited. With the module configured,
 the CLI can also send `--wake` pointers and pointers telling a queue claimant its turn
