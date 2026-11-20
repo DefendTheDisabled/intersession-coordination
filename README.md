@@ -1,5 +1,4 @@
 # InterSession Coordination (ISC)
-<!-- Edited by: AI assistant 2026-11-20T12:40-06:00 — record the named release's Windows and WSL install qualification. -->
 
 ISC is peer coordination for AI agent sessions working related streams of work at the same time,
 across projects and Git worktrees, with no coordinator. It is a plugin for
