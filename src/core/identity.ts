@@ -20,10 +20,10 @@ export const USER_UUID = "user@human:user";
 
 function requireAgentIdentity(value: string): void {
   if (value === "user" || value.startsWith("user@") || sessionOf(value) === "user")
-    throw fail("VALIDATION", "agent name or session 'user' is reserved for the console (--as-user)");
+    throw fail("VALIDATION", "agent name or session 'user' is reserved for user posts (--as-user)");
 }
 
-/** Only the checked console paths use this; a historical colliding identity is not an interrupted post. */
+/** Only the validated --as-user paths use this; a historical colliding identity is not an interrupted post. */
 export function consoleParticipant(state: JobState): Identity | undefined {
   const participant = state.bySession.get("user");
   if (participant && participant.by !== USER_UUID) throw fail("VALIDATION", "session 'user' has a different stored identity; investigate before posting as the user");

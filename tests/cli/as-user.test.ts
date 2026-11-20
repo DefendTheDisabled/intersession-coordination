@@ -80,7 +80,7 @@ test("a console post is one triplet, enters peers' unread, addresses latest join
 
 for (const key of ["ISC_SESSION", "OPENCODE_SESSION_ID", "ICM_SESSION_ID"]) test(`${key} refuses both console paths, including whitespace, before writes`, async () => {
   for (const value of ["ses_agent", " "]) for (const command of ["write", "leave"])
-    await refusal([command, "--job", "demo/j", "--as-user", ...(command === "write" ? ["body"] : [])], { [key]: value }, 5, "refused: an agent session is present; --as-user is for the console");
+    await refusal([command, "--job", "demo/j", "--as-user", ...(command === "write" ? ["body"] : [])], { [key]: value }, 5, "refused: an agent session is present; --as-user is for the user at a non-agent terminal or console");
 });
 
 test("console flag, body, tag, subject and addressee failures append no enrollment prefix", async () => {
@@ -122,7 +122,7 @@ test("closed, numbered queue-family and archived jobs refuse console posts witho
 test("reservation covers the full-UUID enrolling paths before init, join, hold or reopen can write", async () => {
   for (const uuid of ["user@x:y", "agent@x:user", "user"]) for (const command of ["init", "join", "hold", "reopen"]) {
     const extra = command === "hold" ? ["--class", "gpu", "--eta", "1", "purpose"] : command === "reopen" ? ["--reason", "resume"] : [];
-    await refusal([command, "--job", command === "init" ? "demo/new" : "demo/j", "--uuid", uuid, ...extra], {}, 5, "reserved for the console");
+    await refusal([command, "--job", command === "init" ? "demo/new" : "demo/j", "--uuid", uuid, ...extra], {}, 5, "reserved for user posts");
   }
 });
 
@@ -130,12 +130,12 @@ test("all post-join author paths refuse user, including list and environment or 
   await append({ seq: 4, kind: "join", by: U, groups: ["main"], start_at: 4 });
   for (const args of [["write", "--tag", "NOTE", "body"], ["list", "--json"], ["read", "--no-advance"], ["dismiss", "--through", "4"], ["leave"], ["close"],
     ["edit", "--file", "plan.md", "--reason", "change"], ["edit-done", "--file", "plan.md"], ["wait", "--timeout", "1"], ["release"]])
-    await refusal([args[0]!, "--job", "demo/j", "--uuid", U, ...args.slice(1)], {}, 5, "reserved for the console");
+    await refusal([args[0]!, "--job", "demo/j", "--uuid", U, ...args.slice(1)], {}, 5, "reserved for user posts");
   for (const env of [{ ISC_SESSION: "user" }, { OPENCODE_SESSION_ID: "user" }])
-    await refusal(["write", "--job", "demo/j", "--tag", "NOTE", "body"], env, 5, "reserved for the console");
+    await refusal(["write", "--job", "demo/j", "--tag", "NOTE", "body"], env, 5, "reserved for user posts");
   expect((await isc(["write", "--job", "demo/j", "--uuid", A, "--tag", "NOTE", "ordinary"], { ISC_SESSION: "user" })).code).toBe(0);
   await append({ seq: 6, kind: "join", by: "user@x:ses_legacy", groups: ["main"], start_at: 6 });
-  await refusal(["write", "--job", "demo/j", "--uuid", "ses_legacy", "--tag", "NOTE", "body"], {}, 5, "reserved for the console");
+  await refusal(["write", "--job", "demo/j", "--uuid", "ses_legacy", "--tag", "NOTE", "body"], {}, 5, "reserved for user posts");
 });
 
 test.each(["user-agent@x:ses_1", "agent@user:ses_1"])("negative control: %s remains an ordinary identity", async (uuid) => {
@@ -165,7 +165,7 @@ test("leave --as-user heals a closed interrupted post and is idempotent afterwar
 });
 
 test("a colliding historical user session is not silently taken over as interrupted console work", async () => {
-  await refusal(["leave", "--job", "demo/j", "--as-user"], {}, 3, "never joined");
+  await refusal(["leave", "--job", "demo/j", "--as-user"], {}, 3, "user has never joined this job; no user membership to clear");
   await append({ seq: 4, kind: "join", by: "agent@x:user", groups: ["main"], start_at: 4 });
   await refusal(["write", "--job", "demo/j", "--as-user", "body"], {}, 5, "different stored identity");
   await refusal(["leave", "--job", "demo/j", "--as-user"], {}, 5, "different stored identity");
@@ -224,7 +224,8 @@ test("console help remains identity-free and documents both flags without postin
   const before = await snapshot();
   for (const command of ["write", "leave"]) for (const prefix of [[], ["--root", root]]) {
     const r = await isc([...prefix, command, "--as-user", "--help"], { ISC_SESSION: "ses_agent" });
-    expect(r.code).toBe(0); expect(r.stdout).toContain("--as-user"); expect(r.stdout).toContain("console");
+    expect(r.code).toBe(0); expect(r.stdout).toContain("--as-user"); expect(r.stdout).toContain("from a non-agent terminal or console");
+    expect(r.stdout).not.toContain("console-only");
   }
   expect(await snapshot()).toEqual(before);
 });

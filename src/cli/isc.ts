@@ -45,11 +45,11 @@ const GLOBAL: Record<string, boolean> = { "--root": true, "--help": false };
 const COMMANDS: Record<string, CmdSpec> = {
   init: { purpose: "Create a job with an empty plan.", flags: { "--job": true, "--uuid": true, "--title": true } },
   join: { purpose: "Register or rejoin, choosing your backlog.", flags: { "--job": true, "--uuid": true, "--groups": true, "--start": true } },
-  write: { purpose: "Post to main by default; --wake optionally selects addressees; console-only --as-user defaults to NOTE.", flags: { "--job": true, "--uuid": true, "--tag": true, "--group": true, "--subject": true, "--to": true, "--wake": "optional", "--as-user": false }, positional: "<body>" },
+  write: { purpose: "Post to main by default; --wake optionally selects addressees; --as-user posts as the user from a non-agent terminal or console, NOTE by default.", flags: { "--job": true, "--uuid": true, "--tag": true, "--group": true, "--subject": true, "--to": true, "--wake": "optional", "--as-user": false }, positional: "<body>" },
   list: { purpose: "Inspect events without advancing your cursor. --from matches an author UUID substring, not a sequence; use read --seq A-B --no-advance for sequence ranges.", flags: { "--job": true, "--uuid": true, "--unread": false, "--group": true, "--from": true, "--tag": true, "--since": true, "--limit": true, "--json": false } },
   read: { purpose: "Consume unread messages, or retrieve selectively.", flags: { "--job": true, "--uuid": true, "--seq": true, "--ids": true, "--group": true, "--no-advance": false, "--json": false } },
   dismiss: { purpose: "Skip messages without reading them; visible to peers.", flags: { "--job": true, "--uuid": true, "--through": true, "--reason": true } },
-  leave: { purpose: "Depart the active roster; console-only --as-user recovers an interrupted post.", flags: { "--job": true, "--uuid": true, "--as-user": false } },
+  leave: { purpose: "Depart the active roster; --as-user, from a non-agent terminal or console, clears user membership left by an interrupted post without retrying it.", flags: { "--job": true, "--uuid": true, "--as-user": false } },
   status: { purpose: "Report one job, every live job, or --archived jobs under the root.", flags: { "--job": true, "--json": false, "--archived": false } },
   view: { purpose: "Render plan/events as markdown; JSON adds roster; --archive reads in place.", flags: { "--job": true, "--out": true, "--json": false, "--archive": false } },
   watch: { purpose: "Follow events; --new skips the existing history.", flags: { "--job": true, "--group": true, "--new": false } },
@@ -178,7 +178,7 @@ const has = (p: Parsed, name: string): boolean => p.flags.has(name);
 function asConsoleUser(p: Parsed): boolean {
   if (!has(p, "--as-user")) return false;
   if (["ISC_SESSION", "OPENCODE_SESSION_ID", "ICM_SESSION_ID"].some((key) => !!process.env[key]))
-    throw fail("VALIDATION", "refused: an agent session is present; --as-user is for the console");
+    throw fail("VALIDATION", "refused: an agent session is present; --as-user is for the user at a non-agent terminal or console");
   if (opt(p, "--uuid") !== null || (opt(p, "--group") !== null && opt(p, "--group") !== "main"))
     throw fail("VALIDATION", "--as-user forbids --uuid and groups other than main");
   return true;
@@ -612,7 +612,7 @@ async function cmdLeave(p: Parsed, resolver: Resolver): Promise<void> {
   await withJobLock(addr.dir, warn, async (job) => {
     const me = user ? consoleParticipant(job.state)
       : resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, false, process.env.OPENCODE_SESSION_ID);
-    if (!me) throw fail("NOT_FOUND", "user has never joined this job; no console post to recover");
+    if (!me) throw fail("NOT_FOUND", "user has never joined this job; no user membership to clear");
     if (ownClaim(job.state, me.sessionId)) throw fail("LOCKED", `open machine claim; run isc release --job ${addr.canonical} before leaving`);
     if (!me.participant.active) {
       emit(`already departed; nothing appended`);

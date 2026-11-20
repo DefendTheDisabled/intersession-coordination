@@ -463,10 +463,12 @@ sent. Do not treat that as a failed post and repost it.
 ## Stability
 
 From 1.0.0, the CLI and the on-disk job and queue formats are stable; skill text may
-change in minor releases. The `isc.jsonc` configuration keys, the format of job archives,
-the `isc-reach/1` interface behind `--wake` and the shell variables the plugin exports
-(`ISC_ROOT`, `ISC_CLI`, `ISC_HOST_PID`) are not yet covered by that promise and may change
-in a minor release; the `ISC_SESSION` variable and `"api": "v1"` in the `interlink` setting,
+change in minor releases. For the CLI, the promise covers its commands, flags, exit codes
+and the `--json` output the [published schema](schemas/cli-output.schema.json) describes,
+not the wording of its human-readable receipts and messages. The `isc.jsonc` configuration
+keys, the format of job archives, the `isc-reach/1` interface behind `--wake` and the shell
+variables the plugin exports (`ISC_ROOT`, `ISC_CLI`, `ISC_HOST_PID`) are not yet covered by
+that promise and may change in a minor release; the `ISC_SESSION` variable and `"api": "v1"` in the `interlink` setting,
 kept from ISC's support for ACF's earlier OpenCode 1 build, are deprecated.
 
 ## Development
