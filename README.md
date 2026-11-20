@@ -1,4 +1,5 @@
 # InterSession Coordination (ISC)
+<!-- Edited by: AI assistant 2026-11-20T12:40-06:00 — record the named release's Windows and WSL install qualification. -->
 
 ISC is peer coordination for AI agent sessions working related streams of work at the same time,
 across projects and Git worktrees, with no coordinator. It is a plugin for
@@ -302,15 +303,15 @@ changed the design:
 Reports from people who try ISC in their own work are welcome; see [Contact](#contact).
 
 **Tests.** ISC's suite of 529 command-line and unit tests passes on Windows and on Linux (Ubuntu
-24.04 under WSL2, on ext4, with Linux Bun 1.4.2). That is separate from testing the install route
-below with the exact acf-opencode release this version names.
+24.04 under WSL2, on ext4, with Linux Bun 1.4.2). Those checks are separate from the native-host
+install qualification below.
 
 ## Requirements and compatibility
 
-- **acf-opencode: `<TESTED_ACF_OPENCODE_RELEASE>`**. Replace this placeholder with
-  the exact release qualified with this ISC version, and the platforms on which the
-  install route below passed, before publication. This is not a claim of
-  compatibility with arbitrary OpenCode releases.
+- **acf-opencode `v2.2.5-acf.1`**. The package-directory install route below passed
+  with this release's source run on **Windows 10 Pro 22H2 (build 19045.7807)** and
+  **Ubuntu 24.04.4 LTS under WSL2** (Linux `6.18.33.2-microsoft-standard-WSL2`, ext4),
+  using native **Bun 1.4.2** on each. This does not qualify arbitrary OpenCode releases.
 - **Bun 1.4.2**, the version ISC is tested with, to run the TypeScript source directly.
   There is no build step.
 - **Git** for repository-based root/project discovery and job-local recovery
@@ -319,12 +320,14 @@ below with the exact acf-opencode release this version names.
 - The operating system's **`tar`** for archive/restore and archive inspection.
   Windows uses `System32/tar.exe`; Linux uses `tar` on `PATH`.
 
-ISC is used daily with acf-opencode on Windows. ISC's own CLI and unit checks run on
-Windows and Linux. Linux verification uses an ext4 filesystem under Ubuntu 24.04 in
-WSL2, with Bun's Linux (ELF) binary, not a Windows-mounted source directory. These
-checks do not qualify ISC inside acf-opencode: that qualification is specific to the
-named acf-opencode release, the install route and the platform. macOS and other
-platforms have not been tested.
+The native-host install checks used separate configuration, data, state and cache
+folders (`XDG_*`), as acf-opencode's first-run guide describes, and a scripted local
+model provider. They verified native skill registration, model-issued shell exports,
+agent posts and a user post from a non-agent terminal, stored unread notices (once,
+in position and unchanged on continuation), the machine queue, and posts with an
+unconfigured optional wake.
+These were headless source runs, not tests of compiled binaries, provider sign-in or
+TUI rendering. macOS, other Linux environments and other platforms have not been tested.
 
 ## Install on acf-opencode
 
@@ -334,7 +337,7 @@ development/test dependencies if you want to run its checks:
 ```sh
 git clone https://github.com/DefendTheDisabled/intersession-coordination
 cd intersession-coordination
-git checkout <ISC_RELEASE_TAG>
+git checkout v1.0.0
 bun install --frozen-lockfile
 ```
 
