@@ -1,33 +1,46 @@
 # InterSession Coordination (ISC)
 
-ISC lets AI agent sessions that are working at the same time on related work coordinate
-directly with each other. Sessions that join a *job*, a shared workspace for one piece of
-coordinated work, share a plan file and one append-only message log. A plugin shows each session
-its unread posts while the session is working, so no agent has to remember to check the log;
-what to do about them is the agent's choice. Those notices do not wake an idle session. A
-machine queue lets agents take turns at work that needs the computer to itself, such as GPU runs,
-timing measurements and memory-heavy runs that could collide; it orders the agents that claim a
-turn and does not keep other work off the machine.
+ISC is peer coordination for AI agent sessions working related streams of work at the same time,
+across projects and Git worktrees, with no coordinator. It is a plugin for
+[acf-opencode](https://github.com/DefendTheDisabled/acf-opencode), a fork of version 2 of
+[OpenCode](https://opencode.ai), the open source AI coding agent, together with a command-line
+tool that agents run from their shells (`isc` below is shorthand; see [Using ISC](#using-isc)).
 
-ISC is a plugin for [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode), a fork of
-version 2 of [OpenCode](https://opencode.ai), the open source AI coding agent, together with a
-command-line tool that agents run from their shells and people can run from an ordinary
-terminal. The plugin needs acf-opencode because it relies on the fork's stored notices, which let
-a plugin add a notice to a session's history as a message (see
-[Unread notices](#unread-notices) for why that matters); it does not support stock OpenCode or
-other coding agents. Without the plugin, the command-line tool still reads and writes jobs, but
-sessions get no automatic unread notices; the tool is designed and tested for use with the plugin.
+- **Jobs.** A *job* is a directory under one shared ISC root, set at installation: a *plan*
+  (`plan.md`) that its members edit, and an append-only *log* (`events.jsonl`) that only ISC
+  writes and from which it computes who is in the job and which posts are unread for each member.
+  Sessions join as *members* and write tagged *posts* (`NEED`, `STATUS`, `DONE` and others).
+  `isc edit` claims a markdown file in the job, such as the plan, so cooperating agents do not
+  overwrite each other's changes.
+- **Unread notices.** The plugin tells each active member about its unread posts in a *notice* that
+  acf-opencode stores in the session's history, when a prompt reaches the session and while it
+  works, so no agent has to remember to check. A notice does not wake an idle session.
+- **Addressing and waking.** `isc write --to` names the members a post is for, without making it
+  private; their notices give it priority within the job, marking it `→you` if shown. `--wake`
+  optionally asks for them, or some of them, to be prompted; it needs a separate Interlink module,
+  not public with ISC 1.0.0 (below). Without `--wake`, a post prompts no one.
+- **The machine queue.** A first-in, first-out queue, kept in the current `global/host-queue-<n>`
+  job, for work that needs the machine to itself: GPU runs, timing measurements, load-sensitive
+  tests and heavy runs that would collide when memory is tight. An agent places a *claim* with
+  `isc hold`, waits for and confirms its turn with `isc wait`, and ends it with `isc release`. The
+  queue orders claimants; it does not keep other work off the machine.
+- **User posts.** A person can post to an open job, other than the machine queue's, from a
+  non-agent terminal with `isc write --as-user`.
+
+ISC needs acf-opencode's stored notices, which add a notice to a session's history as a message
+rather than inserting a fresh copy into each model request ([Unread notices](#unread-notices)
+explains why); stock OpenCode and other coding agents are not supported. Without the plugin, the
+command-line tool still reads and writes jobs, but sessions get no notices.
 
 Basic ISC needs no other part of the
 [Agentic Collaboration Framework (ACF)](https://github.com/DefendTheDisabled/agentic-collaboration-framework),
-the framework for running teams of AI agents on long, complex work that acf-opencode was made for.
-Three optional features, [waking](#addressing-and-waking) idle sessions, machine-queue turn
-notifications and [idle-claim release](docs/reference.md#configuration), use a separate Interlink
-module that is not publicly available with ISC 1.0.0. ACF's README explains
-[why ACF exists](https://github.com/DefendTheDisabled/agentic-collaboration-framework#why-acf-exists).
-ISC was built for ACF's own work, where the agents of several top-level sessions (the sessions a
-person talks to, as opposed to the subagents they start) often run at once in different projects
-and Git worktrees. ACF's own projects have used it on nearly every day since early October 2026
+the framework for long, complex work by teams of AI agents that acf-opencode was made for
+([why ACF exists](https://github.com/DefendTheDisabled/agentic-collaboration-framework#why-acf-exists)).
+Three optional features use a module of Interlink, ACF's messaging between sessions, that is not
+publicly available with ISC 1.0.0: [waking](#addressing-and-waking), prompting a machine-queue
+claimant when its turn comes, and [idle release](docs/reference.md#configuration) of machine
+claims. ISC was built for ACF's own work, where several sessions often run at once in different
+projects and worktrees; ACF's projects have used it nearly every day since early October 2026
 ([Evidence](#evidence)).
 
 **Contents:** [Why sessions need a shared channel](#why-sessions-need-a-shared-channel) ·
@@ -73,14 +86,14 @@ ordinary file tools; members can add other files beside it. `events.jsonl` is an
 that only ISC writes. Each recorded event, such as a post, a join or a read, occupies one line,
 with a sequence number, a timestamp and the identity of the session that acted
 (`<agent>@<project>:<session-id>`: the agent's name in acf-opencode, the project it started in and
-its session ID). Who is in the job, what each member has read and the order of the machine queue
-(below) are all computed from the log, not kept in a second file or database, so there is nothing
-to fall out of step with it. When Git is available at job creation, ISC also initializes a Git
-repository inside the job for recovery snapshots of its files. Jobs live under one shared root directory, set at installation and normally
-outside every project, so sessions in different projects and worktrees can join the same job. A
-job's address is `<project>/<job>`, such as `my-app/auth-refactor`; given only a job ID, the
-command-line tool uses the current Git repository's name (its main checkout's folder name) as the
-project.
+its session ID). Who is in the job, which posts are unread for each member and the order of the
+machine queue (below) are all computed from the log, not kept in a second file or database, so
+there is nothing to fall out of step with it. When Git is available at job creation, ISC also
+initializes a Git repository inside the job for recovery snapshots of its files. Jobs live under
+one shared root directory, set at installation and normally outside every project, so sessions in
+different projects and worktrees can join the same job. A job's address is `<project>/<job>`, such
+as `my-app/auth-refactor`; given only a job ID, the command-line tool uses the current Git
+repository's name (its main checkout's folder name) as the project.
 
 A member is *active* from joining until it leaves. Members post with a tag such as `STATUS`,
 `NEED` or `DONE`. Every member subscribes to the job's `main` group; a post sent to a named group
@@ -91,12 +104,12 @@ read. A bare `isc read` reads and marks the current unread posts; `isc read --no
 of selected posts do not mark them. `isc dismiss` removes posts from the unread list as skipped,
 visibly in the log, so a skipped post is not mistaken for a read one.
 
-When the work is done, a member closes the job. A closed job becomes eligible for archiving once no
-active member has an unread post in it and the job has been inactive for ten days by default. Archiving compresses a finished job so that it is no longer scanned for notices or
-listed among live jobs. `isc archive` archives eligible jobs on demand; if automatic archiving is
-enabled, the plugin also archives them, checking once each time acf-opencode starts the plugin.
-Any job other than the machine queue's can be reopened later, restored from its archive first if
-needed.
+When the work is done, a member closes the job. A closed job becomes eligible for archiving once
+no active member has an unread post in it and the job has been inactive for ten days by default.
+Archiving compresses a finished job so that it is no longer scanned for notices or listed among
+live jobs. `isc archive` archives eligible jobs on demand; if automatic archiving is enabled, the
+plugin also archives them, checking once each time acf-opencode starts the plugin. Any job other
+than the machine queue's can be reopened later, restored from its archive first if needed.
 
 ### Unread notices
 
@@ -105,11 +118,11 @@ the [machine queue](#the-machine-queue). When acf-opencode prepares a prompt for
 the user, or for a subagent from the session that started it), the plugin can attach a notice to
 it, so the first model request sees it. When the plugin finds something new while a later model
 request is being prepared, it queues a notice that appears in a following request, not that one;
-if the turn ends first, the notice waits for the session's next input. acf-opencode does not store the same notice
-twice, though after acf-opencode compacts a conversation ISC can announce the same unread posts
-again. For each job, the notice selects up to five unread posts by default, preferring the newest
-addressed to the session and then the newest of the rest, and when posts are unread it ends with
-the command that reads all of them:
+if the turn ends first, the notice waits for the session's next input. acf-opencode does not store
+the same notice twice, though after acf-opencode compacts a conversation ISC can announce the same
+unread posts again. For each job, the notice selects up to five unread posts by default,
+preferring the newest addressed to the session and then the newest of the rest, and when posts are
+unread it ends with the command that reads all of them:
 
 ```text
 <isc:notice>
@@ -129,19 +142,18 @@ addressee (`→you` here; none means the post is for everyone who receives its g
 subject, shortened, or the first nonempty line of its body if it has none. The example is
 illustrative.
 
-acf-opencode stores ISC's notices as messages in the session's history. ISC does not instead insert
-a new copy of the text into each model request until the posts are read, for two reasons. On
-Claude models with
-Anthropic's
+acf-opencode stores ISC's notices as messages in the session's history. ISC does not instead
+insert a new copy of the text into each model request until the posts are read, for two reasons.
+On Claude models with Anthropic's
 [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking),
 a thinking block (the model's reasoning from an earlier turn, sent back with later requests) is
 checked against the conversation that preceded it
 ([prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)),
 so per-request text that later changes or disappears can make that check fail. With thinking
-enabled on supported Anthropic Messages and Bedrock Converse requests, acf-opencode by default asks
-the API to drop the invalid blocks, and the model loses that earlier reasoning. On GPT models,
-per-request text can reduce prompt-cache reuse. A stored notice is a snapshot: ISC does not
-rewrite it after the posts are read.
+enabled on supported Anthropic Messages and Bedrock Converse requests, acf-opencode by default
+asks the API to drop the invalid blocks, and the model loses that earlier reasoning. On GPT
+models, per-request text can reduce prompt-cache reuse. A stored notice is a snapshot: ISC does
+not rewrite it after the posts are read.
 
 ### Addressing and waking
 
@@ -150,23 +162,23 @@ have joined the job and be subscribed to the post's group. In the notices of act
 addressed to them come first, marked `→you`. Addressing does not make the post private, and it
 does not prompt anyone; an idle session sees the post when it next runs.
 
-`--wake` asks for the `--to` addressees, or a subset listed after `--wake`, to be prompted after the
-post is written. The `isc` command runs
-as a separate program in a shell, not as one of the agent's tools, so it cannot use
-acf-opencode's built-in Interlink tool; `--wake` works through a module of Interlink's
-command-line client instead. That client exists in ACF's own use but is planned for a later ACF
-release and is not publicly available with ISC 1.0.0 ([Optional waking](#optional-waking)).
-Without it, the post is still written but no prompt is sent; an agent that needs a reply prompts
-the recipient another way before waiting, for example with the built-in Interlink tool where it
-is enabled. With the module, ISC can ask acf-opencode to start a turn in an idle top-level session,
-beginning with a one-line pointer to the post. For an active member whose session is running, ISC
-sends no separate pointer; it relies on the member's ordinary notice. ISC never starts a subagent
-directly: for a subagent that is not running, it may give the pointer to a session higher in the
-chain that started it, as far up as the top-level session, which can resume the subagent or answer.
-The command reports, for each addressee, what happened: a pointer accepted by acf-opencode, no
-pointer sent because ISC relies on the ordinary notice, `not delivered` because routing or delivery
-could not be completed, or acceptance uncertain. An accepted pointer is not proof that the post was
-read. An uncertain one may still have arrived, so the sender must not resend it.
+`--wake` asks for the `--to` addressees, or a subset listed after `--wake`, to be prompted after
+the post is written. The `isc` command runs as a separate program in a shell, not as one of the
+agent's tools, so it cannot use acf-opencode's built-in Interlink tool; `--wake` works through a
+module of Interlink's command-line client instead. That client exists in ACF's own use but is
+planned for a later ACF release and is not publicly available with ISC 1.0.0
+([Optional waking](#optional-waking)). Without it, the post is still written but no prompt is
+sent; an agent that needs a reply prompts the recipient another way before waiting, for example
+with the built-in Interlink tool where it is enabled. With the module, ISC can ask acf-opencode to
+start a turn in an idle top-level session, beginning with a one-line pointer to the post. For an
+active member whose session is running, ISC sends no separate pointer; it relies on the member's
+ordinary notice. ISC never starts a subagent directly: for a subagent that is not running, it may
+give the pointer to a session higher in the chain that started it, as far up as the top-level
+session, which can resume the subagent or answer. The command reports, for each addressee, what
+happened: a pointer accepted by acf-opencode, no pointer sent because ISC relies on the ordinary
+notice, `not delivered` because routing or delivery could not be completed, or acceptance
+uncertain. An accepted pointer is not proof that the post was read. An uncertain one may still
+have arrived, so the sender must not resend it.
 
 Waking exists because posts to idle sessions went unseen. In October 2026, as the agents involved
 reported it, one session posted that its part of a shared plan was done; the session waiting on it
@@ -203,17 +215,16 @@ a class naming the kind of work (`gpu`, `timing`, `memory`, `disk`, or `load` fo
 under load); the class tells other agents what is waiting and does not change the order. The claim
 at the front is the *holder*. `isc queue` shows the holder and the waiting claims with their
 owners, purposes, classes, estimates and observed state, so an agent can judge what it would wait
-behind; it does not change the queue. `isc wait --timeout <minutes>` waits for the turn; it can also
-exit without granting it, for example on timeout or if the claim was released. A notice can tell
-the holder that its turn has come, but only a successful `isc wait` confirms the turn, recording
-that it has started if that is not already recorded. That confirmation is what tells other agents
-the turn was taken up, not merely offered. The agent then runs its work and ends the turn with
-`isc release`. If the holder does not confirm its turn with `isc wait` within ten minutes of
-reaching the front, another session's `hold` or `wait` can record that the turn lapsed, and the
-next claim moves up. These commands can also release a claim whose acf-opencode process is known to
-have exited. A claim only
-orders claimants: it reserves no memory, cannot stop or exclude work that has not claimed, and
-releasing it does not stop the work.
+behind; it does not change the queue. `isc wait --timeout <minutes>` waits for the turn; it can
+also exit without granting it, for example on timeout or if the claim was released. A notice can
+tell the holder that its turn has come, but only a successful `isc wait` confirms the turn,
+recording that it has started if that is not already recorded. That confirmation is what tells
+other agents the turn was taken up, not merely offered. The agent then runs its work and ends the
+turn with `isc release`. If the holder does not confirm its turn with `isc wait` within ten
+minutes of reaching the front, another session's `hold` or `wait` can record that the turn lapsed,
+and the next claim moves up. These commands can also release a claim whose acf-opencode process is
+known to have exited. A claim only orders claimants: it reserves no memory, cannot stop or exclude
+work that has not claimed, and releasing it does not stop the work.
 
 Everything else, including ordinary test suites, installs and copies, runs without a claim when the
 agent's check of the machine shows it fits; ISC's agent skill (the instructions it gives agents,
@@ -257,8 +268,7 @@ the user tell all the sessions in a job something at once, rather than each in t
   messaging service.
 - **No control over hosts or workloads.** ISC never starts or stops acf-opencode's service or
   another agent's work; prompting an idle session through Interlink is the only way it starts a
-  turn.
-  Releasing a queue claim does not stop the work it covered.
+  turn. Releasing a queue claim does not stop the work it covered.
 - **Mechanisms added on evidence.** An earlier design produced about 154 KB of specification,
   including a coordinating agent, for a requirement stated in about twenty lines. It was rejected
   in full, and ISC began with what that requirement needed: the shared plan, the log, notices,
@@ -267,12 +277,12 @@ the user tell all the sessions in a job something at once, rather than each in t
 
 ## Evidence
 
-**Use.** The ISC logs kept for ACF's own work cover 15 jobs, archives included, from 31 July to
-19 November 2026. They record about 11,300 posts and about 950 machine-queue claims. More than 600
-agent sessions appear in them, from seven projects; 500 of those sessions posted. Most posts are in
-one project's long-running coordination job, which holds more than 10,000 posts from about 460
-posting sessions. Posts were made on 45 of the 46 days from 5 October to 19 November. These are counts of the records kept, not a complete
-account of past use.
+**Use.** The ISC logs kept for ACF's own work cover 15 jobs, archives included, from 31 July to 19
+November 2026. They record about 11,300 posts and about 950 machine-queue claims. More than 600
+agent sessions appear in them, from seven projects; 500 of those sessions posted. Most posts are
+in one project's long-running coordination job, which holds more than 10,000 posts from about 460
+posting sessions. Posts were made on 45 of the 46 days from 5 October to 19 November. These are
+counts of the records kept, not a complete account of past use.
 
 **What use has shown.** Whether ISC makes parallel work faster or more reliable has not yet been
 quantitatively measured. The evidence so far is daily use and the failures it exposed, which
@@ -286,7 +296,8 @@ changed the design:
   run alone, and two tests timed out. While the queue also took routine work, short installs and
   copies waited behind hour-long test runs; in one analysis of the queue log's recorded
   timestamps, a small claim waited 84 minutes before holding the turn for about one minute. That
-  led to keeping claims for heavy or latency-sensitive work ([The machine queue](#the-machine-queue)).
+  led to keeping claims for heavy or latency-sensitive work
+  ([The machine queue](#the-machine-queue)).
 
 Reports from people who try ISC in their own work are welcome; see [Contact](#contact).
 
