@@ -229,7 +229,9 @@ test("the tab item says what Open does here: a new tab, the tab it has (a child'
     await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
   }
 })
-test("Open in new window: second, in any window of the home (an agent's watch window too), only with the home launcher, the session's folder outside the home and a binding to the service registered in the launcher's home; a fresh proof before each launch; hand-off, failure and unknown are shown, the reason goes to Details, nothing retries; seven mutations killed by assertion", async () => {
+// Open in new window exists only on Windows; on Linux Details shows the launcher's command instead (window.test.ts). These
+// fixtures follow Windows path rules, such as case-insensitive comparison, so they run on Windows only.
+test.skipIf(process.platform !== "win32")("Open in new window: second, in any window of the home (an agent's watch window too), only with the home launcher, the session's folder outside the home and a binding to the service registered in the launcher's home; a fresh proof before each launch; hand-off, failure and unknown are shown, the reason goes to Details, nothing retries; seven mutations killed by assertion", async () => {
   const launcher = { argv: ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-File", "C:\\h\\launch\\Start-Daily.ps1", "-OcHome", "C:\\h", "-Verb", "open", "-Project", "{folder}", "-OpenSession", "{session}"],
     home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false }, session = s("ses_a")
   const bound = { stateHome: "C:/h/state", file: "C:\\H\\state\\opencode\\service-local.json", pid: 7, nativeID: "native_a" }
@@ -271,7 +273,9 @@ test("Open in new window: second, in any window of the home (an agent's watch wi
     await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
   }
 })
-test("Open in new window checks at the click that the service still has the session: a resolving one launches; one the service says is deleted, or one it cannot confirm, is refused with nothing started; two mutations killed by assertion", async () => {
+// Open in new window exists only on Windows; on Linux Details shows the launcher's command instead (window.test.ts). These
+// fixtures follow Windows path rules, such as case-insensitive comparison, so they run on Windows only.
+test.skipIf(process.platform !== "win32")("Open in new window checks at the click that the service still has the session: a resolving one launches; one the service says is deleted, or one it cannot confirm, is refused with nothing started; two mutations killed by assertion", async () => {
   const launcher = { argv: ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-File", "C:\\h\\launch\\Start-Daily.ps1", "-OcHome", "C:\\h", "-Verb", "open", "-Project", "{folder}", "-OpenSession", "{session}"],
     home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false }, session = s("ses_a")
   const bound = { stateHome: "C:/h/state", file: "C:\\H\\state\\opencode\\service-local.json", pid: 7, nativeID: "native_a" }
@@ -341,7 +345,8 @@ test("an item, menu or dialog left open across a new root or a rebind does nothi
     expect(d.menus.length).toBe(1); expect(d.toast[0].message).toBe(STALE)
     const e = actionFixture(text); e.c.api.ui.dialog.select = async (o: any) => { e.menus.push(o); return e.menus.length === 1 ? by : undefined }
     e.f.chooseParticipant(e.c, "demo/job", listed); await settle(() => e.menus.length === 2); expect(e.toast).toEqual([]) // control: the actions are shown
-    // A same-registration rebind removed the launcher while its old menu was open: nothing is launched.
+    // A same-registration rebind removed the launcher while its old menu was open: nothing is launched (Windows only: see above).
+    if (process.platform === "win32") {
     const w = actionFixture(text); w.c.launcher = () => launcher; w.c.setBinding(bound)
     const open = w.f.sessionItems(w.c, { id: "ses_a", resolved: true, session }).find((i: any) => i.id === "new-window")
     w.c.bound = boundHome({ rev: 2 }); w.c.launcher = () => "this home has no launcher"
@@ -349,6 +354,7 @@ test("an item, menu or dialog left open across a new root or a rebind does nothi
     expect(w.launches).toEqual([]); expect(w.toast.at(-1).message).toBe(STALE)
     // Open in new window itself refuses a revision that is not current, whatever item called it.
     await w.f.openWindow(w.c, launcher, bound, "ses_a", "C:/fixture/demo", 1); expect(w.launches).toEqual([]); expect(w.notes.at(-1)).toEqual(["ses_a", "not opened: this window's binding changed"])
+    }
     // Interrupt session and Stop server likewise refuse the revision their item was built under, before any dialog.
     const x = actionFixture(text); x.c.setBinding(bound); let runs = 0; x.c.runner = async () => { runs++; return result({}) }
     await x.f.interruptSession(x.c, "ses_a", bound, undefined, 0); await x.f.stopServer(x.c, ownedL, 0); expect(runs).toBe(0); expect(x.menus).toEqual([])
@@ -586,14 +592,18 @@ test("Interrupt warns only when the row shows subagents; cancel sends nothing; m
   await check(actionText); const warning = mutate(actionText, 'node?.children?.length &&', 'false &&'); await expect(check(warning)).rejects.toThrow()
 })
 
+// The command templates require absolute paths, so these two tests use the running system's own form.
+const ABS = process.platform === "win32" ? "C:/" : "/"
+const runConfig = { bun: `${ABS}bun.exe`, iscCli: `${ABS}isc.ts`, iscRoot: `${ABS}root`, interlinkV2: `${ABS}v2.ts`, interlinkV2Config: `${ABS}bunfig.toml` }
+const runOwned = { ...owned, home: `${ABS}fixture`, serviceFile: `${ABS}fixture/state/opencode/service-local.json`, directory: `${ABS}fixture/project` }, runFile = runOwned.serviceFile
 test("v2 strict argv retain exact authority/acceptance/handles and no owner or extra flags; three mutations killed", () => {
-  const text = source("core/run.ts"), config = { bun: "C:/bun.exe", iscCli: "C:/isc.ts", iscRoot: "C:/root", interlinkV2: "C:/v2.ts", interlinkV2Config: "C:/bunfig.toml" }
+  const text = source("core/run.ts"), config = runConfig, owned = runOwned, binding = { file: runFile }
   const check = (code: string) => {
     const f = compile(code, ["template"], { dirname, isAbsolute }).template
     const args = (r: any) => { const v = f({ tool: "interlink-v2", ...r }, config); expect(v.ok).toBe(true); return v.template.args }
     expect(args({ op: "address", serviceFile: binding.file, directory: owned.directory })).toEqual(["instance-address", "--directory", owned.directory, "--json", "--service-file", binding.file])
     expect(args({ op: "home-address", home: owned.home, directory: owned.directory })).toEqual(["instance-address", "--directory", owned.directory, "--json", "--home", owned.home])
-    expect(args({ op: "retire", home: owned.home, directory: owned.directory, instance: owned.instance, generation: owned.generation, accepted: { dependencies: ["watch_a"], active: ["exact%00ses_a%00running"], incomplete: ["C:/p"] } })).toEqual(["retire-instance", "--directory", owned.directory, "--json", "--home", owned.home, "--instance", owned.instance, "--generation", owned.generation, "--reason", "user-approved: the user confirmed Stop server in the console", "--accept", "watch_a", "--accept-active", "exact%00ses_a%00running", "--accept-incomplete", "C:/p"])
+    expect(args({ op: "retire", home: owned.home, directory: owned.directory, instance: owned.instance, generation: owned.generation, accepted: { dependencies: ["watch_a"], active: ["exact%00ses_a%00running"], incomplete: [`${ABS}p`] } })).toEqual(["retire-instance", "--directory", owned.directory, "--json", "--home", owned.home, "--instance", owned.instance, "--generation", owned.generation, "--reason", "user-approved: the user confirmed Stop server in the console", "--accept", "watch_a", "--accept-active", "exact%00ses_a%00running", "--accept-incomplete", `${ABS}p`])
     expect(args({ op: "interrupt", serviceFile: binding.file, session: "ses_a" })).toEqual(["interrupt", "--service-file", binding.file, "--session", "ses_a", "--json"])
     expect(args({ op: "interrupt", serviceFile: binding.file, session: "ses_a", instance: "inst_a", generation: "gen_a" }).slice(-4)).toEqual(["--instance", "inst_a", "--generation", "gen_a"])
     for (const extra of [{ owner: "forged" }, { force: true }, { reason: "forged" }, { port: 28920 }]) expect(f({ tool: "interlink-v2", op: "interrupt", serviceFile: binding.file, session: "ses_a", ...extra }, config).ok).toBe(false)
@@ -604,7 +614,7 @@ test("v2 strict argv retain exact authority/acceptance/handles and no owner or e
 })
 
 test("dispatched v2 effects never die from deadline, abort or output cap; reader policy unchanged; two mutations killed", async () => {
-  const text = source("core/run.ts"), config = { bun: "C:/bun.exe", iscCli: "C:/isc.ts", iscRoot: "C:/root", interlinkV2: "C:/v2.ts", interlinkV2Config: "C:/bunfig.toml" }
+  const text = source("core/run.ts"), config = runConfig, owned = runOwned, binding = { file: runFile }
   const check = async (code: string) => {
     for (const request of [{ tool: "interlink-v2", op: "retire", home: owned.home, directory: owned.directory, instance: owned.instance, generation: owned.generation, accepted: service.EMPTY_ACCEPTANCE() }, { tool: "interlink-v2", op: "interrupt", serviceFile: binding.file, session: "ses_a" }]) {
       const child: any = new EventEmitter(); child.pid = 42; child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); let kills = 0; child.kill = () => { kills++; child.emit("close", null) }
