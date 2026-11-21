@@ -13,6 +13,7 @@ import { agentUuid, projectName, stamp, unknownPresence, USER, cells, headCells 
 import { offsetWidth } from "../../../src/tui/core/mention.ts"
 import { oneToast, postToasts, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, interruptConfirm, INTERRUPT_TOAST, STOP_NOT_STOPPED, STOP_UNCONFIRMED } from "../../../src/tui/core/present.ts"
 import * as gate from "../../../src/tui/core/stop-gate.ts"
+const gate_ = gate
 import * as service from "../../../src/tui/core/service-v2.ts"
 import { folderRefusal } from "../../../src/tui/core/new-window.ts"
 import { Coalesce } from "../../../src/tui/core/flight.ts"
@@ -621,4 +622,27 @@ test("Linux: each dispatch takes a fresh sample needing count 1 AND [own ID]; a 
       await check2(actionText); await diesByAssertionAsync(() => check2(mutateOnce(actionText, from, to)))
     } else await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
   }
+})
+
+test("a rebind discards every earlier Stop server sample, and a sample a rebind spanned is never kept; Windows keeps none; three mutations killed", async () => {
+  const code = slice(presence, "export async function rebind", "export function useService")
+  const check = async (text: string) => {
+    const make = (platform: string, nextHome: () => any) => {
+      const c: any = { ownStreamID: () => EVS_A, gateSet: [] as any[], watch: { setRoot() {} }, refreshJobs: async () => {}, setBinding() {}, setService() {}, setServiceOutcome() {} }
+      let home: any = { key: "k1", settings: { root: null } }, gate: any = "earlier sample"
+      c.home = () => home; c.setHome = (h: any) => { home = h }; c.stopGate = () => gate; c.setStopGate = (g: any) => { gate = g; c.gateSet.push(g) }
+      c.api = { client: { server: { info: async () => { const n = nextHome(); if (n) home = n; return streams([EVS_A]) } } } }
+      const f = compile(text, ["rebind", "readStopGate"], { ...gate_, serviceKey: service.serviceKey, process: { ...LINUX, platform }, bindHome: async () => c.nextBinding, freshBinding() {}, sameBinding() {}, selectedService() {}, ownedClientRefusal() {}, realFiles: {} })
+      return { c, f, gate: () => gate }
+    }
+    const a = make("linux", () => null); a.c.nextBinding = { key: "k2", settings: { root: null } }; await a.f.rebind(a.c); expect(a.gate()).toBeNull() // a new binding: the earlier sample is gone
+    const same = make("linux", () => null); same.c.nextBinding = { key: "k1", settings: { root: null } }; await same.f.rebind(same.c); expect(same.gate()).toBe("earlier sample") // the same binding keeps it
+    const kept = make("linux", () => null); await kept.f.readStopGate(kept.c, ownedL); expect(kept.gate()).toEqual({ key: service.serviceKey(ownedL), gate: { open: true } })
+    const spanned = make("linux", () => ({ key: "k2", settings: { root: null } })); await spanned.f.readStopGate(spanned.c, ownedL); expect(spanned.gate()).toBe("earlier sample") // the sample is discarded
+    const win = make("win32", () => null); await win.f.readStopGate(win.c, ownedL); expect(win.gate()).toBeNull()
+  }
+  await check(code)
+  for (const [from, to] of [["c.setStopGate(null); c.setBinding(null)", "c.setBinding(null)"], ['if (!now || "refused" in now || now.key !== bound) return', "if (!now) return"],
+    ['if (service.kind !== "owned" || process.platform === "win32") { c.setStopGate(null); return }', 'if (service.kind !== "owned") { c.setStopGate(null); return }']] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(code, from, to)))
 })
