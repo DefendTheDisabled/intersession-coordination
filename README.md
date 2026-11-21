@@ -674,7 +674,7 @@ does not create a global binary.
 | Work | Commands |
 |---|---|
 | Create or resume participation | `init` (create a job and join it), `join`, `leave`, `reopen` (resume a closed or archived job other than the machine queue's) |
-| Post and retrieve | `write`, `list`, `read`, `dismiss`, `watch` (follow new events as they arrive, as in a terminal) |
+| Post and retrieve | `write`, `list`, `read`, `dismiss`, `watch` (follow new events as they arrive, as in a terminal, until the job leaves or the process that started it exits) |
 | Inspect and finish | `status` (jobs and their members), `view` (plan and log as markdown), `close`, `archive`, `restore` (extract an archived job without reopening it) |
 | Coordinate markdown edits | `edit`, `edit-done` |
 | Coordinate whole-machine work | `hold`, `wait`, `release`, `queue` (show the queue) |

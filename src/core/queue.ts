@@ -8,6 +8,7 @@ import { checkLiveJob } from "./paths.js";
 import { type JobState, ownClaim, precondition, replay } from "./replay.js";
 import { isPositivelyDead, type LockedJob, type Warn, withJobLock } from "./store.js";
 import type { Reach, Pointer, ReachAddressee } from "./reach.js";
+import type { StarterGone } from "./starter.js";
 
 export type ProcessStatus = "alive" | "gone" | "unknown";
 export function processStatus(pid: number): ProcessStatus {
@@ -209,9 +210,14 @@ const ordinaryContention = (e: unknown) => e instanceof IscError && e.code === "
 const transientRead = (e: unknown) => ["EACCES", "EPERM", "EBUSY", "EAGAIN", "EINTR", "ENOENT", "ESTALE", "ETIMEDOUT"]
   .includes((e as NodeJS.ErrnoException)?.code ?? "");
 
-export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeoutMs: number, warn: Warn, runtime: QueueRuntime = SYSTEM, check?: () => Promise<unknown>, effects?: QueueReach) {
+export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeoutMs: number, warn: Warn, runtime: QueueRuntime = SYSTEM, check?: () => Promise<unknown>, effects?: QueueReach, starterGone?: StarterGone) {
   const eventsPath = join(jobDir, "events.jsonl");
   const ref = (seq: number) => `${basename(jobDir)}#${seq}`;
+  // A wait whose starter has exited must not take a turn nobody can use; its claim stays queued.
+  const orphaned = (claim: number | undefined) => {
+    const gone = starterGone?.();
+    if (gone) throw fail("LOCKED", `wait ended without a grant: ${gone}; claim ${ref(claim!)} stays queued: run isc wait again from a live shell, or release it`, { claim: claim ?? null, job: jobDir });
+  };
   const deadline = runtime.monotonic() + timeoutMs;
   let state: JobState | undefined;
   let target: number | undefined;
@@ -246,6 +252,7 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
     }
     const alreadyStarted = c.start !== null;
     if (!c.start && job.state.claims[0]?.record.seq === c.record.seq) {
+      orphaned(c.record.seq); // the last check before the turn is taken, under the lock
       // Active author + own open unstarted holder were checked above, under this
       // lock. Keep acceptance confirmation separate from that admission guard.
       const [appended] = await job.append((seq) => ({ seq, kind: "start", ts: nowTs(new Date(runtime.now())), by: me.by, claim: c.record.seq }));
@@ -283,6 +290,7 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
       catch (e) { if (!ordinaryContention(e)) throw e; }
     }
     await runtime.sleep(Math.min(runtime.pollMs, Math.max(0, deadline - runtime.monotonic())));
+    orphaned(target);
     try {
       const next = await stat(eventsPath);
       if (next.size !== metadata.size || next.mtimeMs !== metadata.mtimeMs) state = replay(await readFile(eventsPath));

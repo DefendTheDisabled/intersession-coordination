@@ -27,6 +27,7 @@ import { isEligibleName, parseBlock, renderAvailable, renderEditing, replaceSpan
 import { type JobState, ownClaim, replay, unreadFor } from "../core/replay.js";
 import { appendQueue, joinQueue, nextQueue, observeQueue, queueActor, queueCanRoll, queueFamily, QueueReach, QUEUE_ID, queueView, waitForTurn } from "../core/queue.js";
 import { Reach, routePointers } from "../core/reach.js";
+import { starterWatch } from "../core/starter.js";
 import { type LockedJob, withJobLock } from "../core/store.js";
 
 // ---------------------------------------------------------------------------
@@ -95,6 +96,8 @@ const USAGE_LINES: Record<string, string> = {
 const out: string[] = [];
 const emit = (s: string): void => void out.push(`${s}\n`);
 const warn = (s: string): void => void process.stderr.write(`${s}\n`);
+// Read the starting process at load, before it can exit and leave this one re-parented (starter.ts).
+const starterGone = starterWatch();
 
 /** Set once the command is known: whether failures render as the §6.5 JSON object. */
 let jsonErrors = false;
@@ -761,6 +764,9 @@ async function cmdWatch(p: Parsed, resolver: Resolver): Promise<void> {
   let seen = state.events.length;
   for (;;) {
     await new Promise((r) => setTimeout(r, 300));
+    // With its starter gone nobody reads this follow; it would otherwise run until the job leaves.
+    const gone = starterGone();
+    if (gone) { warn(`isc: watch stopped: ${gone}`); return; }
     try {
       const nextMeta = await stat(eventsPath);
       if (nextMeta.size === metadata.size && nextMeta.mtimeMs === metadata.mtimeMs) continue;
@@ -1135,7 +1141,7 @@ async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
     const { state } = await liveJob(resolver, p);
     if (state.closed && p.command !== "hold" && p.command !== "queue") throw fail("NOT_FOUND", `machine queue job is closed: ${addr.canonical}`);
     if (p.command === "queue") result = queueView(state);
-    else if (p.command === "wait") result = await waitForTurn(addr.dir, identity, timeout * 60_000, warn, undefined, check, effects);
+    else if (p.command === "wait") result = await waitForTurn(addr.dir, identity, timeout * 60_000, warn, undefined, check, effects, starterGone);
     else {
       let before: number | undefined, after: number | undefined, actor = "";
       try { result = await withJobLock(addr.dir, warn, async (job) => {
