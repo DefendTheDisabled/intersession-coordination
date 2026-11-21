@@ -81,6 +81,17 @@ describe("classification describes the bound registration", () => {
     for (const second of [{ ...owned, url: "http://127.0.0.1:5201" }, { ...owned, process: { pid: 8 } }, { ...owned, class: "external-service" }])
       expect((await selectedService(runner(address, second), expected, "/p")).kind).toBe("unknown")
   })
+  test("a failed read says Interlink's own refusal, and is still unknown; output that is not its error document keeps the run's error", async () => {
+    const refusal = "recorded control root differs; no port/lock namespace fallback"
+    const failing = (stdout: string) => async () => ({ ...result({}, false), stdout })
+    expect(await selectedService(failing(JSON.stringify({ error: refusal }) + "\n"), expected, "/p")).toEqual({ kind: "unknown", reason: `Interlink refused: ${refusal}` })
+    expect(await selectedService(failing(JSON.stringify({ error: "a\u0007line\nbreak" })), expected, "/p")).toEqual({ kind: "unknown", reason: "Interlink refused: a line break" })
+    for (const stdout of ["", "not json", JSON.stringify({ error: "" }), JSON.stringify({ error: 3 }), JSON.stringify([refusal])])
+      expect(await selectedService(failing(stdout), expected, "/p"), stdout).toEqual({ kind: "unknown", reason: "exit code 1" })
+    // the owned answer's refusal too, after a good first answer
+    const second = async (r: any) => r.op === "address" ? result(address) : { ...result({}, false), stdout: JSON.stringify({ error: refusal }) }
+    expect(await selectedService(second, expected, "/p")).toEqual({ kind: "unknown", reason: `Interlink refused: ${refusal}` })
+  })
   test("an interrupt receipt naming another endpoint is unknown", () => {
     const binding = { stateHome: "/h/state", file: target.serviceFile, pid: 7, nativeID: "native_a", url: "http://127.0.0.1:5200" }
     const sample = (active: boolean) => ({ status: active ? "busy" : "idle", subtreeBusy: Number(active), active })

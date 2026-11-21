@@ -12,7 +12,16 @@ export const sameBinding = (a: WindowBinding, b: WindowBinding) => a.pid === b.p
 const object = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v)
 const handle = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v)
 export const pathSame = (a: string, b: string) => { const norm = (s: string) => process.platform === "win32" ? resolve(s).toLowerCase() : resolve(s); return norm(a) === norm(b) }
-const decode = (r: RunResult): any => { if (!r.ok) throw new Error(r.error ?? "Interlink read failed"); try { return JSON.parse(r.stdout) } catch { throw new Error("Interlink read is unreadable") } }
+/**
+ * Why a read failed, for Details: Interlink's own refusal where its output is its `{ error }` document, else the run's
+ * error. It only explains; the read still failed, and the service stays unknown.
+ */
+export function failedRead(r: RunResult): string {
+  let v: unknown; try { v = JSON.parse(r.stdout) } catch { v = undefined }
+  if (object(v) && typeof v.error === "string" && v.error.trim()) return `Interlink refused: ${v.error.replace(/[\0-\x1f\x7f]+/g, " ").trim().slice(0, 240)}`
+  return r.error ?? "Interlink read failed"
+}
+const decode = (r: RunResult): any => { if (!r.ok) throw new Error(failedRead(r)); try { return JSON.parse(r.stdout) } catch { throw new Error("Interlink read is unreadable") } }
 export const sameService = (a: OwnedService, b: OwnedService) => pathSame(a.home, b.home) && pathSame(a.serviceFile, b.serviceFile) && a.instance === b.instance && a.generation === b.generation && a.nativeID === b.nativeID && a.pid === b.pid
 export const serviceKey = (s: OwnedService) => `${s.home}:${s.instance}:${s.generation}`
 export const EMPTY_ACCEPTANCE = (): Acceptance => ({ dependencies: [], active: [], incomplete: [] })
