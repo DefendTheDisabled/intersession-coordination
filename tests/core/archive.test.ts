@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFile, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -134,13 +134,14 @@ async function deadPid(): Promise<number> {
  * member names §10.3 has to reject, and `tar -tzf` was verified not to normalize them
  * away, so the safety gate is tested against archives built byte-by-byte here.
  */
-function tarball(entries: { name: string; content?: string; dir?: true; hardlink?: string }[]): Buffer {
+function tarball(entries: { name: string; content?: string; dir?: true; hardlink?: string }[], dirMode = "0000755"): Buffer {
   const blocks: Buffer[] = [];
   for (const e of entries) {
     const data = Buffer.from(e.content ?? "", "utf8");
     const h = Buffer.alloc(512);
     h.write(e.name.slice(0, 100), 0, "utf8");
-    h.write("0000644\0", 100);
+    // Directories carry the owner's search bit, as ISC's own archives of its job folders do.
+    h.write(`${e.dir ? dirMode : "0000644"}\0`, 100);
     h.write("0000000\0", 108);
     h.write("0000000\0", 116);
     h.write((e.dir ? 0 : data.length).toString(8).padStart(11, "0") + "\0", 124);
@@ -450,6 +451,28 @@ describe("restore staging (CP-int-015 Part R)", () => {
     await writeArchive(dir, tarball(job()));
     expect(await restoreJob(dir, noop)).toBe(dir);
   });
+
+  // An ordinary POSIX user can neither enter nor remove a directory that denies its owner;
+  // root and Windows never notice. Only a hand-made archive has one. The restore is still
+  // refused before anything becomes visible, and the staging it cannot remove is named.
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "as an ordinary POSIX user, an archive whose directory denies its owner is refused unseen, and the staging left behind is named",
+    async () => {
+      const root = await newRoot();
+      const dir = join(root, "proj", "job-a");
+      const archiveDir = join(root, "proj", "_archive");
+      await writeArchive(dir, tarball(job(), "0000644"));
+      const logs: string[] = [];
+      const err = await restoreJob(dir, collect(logs)).catch((e) => e);
+      expect((err as IscError).code).toBe("VALIDATION");
+      expect(await exists(dir)).toBe(false);
+      expect(await visible(root)).toEqual(["_archive"]);
+      const left = (await readdir(archiveDir)).filter((n) => n.startsWith(".job-a.isc-tmp-restore-"));
+      expect(left).toHaveLength(1);
+      expect(logs.some((l) => l.includes(left[0]!) && /could not remove the restore temporary/.test(l))).toBe(true);
+      await chmod(join(archiveDir, left[0]!, "job-a"), 0o755); // so the test's own cleanup can remove it
+    },
+  );
 
   test("a crashed restore's leftover is invisible to job listing, never removed by another restore, and named as possibly still in use", async () => {
     const root = await newRoot();

@@ -1,5 +1,6 @@
 /** Routing and containment against an in-memory host; no service, registration or file is touched. */
 import { expect, test } from "bun:test";
+import { resolve } from "node:path";
 import { createHost } from "../../src/core/host.js";
 import { Reach, type Chain, routePointers } from "../../src/core/reach.js";
 import { fake, chain, node, message, A, B, C, T } from "../helpers/reach-fixtures.js";
@@ -10,7 +11,8 @@ const route = (f: ReturnType<typeof fake>, by = B, active = true, sender: string
 test("constructing Reach and its built-in host performs no I/O; only a call reads the registration", async () => {
   let io = 0;
   const count = async (): Promise<never> => { io++; throw Object.assign(new Error("absent"), { code: "ENOENT" }); };
-  const host = createHost({ XDG_STATE_HOME: "C:/fake-state" }, { files: { readFile: count, realpath: count }, fetcher: count });
+  // Absolute on every OS: a drive path is relative on POSIX and refuses before any read.
+  const host = createHost({ XDG_STATE_HOME: resolve("/isc-fake-state") }, { files: { readFile: count, realpath: count }, fetcher: count });
   const reach = new Reach(host);
   expect(io).toBe(0);
   expect((await reach.chain("ses_b")).reason).toContain("no service registration at");
