@@ -17,7 +17,7 @@ const CLI = join(PKG, "src/cli/isc.ts"), PARENT = join(PKG, "tests/helpers/orpha
 const A = "A@demo:ses_a", B = "B@demo:ses_b";
 const QUEUE = "global/host-queue-1";
 let root: string, xdg: string;
-type Child = { parent: ChildProcess; parentExit: Promise<void>; pid: number; sink: string };
+type Child = { parent: ChildProcess; parentExit: Promise<void>; pid?: number; sink: string };
 let children: Child[] = [];
 const SELF_EXIT_MS = 20_000; // longer than any test here; 97 marks a command that had to end itself
 
@@ -43,16 +43,18 @@ async function underParent(args: string[]): Promise<Child> {
   const parent = spawn(process.execPath, ["--no-env-file", PARENT, sink, CLI, "--root", root, ...args],
     { env: { ...env(), ISC_TEST_SELF_EXIT_MS: String(SELF_EXIT_MS) }, windowsHide: true });
   const parentExit = new Promise<void>((r) => parent.once("exit", () => r()));
-  const pid = await new Promise<number>((resolve, reject) => {
+  // Tracked before its PID arrives: if the parent dies after spawning the command but before reporting
+  // it, teardown still waits for the command's own exit receipt and keeps the fixture without one.
+  const child: Child = { parent, parentExit, sink };
+  children.push(child);
+  child.pid = await new Promise<number>((resolve, reject) => {
     let text = "";
     parent.stdout!.on("data", (s) => { text += String(s); if (text.includes("\n")) resolve(Number(text.trim())); });
     parent.once("error", reject);
     void parentExit.then(() => reject(new Error("the parent exited before reporting its child")));
   });
-  const child = { parent, parentExit, pid, sink };
-  children.push(child);
   // The command's own record: it loaded, as this PID, under this parent.
-  expect(await within(5000, async () => (await read(join(sink, "exit"))).startsWith(`start ${pid} ${parent.pid}\n`))).toBe(true);
+  expect(await within(5000, async () => (await read(join(sink, "exit"))).startsWith(`start ${child.pid} ${parent.pid}\n`))).toBe(true);
   return child;
 }
 async function killParent(c: Child) {
@@ -98,7 +100,7 @@ afterEach(async () => {
   for (const c of children) if (!(await ended(c, SELF_EXIT_MS + 5000))) stuck.push(c);
   children = [];
   // An unconfirmed exit keeps the fixture: a command that may still run must not lose its files.
-  if (stuck.length) throw new Error(`exit not recorded for ${stuck.map((c) => c.pid).join(", ")}; fixture kept at ${root}`);
+  if (stuck.length) throw new Error(`exit not recorded for ${stuck.map((c) => c.pid ?? `an unreported command (sink ${c.sink})`).join(", ")}; fixture kept at ${root}`);
   await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
 }, SELF_EXIT_MS + 15_000);
 
