@@ -97,7 +97,8 @@ export async function rebind(c: Console, signal?: AbortSignal, options: { refres
     void c.refreshJobs().catch(() => {})
   } else if (recovering) {
     // The same root after a refused bind, as while a service restarts: pages that read during the refusal had no root,
-    // so a new epoch, dropping nothing, makes them read again rather than wait for their next refresh.
+    // so a new epoch makes them read again rather than wait for their next refresh. It clears no saved draft or
+    // position, but the open job pages remount, so what they had not saved yet is lost.
     c.startRoot()
     void c.refreshJobs().catch(() => {})
   }

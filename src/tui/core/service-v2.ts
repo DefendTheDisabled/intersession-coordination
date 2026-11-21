@@ -18,14 +18,14 @@ const handle = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-
 export const pathSame = (a: string, b: string) => { const norm = (s: string) => process.platform === "win32" ? resolve(s).toLowerCase() : resolve(s); return norm(a) === norm(b) }
 export const INTERLINK_REFUSED = "Interlink refused the check"
 /**
- * Why a read failed. Only Interlink's own refusal, exit code 1 with its bare `{ error }` document and nothing else,
- * gives INTERLINK_REFUSED, with its text, folded and bounded, as `detail` for technical Details only. A timeout, an
- * abort, another exit code or any other output keeps the run's error and has no detail. Either way the read failed
- * and the service stays unknown.
+ * Why a read failed. Only Interlink's own refusal, an ordinary exit code 1 (the runner reports nothing else wrong)
+ * with its bare `{ error }` document and nothing more, gives INTERLINK_REFUSED, with its text, folded and bounded, as
+ * `detail` for technical Details only. A timeout, an abort, an output cap, another exit code or any other output
+ * keeps the run's error and has no detail. Either way the read failed and the service stays unknown.
  */
 export function failedRead(r: RunResult): { reason: string; detail?: string } {
   let v: unknown; try { v = JSON.parse(r.stdout) } catch { v = undefined }
-  if (r.code === 1 && !r.timedOut && !r.aborted && object(v) && Object.keys(v).length === 1 && typeof v.error === "string" && v.error.trim())
+  if (r.code === 1 && r.error === "exit code 1" && !r.timedOut && !r.aborted && object(v) && Object.keys(v).length === 1 && typeof v.error === "string" && v.error.trim())
     return { reason: INTERLINK_REFUSED, detail: `Interlink refused: ${v.error.replace(/[\0-\x1f\x7f]+/g, " ").trim().slice(0, 240)}` }
   return { reason: r.error ?? "Interlink read failed" }
 }

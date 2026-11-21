@@ -315,7 +315,9 @@ reading in between was refused, so `root` takes effect only for a new service; t
 settings take effect at the next reconnect. When the root changes, the old root's drafts and job
 pages are dropped, and reads begun under the old root are not shown. A page shown before the
 console's first binding, or while a reading was refused, as while the service restarts, reads
-again once a binding completes, and nothing is dropped. A menu or dialog left open
+again once a binding completes. Saved drafts and scroll positions are kept, but an open job, plan
+or participants page is shown afresh, so a scroll position it had not saved yet, or a post still
+waiting in its message box, can be lost. A menu or dialog left open
 across a new root or binding does nothing when chosen but say `This menu is out of date; open it
 again`. A home keeps its `config` and `state` folders side by side.
 

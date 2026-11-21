@@ -92,7 +92,9 @@ describe("classification describes the bound registration", () => {
       expect(await selectedService(failing(stdout), expected, "/p"), stdout).toEqual({ kind: "unknown", reason: "exit code 1" })
     const doc = JSON.stringify({ error: refusal })
     for (const [over, reason] of [[{ code: 2, error: "exit code 2" }, "exit code 2"], [{ code: 1, timedOut: true, error: "timed out after 60000 ms" }, "timed out after 60000 ms"],
-      [{ code: null, timedOut: true, error: "timed out after 60000 ms" }, "timed out after 60000 ms"], [{ code: 1, aborted: true, error: "aborted" }, "aborted"]] as const)
+      [{ code: null, timedOut: true, error: "timed out after 60000 ms" }, "timed out after 60000 ms"], [{ code: 1, aborted: true, error: "aborted" }, "aborted"],
+      // an output cap: the runner stopped reading, kept a bare-JSON prefix and the child closed with code 1
+      [{ code: 1, error: "stdout exceeded 1048576 bytes" }, "stdout exceeded 1048576 bytes"], [{ code: 1, error: "stderr exceeded 65536 bytes" }, "stderr exceeded 65536 bytes"]] as const)
       expect(await selectedService(failing(doc, over as Partial<RunResult>), expected, "/p"), reason).toEqual({ kind: "unknown", reason })
     // the owned answer's refusal too, after a good first answer
     const second = async (r: any) => r.op === "address" ? result(address) : { ...result({}, false), stdout: JSON.stringify({ error: refusal }) }
