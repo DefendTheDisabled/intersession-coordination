@@ -220,7 +220,7 @@ hostTest("Plan, Participants, breadcrumbs and Esc from a leaf are local moves th
   const leaf = async (text: string) => {
     const s = spies(), make = await compileReal(text, ["JobLeaf"], { Show: solid.Show, RE_JOB: /^.+$/, useJobView: () => ({ loaded: () => undefined, failed: () => undefined }), jobHeader: () => ({ crumbs: [] }),
       Page: (p: any) => ({ page: p }), colors: () => ({}), ROUTES, ...s })
-    const r = root(() => make.JobLeaf({ c: { api: {} }, params, leaf: "participants", children: () => ({ body: true }) })), page = (r.out as any)().page
+    const r = root(() => make.JobLeaf({ c: { api: {}, rootKey: () => 0 }, params, leaf: "participants", children: () => ({ body: true }) })), page = (r.out as any)().page
     page.up(); expect(s.navs).toEqual([{ name: ROUTES.job, data: params }]); expect(s.tabs).toEqual([]); plain(s.navs[0]); r.dispose()
   }
   await leaf(leafText)
@@ -280,7 +280,7 @@ hostTest("v2 pages follow the route's data under the host's actual PluginRoute a
         // the console's real registrations (tui.tsx as committed), then the host's real PluginRoute over a real reconciled store
         const pages: any[] = [], api: any = { options: {}, data: { on: () => () => {} }, ui: { router: { register: (p: any) => pages.push(p) }, slot() {} }, keymap: { layer() {} } }
         const { plugin } = await compileReal(pageTail, ["plugin"], { createRoot: solid.createRoot, onCleanup: solid.onCleanup, Plugin: { define: (x: any) => x }, ID, ROUTES, setClockSource() {}, clockSetting: () => undefined,
-          createConsole: () => ({ dispose() {} }), ownStream: () => undefined, rebind: async () => {}, fire() {}, createClipboard: () => ({ dispose() {} }), createHostClipboard() {}, createRendererClipboardAdapter() {}, OpenRoute: () => null, Guard: () => null, Sidebar: () => null, CursorMenuHost: () => null, showJobs() {}, openSessionsPage() {}, ...inert })
+          createConsole: () => ({ dispose() {}, rootKey: () => 0 }), ownStream: () => undefined, rebind: async () => {}, fire() {}, createClipboard: () => ({ dispose() {} }), createHostClipboard() {}, createRendererClipboardAdapter() {}, OpenRoute: () => null, Guard: () => null, Sidebar: () => null, CursorMenuHost: () => null, showJobs() {}, openSessionsPage() {}, ...inert })
         const undo = plugin.setup(api), renders = Object.fromEntries(pages.map((p) => [p.name, p.render]))
         const route = (data?: any) => ({ type: "plugin", id: ID, name, ...(data ? { data } : {}) })
         const data = (job: string, archive: boolean, returnRoute: any) => ({ job, sessionId: job, archive, returnRoute })
@@ -367,7 +367,7 @@ hostTest("the console's strips are the window's own tabs first, then the saved l
   const code = between(source("shared.tsx"), "export function createConsole", "/** Why the window has no ISC root").replace("import.meta.dir", '"C:/pkg/src/tui/v2"')
   const check = (text: string) => {
     const a: any = { ui: {}, data: {} }
-    const make = compile(text, ["createConsole"], { ...solid, Flights, join, RootWatch: class { close() {} }, run: async () => ({}), readJobs: async () => ok({ root: "x", jobs: [] }),
+    const make = compile(text, ["createConsole"], { ...solid, Flights, join, RootWatch: class { close() {} }, run: async () => ({}), readJobs: async () => ok({ root: "x", jobs: [] }), keySet: () => new Set(), revOf: () => null,
       ownIscCli: () => "C:/isc.ts", bunOk: () => true, configOf: (_h: any, base: any) => base, freshBinding: async () => { throw new Error("not under test") }, refusedRun: () => ({ ok: false }),
       clientStrip: () => ({ key: "client" }), savedStrips: () => [{ key: "saved:global" }, { key: "saved:cwd:x" }] })
     const r = root(() => make.createConsole(a))

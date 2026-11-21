@@ -1,11 +1,17 @@
 /**
  * Which service this window is on, and which home's settings it reads. A window part loaded from the service's
- * plugin list gets no options, so every input is found and proved by an observable fact: a registration whose PID
- * is the connected server's, a regular file that is not redirected, a real path. Nothing here runs a program;
- * the Interlink classification that some candidates also need is the adapter's (v2/binding.ts).
+ * plugin list gets no options, so every input is found and proved by an observable fact: a registration that names
+ * the endpoint this window connects to and the PID its server reports, a regular file that is not redirected, a real
+ * path. Nothing here runs a program; the Interlink classification that some candidates also need is the adapter's
+ * (v2/binding.ts).
  *
- * Supported layout: a home keeps `<home>/config` and `<home>/state` side by side. A registration PID proves which
- * service the window is on, not the layout, so another layout is unsupported and not detected.
+ * The endpoint comes from how OpenCode chose it, since the plugin interface does not expose the client's URL: an
+ * attach-only window (`--server <url>`) connects to exactly that URL, and a default-mode window connects through
+ * its own state folder's registration. A registration's URL means what it means in this process's network
+ * namespace, as it does for OpenCode itself.
+ *
+ * Supported layout: a home keeps `<home>/config` and `<home>/state` side by side. These proofs say which service
+ * the window is on, not the layout, so another layout is unsupported and not detected.
  */
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
@@ -60,38 +66,87 @@ export function candidates(env: Readonly<Record<string, string | undefined>>, ho
   return { list, problems }
 }
 
-export type Registration = { file: string; pid: number; nativeID: string; base: string; home: string; source: CandidateSource }
+export type Registration = { file: string; pid: number; nativeID: string; url: string; base: string; home: string; source: CandidateSource }
 export const registrationFile = (base: string) => join(base, "opencode", "service-local.json")
 
 /**
- * The first candidate whose registration records the connected server's PID. Only `pid` and `id` are read:
- * the file also holds the service password, which is neither kept nor reported.
+ * A local service endpoint as its origin (`http://127.0.0.1:28920`), or null. The same rule Interlink applies to a
+ * registration: plain HTTP on a loopback name, with no credentials, path, query or fragment.
  */
-export function matchRegistration(list: readonly Candidate[], pid: number, files: Files): Registration | { refused: string } {
+export function loopbackOrigin(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  let url: URL
+  try { url = new URL(value) } catch { return null }
+  return url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && !url.username && !url.password && !url.search && !url.hash && url.pathname === "/"
+    ? url.origin : null
+}
+
+/**
+ * How this window reached its server, from OpenCode's own choice: `--server <url>` (or `--server=<url>`) before any
+ * `--`, or else the registration in its own state folder, which a default-mode window connects through.
+ */
+export type WindowEndpoint = { mode: "attach"; url: string } | { mode: "default"; file: string }
+export function windowEndpoint(argv: readonly string[], env: Readonly<Record<string, string | undefined>>, home = homedir()): WindowEndpoint | { refused: string } {
+  const end = argv.indexOf("--"), args = end < 0 ? argv : argv.slice(0, end), values: (string | undefined)[] = []
+  args.forEach((a, i) => { if (a === "--server") values.push(args[i + 1]); else if (a.startsWith("--server=")) values.push(a.slice("--server=".length)) })
+  if (values.length > 1) return { refused: "this window was started with more than one --server, so which service it is on is unclear" }
+  if (values.length === 1) {
+    const url = loopbackOrigin(values[0])
+    return url ? { mode: "attach", url } : { refused: "this window is attached to a server that is not a local loopback address, so it is bound to no home" }
+  }
+  if (args.includes("--standalone")) return { refused: "this window runs a private server, which no home registers" }
+  const state = env.XDG_STATE_HOME
+  if (state && !isAbsolute(state)) return { refused: "XDG_STATE_HOME is not an absolute path" }
+  return { mode: "default", file: registrationFile(state || join(home, ".local", "state")) }
+}
+
+/** A registration's `pid`, `id` and `url`, or why they are unusable. The service password beside them is neither kept nor reported. */
+export function readRegistration(file: string, files: Files): { pid: number; nativeID: string; url: string } | { problem: string } {
+  const irregular = regularFile(file, files)
+  if (irregular) return { problem: irregular }
+  let v: unknown
+  try { v = JSON.parse(files.read(file) ?? "") } catch { return { problem: `${file} is unreadable` } }
+  const r = v as { pid?: unknown; id?: unknown; url?: unknown } | null
+  const url = r && typeof r === "object" ? loopbackOrigin(r.url) : null
+  if (!r || typeof r !== "object" || !Number.isSafeInteger(r.pid) || (r.pid as number) <= 0 || typeof r.id !== "string" || !r.id || !url) return { problem: `${file} is unreadable` }
+  return { pid: r.pid as number, nativeID: r.id, url }
+}
+
+/**
+ * The first candidate whose registration names this window's endpoint and the PID its server reports. An attach-only
+ * window takes a registration with its exact URL; a default-mode window takes only the registration it connects
+ * through. A PID match at another endpoint is another service, however the numbers coincide.
+ */
+export function matchRegistration(list: readonly Candidate[], pid: number, files: Files, endpoint: WindowEndpoint): Registration | { refused: string } {
   if (!Number.isSafeInteger(pid) || pid <= 0) return { refused: "this window's server did not report its PID" }
   const misses: string[] = []
   for (const c of list) {
-    const file = registrationFile(c.base), irregular = regularFile(file, files)
-    if (irregular) { misses.push(irregular); continue }
-    let v: unknown
-    try { v = JSON.parse(files.read(file) ?? "") } catch { misses.push(`${file} is unreadable`); continue }
-    const r = v as { pid?: unknown; id?: unknown } | null
-    if (!r || typeof r !== "object" || !Number.isSafeInteger(r.pid) || (r.pid as number) <= 0 || typeof r.id !== "string" || !r.id) { misses.push(`${file} is unreadable`); continue }
+    const file = registrationFile(c.base)
+    if (endpoint.mode === "default" && !samePath(file, endpoint.file)) { misses.push(`${file} is not the registration this window connects through`); continue }
+    const r = readRegistration(file, files)
+    if ("problem" in r) { misses.push(r.problem); continue }
+    if (endpoint.mode === "attach" && r.url !== endpoint.url) { misses.push(`${file} names another endpoint`); continue }
     if (r.pid !== pid) { misses.push(`${file} names another service`); continue }
-    return { file, pid, nativeID: r.id, base: c.base, home: dirname(c.base), source: c.source }
+    return { file, pid, nativeID: r.nativeID, url: r.url, base: c.base, home: dirname(c.base), source: c.source }
   }
   return { refused: `no registration names this window's server (${misses.join("; ") || "no candidate"})` }
 }
-export const sameRegistration = (a: Pick<Registration, "file" | "pid" | "nativeID">, b: Pick<Registration, "file" | "pid" | "nativeID">) =>
-  a.pid === b.pid && a.nativeID === b.nativeID && samePath(a.file, b.file)
+export const sameRegistration = (a: Pick<Registration, "file" | "pid" | "nativeID" | "url">, b: Pick<Registration, "file" | "pid" | "nativeID" | "url">) =>
+  a.pid === b.pid && a.nativeID === b.nativeID && a.url === b.url && samePath(a.file, b.file)
 
+/**
+ * Which Interlink client the home's settings select: none (`absent`, so the bundled client), a named one, or an
+ * invalid selection. An invalid one never falls back to the bundle: it hides Stop server and Interrupt session with
+ * its reason, and nothing else.
+ */
+export type ClientSetting = { kind: "absent" } | { kind: "named"; driver: string; legacy: boolean } | { kind: "invalid"; reason: string }
 export type HomeSettings = {
   file: string
   /** The ISC root, or why there is none (`ISC has no root in <file>`). */
   root: string | null; rootMissing: string | null
   /** `console.launcher` as written: validated where it is used (new-window.ts launcherOf). */
   launcher: unknown
-  interlinkV2: string | null; interlinkV2Legacy: boolean
+  client: ClientSetting
   /** One reason per invalid `console` value; each hides only its own feature. */
   problems: string[]
 }
@@ -100,7 +155,7 @@ export const settingsFile = (home: string) => join(home, "config", "opencode", "
 /** The home's `isc.jsonc`: `root` and the optional `console` key. The window part never writes it. */
 export function readHomeSettings(home: string, files: Files): HomeSettings {
   const file = settingsFile(home)
-  const out: HomeSettings = { file, root: null, rootMissing: `ISC has no root in ${file}`, launcher: undefined, interlinkV2: null, interlinkV2Legacy: false, problems: [] }
+  const out: HomeSettings = { file, root: null, rootMissing: `ISC has no root in ${file}`, launcher: undefined, client: { kind: "absent" }, problems: [] }
   if (files.kind(file) === null) return out
   const irregular = regularFile(file, files), realHome = files.real(home)
   if (irregular || !realHome || !within(files.real(file) ?? file, realHome)) { out.rootMissing = `ISC's settings are not read: ${irregular ?? `${file} is not inside the home`}`; return out }
@@ -114,18 +169,26 @@ export function readHomeSettings(home: string, files: Files): HomeSettings {
   }
   const c = s.console
   if (c === undefined) return out
-  if (!c || typeof c !== "object" || Array.isArray(c)) { out.problems.push(`'console' in ${file} is not an object`); return out }
+  if (!c || typeof c !== "object" || Array.isArray(c)) {
+    // An unreadable 'console' leaves every console setting unknown: the client selection too, so no control falls back to the bundle.
+    const reason = `'console' in ${file} is not an object`
+    out.problems.push(reason); out.client = { kind: "invalid", reason }; return out
+  }
   const k = c as Record<string, unknown>
   out.launcher = k.launcher
+  const invalid: string[] = []
+  let driver: string | null = null, legacy = false
   if (k.interlinkV2 !== undefined) {
-    if (typeof k.interlinkV2 === "string" && isAbsolute(k.interlinkV2)) out.interlinkV2 = resolve(k.interlinkV2)
-    else out.problems.push(`'console.interlinkV2' in ${file} is not an absolute path`)
+    if (typeof k.interlinkV2 === "string" && isAbsolute(k.interlinkV2)) driver = resolve(k.interlinkV2)
+    else invalid.push(`'console.interlinkV2' in ${file} is not an absolute path`)
   }
   if (k.interlinkV2Legacy !== undefined) {
-    if (typeof k.interlinkV2Legacy === "boolean") out.interlinkV2Legacy = k.interlinkV2Legacy
-    else out.problems.push(`'console.interlinkV2Legacy' in ${file} is not true or false`)
+    if (typeof k.interlinkV2Legacy === "boolean") legacy = k.interlinkV2Legacy
+    else invalid.push(`'console.interlinkV2Legacy' in ${file} is not true or false`)
   }
-  if (out.interlinkV2Legacy && !out.interlinkV2) { out.interlinkV2Legacy = false; out.problems.push(`'console.interlinkV2Legacy' in ${file} needs 'console.interlinkV2'`) }
+  if (legacy && k.interlinkV2 === undefined) invalid.push(`'console.interlinkV2Legacy' in ${file} needs 'console.interlinkV2'`)
+  out.problems.push(...invalid)
+  out.client = invalid.length ? { kind: "invalid", reason: invalid.join("; ") } : driver ? { kind: "named", driver, legacy } : { kind: "absent" }
   return out
 }
 
@@ -151,12 +214,17 @@ export function bundledClient(main: string | undefined, files: Files): Client | 
   return { driver, config, legacy: false, origin: "bundled" }
 }
 
-/** The client `console.interlinkV2` names: with its `bunfig.toml`, or as the explicitly selected legacy client. */
-export function settingsClient(settings: HomeSettings, files: Files): Client | { missing: string } | null {
-  if (!settings.interlinkV2) return null
-  const driver = settings.interlinkV2, irregular = regularFile(driver, files)
+/**
+ * The client the settings select: the bundled one only when none is named; a named one with its `bunfig.toml`, or
+ * as the explicitly selected legacy client; an invalid selection is refused with its reason, never replaced.
+ */
+export function selectClient(settings: HomeSettings, bundled: Client | { missing: string }, files: Files): Client | { missing: string } {
+  const s = settings.client
+  if (s.kind === "absent") return bundled
+  if (s.kind === "invalid") return { missing: `Interlink's client setting is invalid: ${s.reason}` }
+  const driver = s.driver, irregular = regularFile(driver, files)
   if (irregular) return { missing: `Interlink's command-line client was not found at ${driver}` }
-  if (settings.interlinkV2Legacy) return { driver, config: null, legacy: true, origin: "settings" }
+  if (s.legacy) return { driver, config: null, legacy: true, origin: "settings" }
   const config = join(dirname(driver), "bunfig.toml")
   if (regularFile(config, files)) return { missing: `Interlink's bunfig.toml was not found beside ${driver}` }
   return { driver, config, legacy: false, origin: "settings" }

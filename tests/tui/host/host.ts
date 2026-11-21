@@ -1,13 +1,15 @@
 /** Host-coupled tests check the console against the acf-opencode source it runs in: its Solid build, its own files and
- * its transforms. They run when ACF_SRC names an acf-opencode checkout with its packages installed, and are skipped
- * otherwise; `bun run typecheck:host` uses the same variable. */
+ * its transforms. They run when ACF_SRC names an installed acf-opencode checkout, by the same check `bun run
+ * typecheck:host` makes (scripts/host-tsconfig.ts). Without ACF_SRC they are skipped; with an ACF_SRC that fails the
+ * check, they are skipped too, and host-gate.test.ts fails, so a qualification run cannot mistake it for omission. */
 import { test } from "bun:test"
-import { existsSync } from "node:fs"
 import { join } from "node:path"
+import { hostCheckout } from "../../../scripts/host-tsconfig.ts"
 
-const given = process.env.ACF_SRC
-export const HOST: string | undefined = given && existsSync(join(given, "packages", "tui", "node_modules", "solid-js")) ? given.replaceAll("\\", "/") : undefined
-if (!HOST) console.log(`host-coupled tests skipped: ${given ? `ACF_SRC (${given}) is not an installed acf-opencode checkout` : "set ACF_SRC to an installed acf-opencode checkout to run them"}`)
+export const GIVEN = process.env.ACF_SRC
+export const CHECKED = hostCheckout(GIVEN)
+export const HOST: string | undefined = CHECKED.ok ? CHECKED.path.replaceAll("\\", "/") : undefined
+if (!HOST) console.log(`host-coupled tests skipped: ${GIVEN ? CHECKED.ok ? "" : CHECKED.reason : "set ACF_SRC to an installed acf-opencode checkout to run them"}`)
 
 /** A test that needs the host; skipped without it. */
 export const hostTest = test.skipIf(!HOST)

@@ -212,7 +212,7 @@ function body(text: string, opts: { rows?: native.NativeRow[]; load?: string | n
   const make = compile(text, ["OpenRoute"], { ...solid, h, Fragment: (p: any) => p.children, Show, For, fitRow, stamp: String, LOADING: "Loading...", queueLines: () => [],
     useTerminalDimensions: () => () => ({ width: 160, height: 40 }), usePresence: () => ({ read: () => ({ at: NOW }), failed: () => false }), useService() {},
     nativeGroups: () => [{ key: "selected", heading: "", rows }], colors: () => ({ text: "T", textMuted: "M" }), baseMode: () => true, onMount() {}, fire() {}, readQueue() {},
-    runPrimary() {}, showSessionActions() {}, serverItems: () => [], goBack() {}, claimRight: () => () => {}, onRightClick: () => () => {}, clicked: () => () => {},
+    runPrimary() {}, showSessionActions() {}, serverItems: () => [], stopDetails: () => [], goBack() {}, claimRight: () => () => {}, onRightClick: () => () => {}, clicked: () => () => {},
     Lines: () => null, SessionLine: () => null, useAgentColours: () => () => null, sessionCount: native.sessionCount, useLoad: () => () => opts.load ?? null, nativeScroll: () => undefined, Page: (p: any) => p })
   let page: any; solid.createRoot((dispose: () => void) => { page = make.OpenRoute({ c: { api, openSelected: null, openTop: 0, flights: {}, runner() {} }, params: {} }); dispose() })
   // Every element in document order, with the box it sits in.

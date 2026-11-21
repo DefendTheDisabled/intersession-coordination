@@ -2,7 +2,8 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
-import { bundledClient, candidates, matchRegistration, ownedClientRefusal, readHomeSettings, realFiles, regularFile, settingsClient, type Files } from "../../src/tui/core/binding.ts"
+import { bundledClient, candidates, loopbackOrigin, matchRegistration, ownedClientRefusal, readHomeSettings, realFiles, regularFile, selectClient, windowEndpoint, type Files, type HomeSettings } from "../../src/tui/core/binding.ts"
+import { run } from "../../src/tui/core/run.ts"
 import { bindHome, configOf, freshBinding, type HomeBinding } from "../../src/tui/v2/binding.ts"
 
 // Binding: which service this window is on, which home's settings it reads, and which Interlink client runs its
@@ -13,7 +14,11 @@ afterAll(() => rmSync(tmp, { recursive: true, force: true }))
 let n = 0
 const dir = (...parts: string[]) => { const d = join(tmp, `t${n++}`, ...parts); mkdirSync(d, { recursive: true }); return d }
 const write = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); return path }
-const register = (base: string, pid: number, id = "native_a") => write(join(base, "opencode", "service-local.json"), JSON.stringify({ pid, id, password: "private-fixture-secret", url: "http://127.0.0.1:1" }))
+const URL_A = "http://127.0.0.1:28920", URL_B = "http://127.0.0.1:28921"
+const registration = (pid: number, id = "native_a", url = URL_A) => JSON.stringify({ pid, id, password: "private-fixture-secret", url })
+const register = (base: string, pid: number, id = "native_a", url = URL_A) => write(join(base, "opencode", "service-local.json"), registration(pid, id, url))
+const DEFAULT = (base: string) => ({ mode: "default" as const, file: join(base, "opencode", "service-local.json") })
+const ATTACH = (url = URL_A) => ({ mode: "attach" as const, url })
 /** Real files, with every read recorded. */
 const spied = () => { const reads: string[] = []; const f: Files = { kind: realFiles.kind, real: realFiles.real, read: (p) => { reads.push(resolve(p)); return realFiles.read(p) } }; return { f, reads } }
 /** A fake home layout: paths map to file text; `links` names paths that are not regular files; `moved` maps a path to another real path. */
@@ -36,51 +41,88 @@ describe("where the window's service may have registered", () => {
   })
 })
 
+describe("the endpoint this window connects to", () => {
+  test("a local endpoint is plain HTTP on a loopback name, as its origin; anything else is none", () => {
+    expect(loopbackOrigin("http://127.0.0.1:28920/")).toBe(URL_A); expect(loopbackOrigin("http://localhost:4096")).toBe("http://localhost:4096"); expect(loopbackOrigin("http://[::1]:4096")).toBe("http://[::1]:4096")
+    for (const bad of ["https://127.0.0.1:1", "http://10.0.0.2:1", "http://u:p@127.0.0.1:1", "http://127.0.0.1:1/api", "http://127.0.0.1:1/?q", "not a url", 7, undefined]) expect(loopbackOrigin(bad)).toBeNull()
+  })
+  test("attach-only: the one --server value before any --, in either spelling; two, or a remote one, refuse", () => {
+    const env = { XDG_STATE_HOME: resolve("/h/state") }
+    expect(windowEndpoint(["bun", "i.ts", "--server", `${URL_A}/`], env)).toEqual(ATTACH())
+    expect(windowEndpoint(["bun", "i.ts", `--server=${URL_A}`], env)).toEqual(ATTACH())
+    expect(windowEndpoint(["bun", "i.ts", "run", "--", "--server", URL_B], env)).toEqual(DEFAULT(resolve("/h/state"))) // after --, an argument of another program
+    expect(windowEndpoint(["bun", "i.ts", "--server", URL_A, "--server", URL_B], env)).toEqual({ refused: "this window was started with more than one --server, so which service it is on is unclear" })
+    expect((windowEndpoint(["bun", "i.ts", "--server", "http://10.0.0.2:4096"], env) as any).refused).toContain("not a local loopback address")
+    expect((windowEndpoint(["bun", "i.ts", "--server"], env) as any).refused).toContain("not a local loopback address")
+  })
+  test("default mode: the registration in its own state folder; standalone or a relative XDG_STATE_HOME refuses", () => {
+    expect(windowEndpoint(["bun", "i.ts"], {}, resolve("/u"))).toEqual(DEFAULT(resolve("/u/.local/state")))
+    expect((windowEndpoint(["bun", "i.ts", "--standalone"], {}) as any).refused).toContain("private server")
+    expect(windowEndpoint(["bun", "i.ts"], { XDG_STATE_HOME: "rel" })).toEqual({ refused: "XDG_STATE_HOME is not an absolute path" })
+  })
+})
+
 describe("the registration that names this window's server", () => {
-  test("a wrong PID is skipped for the next candidate; only pid and id are read, never the password", () => {
-    const a = dir("a", "state"), b = dir("b", "state"); register(a, 1111); register(b, 4242, "native_b")
-    const r = matchRegistration([{ base: a, source: "state" }, { base: b, source: "config" }], 4242, realFiles)
-    expect(r).toEqual({ file: join(b, "opencode", "service-local.json"), pid: 4242, nativeID: "native_b", base: b, home: dirname(b), source: "config" })
+  test("default mode: only the registration it connects through, even when another candidate records the same PID", () => {
+    const a = dir("a", "state"), b = dir("b", "state"); register(a, 4242); register(b, 4242, "native_b")
+    const r = matchRegistration([{ base: a, source: "state" }, { base: b, source: "config" }], 4242, realFiles, DEFAULT(a))
+    expect(r).toEqual({ file: join(a, "opencode", "service-local.json"), pid: 4242, nativeID: "native_a", url: URL_A, base: a, home: dirname(a), source: "state" })
     expect(JSON.stringify(r)).not.toContain("private-fixture-secret")
+    expect((matchRegistration([{ base: b, source: "config" }], 4242, realFiles, DEFAULT(a)) as any).refused).toContain("is not the registration this window connects through")
+  })
+  test("attach-only: the registration with this exact URL; the same PID at another endpoint is another service", () => {
+    const a = dir("a", "state"), b = dir("b", "state"); register(a, 4242, "native_a", URL_B); register(b, 4242, "native_b", URL_A)
+    expect(matchRegistration([{ base: a, source: "state" }, { base: b, source: "config" }], 4242, realFiles, ATTACH())).toMatchObject({ base: b, nativeID: "native_b", url: URL_A })
+    const r = matchRegistration([{ base: a, source: "state" }], 4242, realFiles, ATTACH()) as { refused: string }
+    expect(r.refused).toContain("names another endpoint")
   })
   test("no match: each candidate's reason, the password never among them; a PID the server did not report refuses", () => {
-    const a = dir("a", "state"), missing = dir("m", "state"); register(a, 1111); write(join(dir("u", "state"), "opencode", "service-local.json"), "{")
-    const r = matchRegistration([{ base: a, source: "state" }, { base: missing, source: "config" }], 4242, realFiles) as { refused: string }
+    const a = dir("a", "state"), missing = dir("m", "state"); register(a, 1111)
+    const r = matchRegistration([{ base: a, source: "state" }, { base: missing, source: "config" }], 4242, realFiles, ATTACH()) as { refused: string }
     expect(r.refused).toContain("names another service"); expect(r.refused).toContain("was not found"); expect(r.refused).not.toContain("private-fixture-secret")
-    expect(matchRegistration([{ base: a, source: "state" }], 0, realFiles)).toEqual({ refused: "this window's server did not report its PID" })
+    expect(matchRegistration([{ base: a, source: "state" }], 0, realFiles, ATTACH())).toEqual({ refused: "this window's server did not report its PID" })
+  })
+  test("a malformed registration is unreadable: no ID, no or a remote URL, a bad PID", () => {
+    const f = "/h/state/opencode/service-local.json"
+    for (const text of ["{", JSON.stringify({ pid: 7, url: URL_A }), JSON.stringify({ pid: 7, id: "n" }), JSON.stringify({ pid: 7, id: "n", url: "http://10.0.0.2:1" }), JSON.stringify({ pid: 0, id: "n", url: URL_A })])
+      expect((matchRegistration([{ base: "/h/state", source: "state" }], 7, fake({ [f]: text }), ATTACH()) as any).refused).toContain("is unreadable")
   })
   test("a registration that is not a regular file, or is redirected, is not taken", () => {
-    const f = "/h/state/opencode/service-local.json", text = JSON.stringify({ pid: 7, id: "n" })
-    expect((matchRegistration([{ base: "/h/state", source: "state" }], 7, fake({ [f]: text }, { other: [f] })) as any).refused).toContain("is not a regular file")
-    expect((matchRegistration([{ base: "/h/state", source: "state" }], 7, fake({ [f]: text }, { moved: { [f]: "/elsewhere/service-local.json" } })) as any).refused).toContain("is redirected")
+    const f = "/h/state/opencode/service-local.json", text = registration(7, "n")
+    expect((matchRegistration([{ base: "/h/state", source: "state" }], 7, fake({ [f]: text }, { other: [f] }), ATTACH()) as any).refused).toContain("is not a regular file")
+    expect((matchRegistration([{ base: "/h/state", source: "state" }], 7, fake({ [f]: text }, { moved: { [f]: "/elsewhere/service-local.json" } }), ATTACH()) as any).refused).toContain("is redirected")
     expect(regularFile(f, fake({ [f]: text }))).toBeNull()
   })
 })
 
 describe("the home's ISC settings", () => {
-  const home = "/h"
+  const home = "/h", f = join(home, "config", "opencode", "isc.jsonc"), drv = resolve("/i/oc-interlink-v2.ts")
+  const read = (value: object) => readHomeSettings(home, fake({ [f]: JSON.stringify({ root: resolve("/isc"), ...value }) }))
   test("missing file or no root: no root, with the file named; a relative root is refused", () => {
-    expect(readHomeSettings(home, fake({ "/h/state/x": "" }))).toMatchObject({ root: null, rootMissing: `ISC has no root in ${join(home, "config", "opencode", "isc.jsonc")}`, problems: [] })
-    const f = join(home, "config", "opencode", "isc.jsonc")
+    expect(readHomeSettings(home, fake({ "/h/state/x": "" }))).toMatchObject({ root: null, rootMissing: `ISC has no root in ${f}`, client: { kind: "absent" }, problems: [] })
     expect(readHomeSettings(home, fake({ [f]: "{ // no root\n}" }))).toMatchObject({ root: null, rootMissing: `ISC has no root in ${f}` })
     expect(readHomeSettings(home, fake({ [f]: '{ "root": "rel" }' })).rootMissing).toBe(`ISC's root in ${f} is not an absolute path`)
     expect(readHomeSettings(home, fake({ [f]: "{" })).rootMissing).toBe(`ISC's settings in ${f} are unreadable`)
   })
   test("a redirected file, or one whose real path is another home's, is not read", () => {
-    const f = join(home, "config", "opencode", "isc.jsonc"), planted = JSON.stringify({ root: resolve("/other/isc"), console: { interlinkV2: resolve("/other/driver.ts") } })
+    const planted = JSON.stringify({ root: resolve("/other/isc"), console: { interlinkV2: resolve("/other/driver.ts") } })
     const redirected = readHomeSettings(home, fake({ [f]: planted }, { moved: { [f]: join("/other", "config", "opencode", "isc.jsonc") } }))
-    expect(redirected.root).toBeNull(); expect(redirected.interlinkV2).toBeNull(); expect(redirected.rootMissing).toContain("is redirected")
+    expect(redirected.root).toBeNull(); expect(redirected.client).toEqual({ kind: "absent" }); expect(redirected.rootMissing).toContain("is redirected")
     const outside = readHomeSettings(home, { ...fake({ [f]: planted }), real: (p) => p === f ? f : p === home ? resolve("/elsewhere") : null })
     expect(outside.root).toBeNull(); expect(outside.rootMissing).toContain("is not inside the home")
   })
-  test("root and the console key: each invalid console value hides only its own feature", () => {
-    const f = join(home, "config", "opencode", "isc.jsonc"), drv = resolve("/i/oc-interlink-v2.ts")
-    const ok = readHomeSettings(home, fake({ [f]: JSON.stringify({ root: resolve("/isc"), console: { launcher: ["a", "{folder}", "{session}"], interlinkV2: drv } }) }))
-    expect(ok).toMatchObject({ root: resolve("/isc"), rootMissing: null, launcher: ["a", "{folder}", "{session}"], interlinkV2: drv, interlinkV2Legacy: false, problems: [] })
-    const bad = readHomeSettings(home, fake({ [f]: JSON.stringify({ root: resolve("/isc"), console: { interlinkV2: "rel.ts", interlinkV2Legacy: "yes" } }) }))
-    expect(bad.root).toBe(resolve("/isc")); expect(bad.problems).toEqual([`'console.interlinkV2' in ${f} is not an absolute path`, `'console.interlinkV2Legacy' in ${f} is not true or false`])
-    expect(readHomeSettings(home, fake({ [f]: JSON.stringify({ root: resolve("/isc"), console: { interlinkV2Legacy: true } }) })).problems).toEqual([`'console.interlinkV2Legacy' in ${f} needs 'console.interlinkV2'`])
-    expect(readHomeSettings(home, fake({ [f]: JSON.stringify({ root: resolve("/isc"), console: [] }) })).problems).toEqual([`'console' in ${f} is not an object`])
+  test("the client setting is absent, named or invalid; invalid never reads as absent", () => {
+    expect(read({}).client).toEqual({ kind: "absent" })
+    expect(read({ console: { launcher: ["a", "{folder}", "{session}"] } })).toMatchObject({ launcher: ["a", "{folder}", "{session}"], client: { kind: "absent" }, problems: [] })
+    expect(read({ console: { interlinkV2: drv } }).client).toEqual({ kind: "named", driver: drv, legacy: false })
+    expect(read({ console: { interlinkV2: drv, interlinkV2Legacy: true } }).client).toEqual({ kind: "named", driver: drv, legacy: true })
+    const cases: [object, string][] = [
+      [{ interlinkV2: "rel.ts" }, `'console.interlinkV2' in ${f} is not an absolute path`],
+      [{ interlinkV2: drv, interlinkV2Legacy: "yes" }, `'console.interlinkV2Legacy' in ${f} is not true or false`],
+      [{ interlinkV2Legacy: true }, `'console.interlinkV2Legacy' in ${f} needs 'console.interlinkV2'`],
+    ]
+    for (const [value, reason] of cases) { const s = read({ console: value }); expect(s.client).toEqual({ kind: "invalid", reason }); expect(s.problems).toEqual([reason]); expect(s.root).toBe(resolve("/isc")) }
+    expect(read({ console: [] })).toMatchObject({ client: { kind: "invalid", reason: `'console' in ${f} is not an object` }, problems: [`'console' in ${f} is not an object`] })
   })
 })
 
@@ -90,6 +132,7 @@ describe("the Interlink client", () => {
     if (withClient) { write(join(root, "acf", "skills", "sub-instance-interlink", "oc-interlink-v2.ts"), ""); write(join(root, "acf", "skills", "sub-instance-interlink", "bunfig.toml"), "") }
     return { root, main }
   }
+  const settings = (client: HomeSettings["client"]): HomeSettings => ({ file: "f", root: null, rootMissing: null, launcher: undefined, client, problems: [] })
   test("the bundled client comes from the acf-opencode checkout Bun.main runs from; anything else is missing, with no fallback", () => {
     const { root, main } = checkout()
     expect(bundledClient(main, realFiles)).toEqual({ driver: join(root, "acf", "skills", "sub-instance-interlink", "oc-interlink-v2.ts"), config: join(root, "acf", "skills", "sub-instance-interlink", "bunfig.toml"), legacy: false, origin: "bundled" })
@@ -97,13 +140,17 @@ describe("the Interlink client", () => {
     expect((bundledClient(checkout(false).main, realFiles) as { missing: string }).missing).toContain("Interlink's command-line client was not found at")
     expect("missing" in bundledClient(undefined, realFiles)).toBe(true)
   })
-  test("a settings client needs its bunfig.toml beside it unless it is the explicitly selected legacy client", () => {
-    const d = dir("client"), drv = write(join(d, "oc-interlink-v2.ts"), "")
-    const settings = (over: object) => ({ file: "f", root: null, rootMissing: null, launcher: undefined, interlinkV2: drv, interlinkV2Legacy: false, problems: [], ...over })
-    expect((settingsClient(settings({}), realFiles) as { missing: string }).missing).toBe(`Interlink's bunfig.toml was not found beside ${drv}`)
-    expect(settingsClient(settings({ interlinkV2Legacy: true }), realFiles)).toEqual({ driver: drv, config: null, legacy: true, origin: "settings" })
-    write(join(d, "bunfig.toml"), ""); expect(settingsClient(settings({}), realFiles)).toEqual({ driver: drv, config: join(d, "bunfig.toml"), legacy: false, origin: "settings" })
-    expect(settingsClient(settings({ interlinkV2: null }), realFiles)).toBeNull()
+  test("only an absent setting selects the bundled client; an invalid one is refused even with a bundle present", () => {
+    const bundle = bundledClient(checkout().main, realFiles)
+    expect(selectClient(settings({ kind: "absent" }), bundle, realFiles)).toBe(bundle)
+    expect(selectClient(settings({ kind: "invalid", reason: "R" }), bundle, realFiles)).toEqual({ missing: "Interlink's client setting is invalid: R" })
+  })
+  test("a named client needs its bunfig.toml beside it unless it is the explicitly selected legacy client", () => {
+    const d = dir("client"), drv = write(join(d, "oc-interlink-v2.ts"), ""), bundle = bundledClient(checkout().main, realFiles)
+    expect((selectClient(settings({ kind: "named", driver: drv, legacy: false }), bundle, realFiles) as { missing: string }).missing).toBe(`Interlink's bunfig.toml was not found beside ${drv}`)
+    expect(selectClient(settings({ kind: "named", driver: drv, legacy: true }), bundle, realFiles)).toEqual({ driver: drv, config: null, legacy: true, origin: "settings" })
+    write(join(d, "bunfig.toml"), ""); expect(selectClient(settings({ kind: "named", driver: drv, legacy: false }), bundle, realFiles)).toEqual({ driver: drv, config: join(d, "bunfig.toml"), legacy: false, origin: "settings" })
+    expect((selectClient(settings({ kind: "named", driver: join(d, "missing.ts"), legacy: false }), bundle, realFiles) as { missing: string }).missing).toContain("was not found at")
   })
   test("an owned home's settings client must be the driver that created it, by real path; a legacy client never may; the bundled client is Interlink's to check", () => {
     const d = dir("client"), drv = write(join(d, "oc-interlink-v2.ts"), ""), other = write(join(dir("other"), "oc-interlink-v2.ts"), "")
@@ -118,60 +165,92 @@ describe("the Interlink client", () => {
 
 describe("binding, in order", () => {
   const api = (pid: number) => ({ client: { server: { info: async () => ({ pid }) } } }) as any
+  const PLAIN = ["bun", "index.ts"], ATTACHED = (url = URL_A) => ["bun", "index.ts", "--server", url]
   /** A home with its registration, settings and, when asked, a checkout whose bundled client is the fake Interlink. */
-  function home(opts: { pid?: number; settings?: object; viewer?: boolean; answer?: object; bundle?: boolean } = {}) {
-    const h = dir("home"), base = join(h, "state"); register(base, opts.pid ?? 4242)
+  function home(opts: { pid?: number; url?: string; settings?: object; viewer?: boolean; answer?: object; bundle?: boolean; registration?: string } = {}) {
+    const h = dir("home"), base = join(h, "state"), file = join(base, "opencode", "service-local.json")
+    if (opts.registration !== undefined) write(file, opts.registration); else register(base, opts.pid ?? 4242, "native_a", opts.url ?? URL_A)
     if (opts.settings) write(join(h, "config", "opencode", "isc.jsonc"), JSON.stringify(opts.settings))
     let main: string | undefined
     if (opts.bundle) {
       const root = dir("checkout"); main = write(join(root, "packages", "cli", "src", "index.ts"), "")
       const skill = join(root, "acf", "skills", "sub-instance-interlink"); mkdirSync(skill, { recursive: true })
       copyFileSync(join(import.meta.dir, "fixtures", "fake-interlink.ts"), join(skill, "oc-interlink-v2.ts")); write(join(skill, "bunfig.toml"), "")
-      write(join(skill, "answer.json"), JSON.stringify({ registrationFile: join(base, "opencode", "service-local.json"), home: h, pid: opts.pid ?? 4242, ...opts.answer }))
+      write(join(skill, "answer.json"), JSON.stringify({ registrationFile: file, home: h, pid: opts.pid ?? 4242, ...opts.answer }))
     }
     const env = opts.viewer ? { XDG_STATE_HOME: join(dir("own"), "state"), OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME: base } : { XDG_STATE_HOME: base }
-    return { h, base, env, main, settingsFile: resolve(join(h, "config", "opencode", "isc.jsonc")) }
+    return { h, base, file, env, main, settingsFile: resolve(join(h, "config", "opencode", "isc.jsonc")) }
   }
-  test("this window's own state: the registration, then the home's settings, then the client; configOf gives the root and config home", async () => {
+  type Home = ReturnType<typeof home>
+  const bind = (x: Home, files: Files, argv: string[], pid = 4242) => bindHome(api(pid), undefined, { files, env: x.env, argv, main: x.main })
+  /** Zero settings reads and no binding: what every unproved case must give. */
+  const refusedUnread = async (x: Home, argv: string[], expected: string, pid = 4242) => {
+    const { f, reads } = spied(), r = await bind(x, f, argv, pid)
+    expect("refused" in r && r.refused).toContain(expected); expect(reads).not.toContain(x.settingsFile)
+  }
+  test("this window's own state, default mode: the registration, then the home's settings, then the client; configOf gives the root and config home", async () => {
     const x = home({ settings: { root: resolve(tmp, "isc-root") } }), { f, reads } = spied()
-    const b = await bindHome(api(4242), undefined, f, x.env, undefined) as HomeBinding
-    expect(b.registration).toMatchObject({ pid: 4242, nativeID: "native_a", home: x.h, source: "state" }); expect(reads).toContain(x.settingsFile)
+    const b = await bind(x, f, PLAIN) as HomeBinding
+    expect(b.endpoint).toEqual(DEFAULT(x.base)); expect(b.registration).toMatchObject({ pid: 4242, nativeID: "native_a", url: URL_A, home: x.h, source: "state" }); expect(reads).toContain(x.settingsFile)
     expect(b.client).toBeNull(); expect(b.clientMissing).toContain("does not run from an acf-opencode checkout")
-    expect(configOf(b, { bun: "B", iscCli: "I" })).toEqual({ bun: "B", iscCli: "I", iscConfigHome: join(x.h, "config"), iscRoot: resolve(tmp, "isc-root") })
+    expect(configOf({ ...b, rev: 1 }, { bun: "B", iscCli: "I" })).toEqual({ bun: "B", iscCli: "I", iscConfigHome: join(x.h, "config"), iscRoot: resolve(tmp, "isc-root") })
     expect(configOf({ refused: "why" }, { bun: "B", iscCli: "I" })).toEqual({ bun: "B", iscCli: "I", iscRootMissing: "why" })
+    // The same home from an attach-only window on its URL.
+    expect(await bind(x, realFiles, ATTACHED())).toMatchObject({ endpoint: ATTACH(), registration: { url: URL_A } })
   })
-  test("no registration names the server: refused, and no home's settings are read", async () => {
-    const x = home({ pid: 1111, settings: { root: resolve(tmp, "planted") } }), { f, reads } = spied()
-    const r = await bindHome(api(4242), undefined, f, x.env, undefined)
-    expect("refused" in r && r.refused).toContain("names another service"); expect(reads).not.toContain(x.settingsFile)
+  test("unproved: no registration names the server, the same PID at another endpoint, a malformed registration; zero settings reads", async () => {
+    await refusedUnread(home({ pid: 1111, settings: { root: resolve(tmp, "planted") } }), PLAIN, "names another service")
+    await refusedUnread(home({ url: URL_B, settings: { root: resolve(tmp, "planted") } }), ATTACHED(), "names another endpoint")
+    await refusedUnread(home({ registration: JSON.stringify({ pid: 4242, id: "native_a" }), settings: { root: resolve(tmp, "planted") } }), PLAIN, "is unreadable")
+    await refusedUnread(home({ settings: { root: resolve(tmp, "planted") } }), ATTACHED("http://10.0.0.2:28920"), "not a local loopback address")
   })
-  test("the viewer hint without the bundled client: refused before any settings are read", async () => {
-    const x = home({ viewer: true, settings: { root: resolve(tmp, "planted") } }), { f, reads } = spied()
-    const r = await bindHome(api(4242), undefined, f, x.env, undefined)
-    expect("refused" in r && r.refused).toContain("the viewer hint cannot be proved"); expect(reads).not.toContain(x.settingsFile)
-  })
-  test("the viewer hint for a home Interlink does not own: refused before any settings are read", async () => {
-    const x = home({ viewer: true, bundle: true, answer: { class: "shared" }, settings: { root: resolve(tmp, "planted") } }), { f, reads } = spied()
-    const r = await bindHome(api(4242), undefined, f, x.env, x.main)
-    expect("refused" in r && r.refused).toBe("the viewer hint does not name a service Interlink owns (shared)"); expect(reads).not.toContain(x.settingsFile)
+  test("the viewer hint without the bundled client, or in a default-mode window: refused before any settings are read", async () => {
+    await refusedUnread(home({ viewer: true, settings: { root: resolve(tmp, "planted") } }), ATTACHED(), "the viewer hint cannot be proved")
+    await refusedUnread(home({ viewer: true, bundle: true, answer: { class: "agent-task" }, settings: { root: resolve(tmp, "planted") } }), PLAIN, "is not the registration this window connects through")
   }, 30_000)
+  test("the viewer hint whose classification does not describe the bound registration: refused before any settings are read", async () => {
+    const planted = { root: resolve(tmp, "planted") }
+    await refusedUnread(home({ viewer: true, bundle: true, answer: { class: "shared" }, settings: planted }), ATTACHED(), "the viewer hint does not name a service Interlink owns (shared)")
+    await refusedUnread(home({ viewer: true, bundle: true, answer: { class: "agent-task", nativeID: "native_other" }, settings: planted }), ATTACHED(), "names another service than the one this window is bound to")
+    await refusedUnread(home({ viewer: true, bundle: true, answer: { class: "agent-task", url: URL_B }, settings: planted }), ATTACHED(), "names another service than the one this window is bound to")
+    await refusedUnread(home({ viewer: true, bundle: true, answer: { class: "agent-task", addressClass: "agent-task" }, settings: planted }), ATTACHED(), "Interlink selected-service response is unreadable")
+    await refusedUnread(home({ viewer: true, bundle: true, answer: { class: "agent-task", pid: 9999 }, settings: planted }), ATTACHED(), "owned service does not match")
+    // Replaced while it was classified: the native ID changed between the match and the settings read.
+    await refusedUnread(home({ viewer: true, bundle: true, answer: { class: "agent-task", swap: registration(4242, "native_new") }, settings: planted }), ATTACHED(), "the viewer hint's registration changed while it was being classified")
+  }, 60_000)
   test("the viewer hint for an owned home: classified first, then its settings; a settings client that is not the creating driver is refused", async () => {
     const drv = write(join(dir("named"), "oc-interlink-v2.ts"), ""); write(join(dirname(drv), "bunfig.toml"), "")
     const x = home({ viewer: true, bundle: true, answer: { class: "agent-task", driver: resolve(tmp, "creator", "oc-interlink-v2.ts") }, settings: { root: resolve(tmp, "isc-root"), console: { interlinkV2: drv } } })
-    const b = await bindHome(api(4242), undefined, realFiles, x.env, x.main) as HomeBinding
+    const b = await bind(x, realFiles, ATTACHED()) as HomeBinding
     expect(b.registration.source).toBe("viewer"); expect(b.viewerOwned).toMatchObject({ kind: "owned", instance: "inst_a", generation: "gen_a" })
     expect(b.settings.root).toBe(resolve(tmp, "isc-root")); expect(b.client).toBeNull()
     expect(b.clientMissing).toBe("'console.interlinkV2' is not the Interlink driver that created this test service")
     // An owned home with no settings client: the bundled client, which Interlink itself checks against its receipt.
     const y = home({ viewer: true, bundle: true, answer: { class: "agent-task" }, settings: { root: resolve(tmp, "isc-root") } })
-    const own = await bindHome(api(4242), undefined, realFiles, y.env, y.main) as HomeBinding
+    const own = await bind(y, realFiles, ATTACHED()) as HomeBinding
     expect(own.client).toMatchObject({ origin: "bundled", legacy: false }); expect(own.clientMissing).toBeNull()
   }, 30_000)
-  test("a fresh proof: the bound registration still names this window's server; a replacement with another PID or ID fails it", async () => {
-    const x = home({ settings: { root: resolve(tmp, "r") } }), b = await bindHome(api(4242), undefined, realFiles, x.env, undefined) as HomeBinding
+  test("an invalid client setting hides the controls with its reason, never selects the bundle, and cannot start a control child; Jobs and the launcher keep theirs", async () => {
+    const drv = write(join(dir("named"), "oc-interlink-v2.ts"), ""); write(join(dirname(drv), "bunfig.toml"), "")
+    const launcher = ["C:/pwsh.exe", "{folder}", "{session}"]
+    const bindWith = async (consoleValue?: object) => bind(home({ bundle: true, settings: { root: resolve(tmp, "isc-root"), ...(consoleValue ? { console: { launcher, ...consoleValue } } : {}) } }), realFiles, PLAIN) as Promise<HomeBinding>
+    const absent = await bindWith()
+    expect(absent.client).toMatchObject({ origin: "bundled" })
+    for (const bad of [{ interlinkV2: "rel.ts" }, { interlinkV2: drv, interlinkV2Legacy: "yes" }, { interlinkV2Legacy: true }]) {
+      const b = await bindWith(bad)
+      expect(b.client).toBeNull(); expect(b.clientMissing).toStartWith("Interlink's client setting is invalid: ")
+      expect(b.settings.root).toBe(resolve(tmp, "isc-root")); expect(b.settings.launcher).toEqual(launcher)
+      const config = configOf({ ...b, rev: 1 }, { bun: process.execPath, iscCli: "I" }); let spawned = 0
+      const r = await run({ tool: "interlink-v2", op: "interrupt", serviceFile: b.registration.file, session: "ses_a" }, config, { spawner: (() => { spawned++; throw new Error("no") }) as any })
+      expect(spawned).toBe(0); expect(r.error).toStartWith("refused:")
+    }
+  }, 60_000)
+  test("a fresh proof: the bound registration still names this window's server and endpoint; a replacement with another PID, ID or URL fails it", async () => {
+    const x = home({ settings: { root: resolve(tmp, "r") } }), b = await bind(x, realFiles, PLAIN) as HomeBinding
     const c = (pid: number, h: any = b) => ({ api: api(pid), home: () => h })
-    expect(await freshBinding(c(4242))).toEqual({ stateHome: x.base, file: join(x.base, "opencode", "service-local.json"), pid: 4242, nativeID: "native_a" })
+    expect(await freshBinding(c(4242))).toEqual({ stateHome: x.base, file: x.file, pid: 4242, nativeID: "native_a", url: URL_A })
     await expect(freshBinding(c(5555))).rejects.toThrow("this window's server is no longer the service it was bound to")
+    register(x.base, 4242, "native_a", URL_B); await expect(freshBinding(c(4242))).rejects.toThrow("this window's server is no longer the service it was bound to")
     register(x.base, 4242, "native_new"); await expect(freshBinding(c(4242))).rejects.toThrow("this window's server is no longer the service it was bound to")
     await expect(freshBinding(c(4242, null))).rejects.toThrow("this window is not bound to its service's home yet")
     await expect(freshBinding(c(4242, { refused: "why" }))).rejects.toThrow("why")

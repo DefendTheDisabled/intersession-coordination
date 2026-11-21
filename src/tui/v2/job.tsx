@@ -21,7 +21,8 @@ export function JobRoute(props: { c: Console; params?: Record<string, unknown> }
   // ff09 reconciles data in place on same-name navigation. Key by the values we read, not the data object.
   // The copy is no snapshot: Solid compiles a dynamic prop to a getter, so it is re-made from the CURRENT data on every read. Core hands the page the route's
   // reconciled store proxy, so a return-route-only change reaches it without a remount. tests/v2-tabs.test.ts runs these wrappers behind the host's own PluginRoute.
-  return <Show when={`${String(props.params?.job)}:${props.params?.archive === true}`} keyed>{(_key) => <JobRouteForJob c={props.c} params={{ ...props.params }} />}</Show>
+  // Remounted for another job, the archive flag, or a new ISC root (rootKey): a page shows one root's files.
+  return <Show when={`${String(props.params?.job)}:${props.params?.archive === true}:${props.c.rootKey()}`} keyed>{(_key) => <JobRouteForJob c={props.c} params={{ ...props.params }} />}</Show>
 }
 function JobRouteForJob(props: { c: Console; params?: Record<string, unknown> }) {
   const job = props.params?.job, valid = typeof job === "string" && RE_JOB.test(job)

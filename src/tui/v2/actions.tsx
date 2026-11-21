@@ -10,9 +10,9 @@ import { oneToast, postToasts, stopConfirmOne, stopConfirmTwo, stopMessage, stop
 import { openInDefaultApp } from "../core/shell.ts"
 import { EMPTY_ACCEPTANCE, retirement, sameService, serviceKey, sameBinding, pathSame, interruption, type Acceptance, type OwnedService, type WindowBinding } from "../core/service-v2.ts"
 import { nativeRows, nativeTree, rootOf, sessionGone, validSession, type NativeNode } from "../core/session-v2.ts"
-import { attachOnly, sampleStreams, stopRoute, streamGate, unknownStopRoute } from "../core/stop-gate.ts"
+import { sampleStreams, stopRoute, streamGate, unknownStopRoute } from "../core/stop-gate.ts"
 import { folderRefusal, type Launcher } from "../core/new-window.ts"
-import { freshBinding } from "./binding.ts"
+import { freshBinding, revOf } from "./binding.ts"
 import { showCursorMenu } from "./context-menu.tsx"
 import { copyRoute } from "./host.ts"
 import { goToSession, readSelectedService } from "./presence.ts"
@@ -68,6 +68,7 @@ export function sessionItems(c: Console, node: Pick<NativeNode, "id" | "resolved
 export async function openWindow(c: Console, launcher: Launcher, captured: WindowBinding, id: string, directory: string) {
   if (c.opening.has(id)) return toast(c, "Already in progress", "info")
   c.opening.add(id)
+  const rev = revOf(c.home())
   try {
     let fresh: WindowBinding | undefined
     try { fresh = await freshBinding(c, AbortSignal.timeout(5_000)) }
@@ -77,6 +78,7 @@ export async function openWindow(c: Console, launcher: Launcher, captured: Windo
     // session a saved tab strip still lists: launch only when the service answers for it now. Only its own typed not-found says "no longer exists".
     try { await c.api.client.session.get({ sessionID: id }, { signal: AbortSignal.timeout(5_000) }) }
     catch (e) { c.note(id, sessionGone(e, id) ? "That session no longer exists, so no window was opened." : `not opened: the session could not be confirmed (${String(e)})`); return toast(c, "Failed to open new window") }
+    if (revOf(c.home()) !== rev) { c.note(id, "not opened: this window's binding changed"); return toast(c, "Failed to open new window") }
     const r = await launchWindow(launcher, id, directory)
     if (r.kind === "handed-off") return toast(c, "Opening new window...", "info")
     c.note(id, r.reason)
@@ -136,24 +138,30 @@ export function openPlan(c: Console, job: string) {
  */
 export function serverItems(c: Console): Item[] {
   const s = c.service()
-  if (s.kind !== "owned" || c.stopUnknown.has(serviceKey(s))) return []
-  if (process.platform !== "win32") { const g = c.stopGate(); if (!g || g.key !== serviceKey(s) || !g.gate.open) return [] }
+  if (s.kind !== "owned" || c.stopUnknown.has(serviceKey(s)) || c.stopPending.has(serviceKey(s))) return []
+  if (process.platform !== "win32") { const g = c.stopGate(); if (!g || g.key !== serviceKey(s) || g.rev !== revOf(c.home()) || !g.gate.open) return [] }
   return [{ id: "stop", title: "Stop server", run: () => fire(() => stopServer(c, s)) }]
 }
 
+/** "10-30 19:20": when the gate's sample was taken; it is not refreshed by another client leaving, only by a new check. */
+const checkedAt = (at: number) => { const d = new Date(at), two = (n: number) => String(n).padStart(2, "0"); return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}` }
 /**
- * Details' lines about Stop server where it is not offered: on Linux, the gate's reason and the route the user
- * can run himself, while no stop of this generation has an unconfirmed outcome; after one, only what is unknown.
+ * Details' lines about Stop server where it is not offered: on Linux, the gate's reason and the route the user can
+ * run himself, while no stop of this generation has been sent; while one is sent and unanswered, only that; after
+ * an unconfirmed one, only what is unknown. A sent stop may already have had effects, so neither offers the route.
  */
 export function stopDetails(c: Console): string[] {
   const s = c.service()
-  if (s.kind !== "owned" || process.platform === "win32") return []
+  if (s.kind !== "owned") return []
+  const key = serviceKey(s)
+  if (c.stopPending.has(key)) return ["A Stop server for this service has been sent and has not answered yet, so nothing else is offered for it until it does."]
+  if (process.platform === "win32") return []
   const inputs = { bun: process.execPath, stateRoot: process.env.OPENCODE_INTERLINK_V2_STATE_ROOT, scratchRoot: process.env.OPENCODE_INTERLINK_V2_SCRATCH_ROOT }
-  if (c.stopUnknown.has(serviceKey(s))) return unknownStopRoute(s, inputs)
+  if (c.stopUnknown.has(key)) return unknownStopRoute(s, inputs)
   const g = c.stopGate()
-  if (!g || g.key !== serviceKey(s) || g.gate.open) return []
-  const route = stopRoute(g.gate.reason, s, inputs)
-  return typeof route === "string" ? [`Stop server is not offered in this window: ${g.gate.reason}.`, `No route to stop it from here: ${route}.`] : route
+  if (!g || g.key !== key || g.rev !== revOf(c.home()) || g.gate.open) return []
+  const reason = `${g.gate.reason} (checked ${checkedAt(g.at)})`, route = stopRoute(reason, s, inputs)
+  return typeof route === "string" ? [`Stop server is not offered in this window: ${reason}.`, `No route to stop it from here: ${route}.`] : route
 }
 
 const sameAcceptance = (a: Acceptance, b: Acceptance) => (["dependencies", "active", "incomplete"] as const).every((k) => JSON.stringify([...a[k]].sort()) === JSON.stringify([...b[k]].sort()))
@@ -162,20 +170,29 @@ const sameAcceptance = (a: Acceptance, b: Acceptance) => (["dependencies", "acti
  * The confirmed menu path is the only place a stop is dispatched from, with the user-approved reason built in the
  * template (core/run.ts STOP_REASON): the Confirm click supplies the user's authority, never a creator token. Every
  * confirmation says what the stop can still do (STOP_WARNING); "Not stopped" means nothing happened, and only then.
+ *
+ * The stop belongs to the binding it was confirmed under: once another binding is current, nothing more is sent.
+ * From each dispatch until Interlink answers that it stopped or that nothing happened, the stop is pending: no
+ * second Stop server and no route are offered for that generation.
  */
 export async function stopServer(c: Console, target: OwnedService) {
   const key = serviceKey(target), p = `:${target.port}`, note = (text: string) => c.note("selected-service", `${target.port} ${target.instance} ${target.generation} · ${text}`)
   if (c.stopping.has(key)) return toast(c, "Already in progress", "info")
   if (c.stopUnknown.has(key)) return toast(c, STOP_UNCONFIRMED, "warning")
+  const rev = revOf(c.home()), current = () => revOf(c.home()) === rev
   c.stopping.add(key)
   let accepted = EMPTY_ACCEPTANCE(), dispatched = false
   const leave = (message: string, variant: "error" | "warning" | "success" = "error") => { c.setServiceOutcome(message === STOP_UNCONFIRMED ? `${message} · server ${p}` : null); toast(c, message, variant) }
-  const unconfirmed = (line: string) => { c.stopUnknown.add(key); c.setService({ kind: "unknown", reason: line }); note(line); leave(STOP_UNCONFIRMED, "warning") }
-  /** Linux: a fresh sample right before each dispatch; anything but count 1 and [own ID] refuses, and nothing is sent. */
+  const unconfirmed = (line: string) => { c.stopUnknown.add(key); c.stopPending.delete(key); if (current()) c.setService({ kind: "unknown", reason: line }); note(line); leave(STOP_UNCONFIRMED, "warning") }
+  const changed = () => { note("not sent: this window's binding changed"); leave(STOP_NOT_STOPPED); return false }
+  /** A fresh check right before each dispatch, still under the same binding; on Linux also a fresh sample, needing this server's PID, count 1 and [own ID]. */
   const admitted = async () => {
+    if (!current()) return changed()
     if (process.platform === "win32") return true
-    const gate = streamGate(await sampleStreams(c.ownStreamID, () => c.api.client.server.info({ signal: AbortSignal.timeout(15_000) })), attachOnly(process.argv))
-    c.setStopGate({ key, gate })
+    const h = c.home(), attached = !!h && !("refused" in h) && h.endpoint.mode === "attach"
+    const gate = streamGate(await sampleStreams(c.ownStreamID, () => c.api.client.server.info({ signal: AbortSignal.timeout(15_000) })), attached, target.pid)
+    if (!current()) return changed()
+    c.setStopGate({ key, rev: rev!, gate, at: Date.now() })
     if (gate.open) return true
     note(`not sent: ${gate.reason}`); leave(STOP_NOT_STOPPED); return false
   }
@@ -185,20 +202,25 @@ export async function stopServer(c: Console, target: OwnedService) {
     if (!await c.api.ui.dialog.confirm({ title: `Stop server ${p}?`, message: stopMessage(counted ? stopConfirmOne(counted.size) : "Some sessions on it could not be checked.") })) return
     for (let round = 0; round < 5; round++) {
       const now = await readSelectedService(c, AbortSignal.timeout(60_000))
+      if (!current()) return changed()
       if (now.kind !== "owned" || !sameService(target, now)) { note("selected service changed or is unknown"); return leave(now.kind === "unknown" ? STOP_NOT_STOPPED : "Not stopped: the server changed. Try again.") }
       if (!await admitted()) return
       const timer = setTimeout(() => toast(c, `Stopping server ${p}...`, "info"), 800)
       let result
-      try { dispatched = true; result = retirement(await c.runner({ tool: "interlink-v2", op: "retire", home: target.home, directory: target.directory, instance: target.instance, generation: target.generation, accepted }), target) }
+      // The runner refuses, starting nothing, if another binding became current after this check.
+      try { dispatched = true; c.stopPending.add(key); result = retirement(await c.runner({ tool: "interlink-v2", op: "retire", home: target.home, directory: target.directory, instance: target.instance, generation: target.generation, accepted }, undefined, undefined, { rev }), target) }
       finally { clearTimeout(timer) }
-      if (result.kind === "retired") { c.setService({ kind: "unknown", reason: "server stopped" }); c.setBinding(null); c.refreshPresence?.(); return leave(`Server ${p} stopped`, "success") }
-      if (result.kind === "not-started") { note(result.reason); return leave(result.reason === "generation/version/retirement state changed" ? "Not stopped: the server changed. Try again." : STOP_NOT_STOPPED) }
       if (result.kind === "unknown") return unconfirmed(stopUnconfirmedLine(result))
-      dispatched = false // The exact ordinary in-use refusal: before the owner's intent and any effect.
+      c.stopPending.delete(key) // Interlink answered: stopped, nothing started, or the exact in-use refusal before any effect.
+      if (result.kind === "retired") { if (current()) { c.setService({ kind: "unknown", reason: "server stopped" }); c.setBinding(null) } c.refreshPresence?.(); return leave(`Server ${p} stopped`, "success") }
+      if (result.kind === "not-started") { note(result.reason); return leave(result.reason === "generation/version/retirement state changed" ? "Not stopped: the server changed. Try again." : STOP_NOT_STOPPED) }
+      dispatched = false
       note(`in use: ${JSON.stringify(result.accepted)}`)
       if (sameAcceptance(accepted, result.accepted) || round === 4) return leave(STOP_NOT_STOPPED)
       const body = stopConfirmTwo({ dependencies: result.accepted.dependencies.map(() => ({ kind: "managed-watch", sessionId: null })), active: result.accepted.active.map((sessionId) => ({ sessionId })), incomplete: result.accepted.incomplete })
-      const alreadyAgreed = round === 0 && result.accepted.active.length > 0 && counted && !result.accepted.dependencies.length && !result.accepted.incomplete.length && result.accepted.active.every((raw) => { try { const parts = decodeURIComponent(raw).split("\0"); return parts.length === 3 && parts[2] === "running" && counted.has(parts[1]) } catch { return false } })
+      // Windows only: the first confirmation's count already named these running sessions, so the next pass needs no second one. Linux
+      // always confirms the exact report before accepting it.
+      const alreadyAgreed = process.platform === "win32" && round === 0 && result.accepted.active.length > 0 && counted && !result.accepted.dependencies.length && !result.accepted.incomplete.length && result.accepted.active.every((raw) => { try { const parts = decodeURIComponent(raw).split("\0"); return parts.length === 3 && parts[2] === "running" && counted.has(parts[1]) } catch { return false } })
       if (!alreadyAgreed && !await c.api.ui.dialog.confirm({ title: `Stop server ${p}?`, message: stopMessage(body) })) return
       accepted = result.accepted // Exact strings, never counts, and only for this captured generation.
     }
@@ -216,6 +238,7 @@ export async function interruptSession(c: Console, session: string, captured: Wi
   const key = `${captured.file}:${captured.nativeID}:${session}`
   if (c.interrupting.has(key)) return toast(c, "Already in progress", "info")
   c.interrupting.add(key)
+  const rev = revOf(c.home())
   try {
     if (node?.children?.length && !await c.api.ui.dialog.confirm(interruptConfirm(node.session?.agent ?? null))) return
     let fresh: WindowBinding
@@ -223,7 +246,8 @@ export async function interruptSession(c: Console, session: string, captured: Wi
     catch (e) { c.setBinding(null); c.note(session, String(e)); const t = interruptNotice("refused"); return toast(c, t.message, t.variant) }
     if (!sameBinding(captured, fresh)) { c.setBinding(null); c.note(session, "selected service binding changed"); const t = interruptNotice("refused"); return toast(c, t.message, t.variant) }
     const service = c.service(), handles = service.kind === "owned" ? { instance: service.instance, generation: service.generation } : {}
-    const r = interruption(await c.runner({ tool: "interlink-v2", op: "interrupt", serviceFile: fresh.file, session, ...handles }), session, fresh)
+    // Under the binding the click was made in: once another is current, the runner refuses with nothing started.
+    const r = interruption(await c.runner({ tool: "interlink-v2", op: "interrupt", serviceFile: fresh.file, session, ...handles }, undefined, undefined, { rev }), session, fresh)
     c.note(session, `interrupt ${r.raw}`); c.refreshPresence?.()
     const t = interruptNotice(r.outcome, r.route); toast(c, r.needsNewer ? "Needs a newer Interlink" : t.message, r.needsNewer ? "error" : t.variant)
   } catch (e) { c.note(session, String(e)); const t = interruptNotice("unknown"); toast(c, t.message, t.variant) }

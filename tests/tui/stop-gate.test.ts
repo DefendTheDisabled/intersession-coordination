@@ -1,20 +1,22 @@
 import { describe, expect, test } from "bun:test"
 import type { OwnedService } from "../../src/tui/core/service-v2.ts"
-import { attachOnly, posixQuote, sampleStreams, stopRoute, streamGate, unknownStopRoute, type StreamSample } from "../../src/tui/core/stop-gate.ts"
+import { posixQuote, sampleStreams, stopRoute, streamGate, unknownStopRoute, type StreamSample } from "../../src/tui/core/stop-gate.ts"
 
-// Linux Stop server's gate: count 1 AND live IDs exactly [own ID], from one sample whose two own-ID reads agree, in an
-// attach-only window; otherwise the route the user can run himself, or after an unconfirmed stop only what is unknown.
+// Linux Stop server's gate: count 1 AND live IDs exactly [own ID], from one sample whose two own-ID reads agree, taken
+// from the server that was classified (its PID), in an attach-only window; otherwise the route the user can run
+// himself, or after an unconfirmed stop only what is unknown.
 
 const A = `evs_${"a".repeat(32)}`, A2 = `evs_${"b".repeat(32)}`, B = `evs_${"c".repeat(32)}`
-const info = (ids: string[], count = ids.length) => async () => ({ pid: 1, experimental: { eventStreamClients: count, eventStreamIDs: ids } })
+const PID = 7
+const info = (ids: string[], count = ids.length, pid = PID) => async () => ({ pid, experimental: { eventStreamClients: count, eventStreamIDs: ids } })
 /** The window's own-ID read: each call returns the next value, the last one repeating. */
 const reads = (...values: (string | undefined)[]) => { let i = 0; return () => values[Math.min(i++, values.length - 1)] }
 const ATTACHED = true
 
 describe("one sample", () => {
   test("own ID, server info, own ID again: used when both reads agree; the count and list come from the same reply", async () => {
-    expect(await sampleStreams(reads(A), info([A]))).toEqual({ ok: true, own: A, count: 1, ids: [A] })
-    expect(await sampleStreams(reads(A), info([B, A]))).toEqual({ ok: true, own: A, count: 2, ids: [B, A] })
+    expect(await sampleStreams(reads(A), info([A]))).toEqual({ ok: true, own: A, pid: PID, count: 1, ids: [A] })
+    expect(await sampleStreams(reads(A), info([B, A]))).toEqual({ ok: true, own: A, pid: PID, count: 2, ids: [B, A] })
   })
   test("a host without the read, a window not connected, and a server without the count and list each give their own reason", async () => {
     expect(await sampleStreams(undefined, info([A]))).toEqual({ ok: false, reason: "this OpenCode does not report this window's own event stream" })
@@ -22,6 +24,7 @@ describe("one sample", () => {
     for (const reply of [{}, { experimental: {} }, { experimental: { eventStreamClients: 1 } }, { experimental: { eventStreamIDs: [A] } }])
       expect(await sampleStreams(reads(A), async () => reply)).toEqual({ ok: false, reason: "this OpenCode does not report its event-stream clients" })
     expect((await sampleStreams(reads(A), async () => { throw new Error("timed out") })).ok).toBe(false)
+    for (const pid of [undefined, 0, -1, 1.5, "7"]) expect(await sampleStreams(reads(A), async () => ({ pid, experimental: { eventStreamClients: 1, eventStreamIDs: [A] } }))).toEqual({ ok: false, reason: "server info did not report the server's PID" })
   })
   test("a count that disagrees with its list, a malformed or repeated ID: not a usable sample", async () => {
     for (const bad of [info([A], 2), info([A, A]), info(["evs_short"]), info([A.toUpperCase()]), info([A], -1), info([A], 1.5)])
@@ -30,39 +33,38 @@ describe("one sample", () => {
   test("the Core review's case: a reply listing [A] while in flight, with A replaced before the second read, gives no Stop", async () => {
     const sample = await sampleStreams(reads(A, A2), info([A]))
     expect(sample).toEqual({ ok: false, reason: "the connection changed while checking" })
-    expect(streamGate(sample, ATTACHED)).toEqual({ open: false, reason: "the connection changed while checking" })
+    expect(streamGate(sample, ATTACHED, PID)).toEqual({ open: false, reason: "the connection changed while checking" })
     // and the confusable positive: the same reply with no change of connection opens it
-    expect(streamGate(await sampleStreams(reads(A, A), info([A])), ATTACHED)).toEqual({ open: true })
+    expect(streamGate(await sampleStreams(reads(A, A), info([A])), ATTACHED, PID)).toEqual({ open: true })
   })
 })
 
-describe("the gate: count 1 AND [own ID], attach-only", () => {
-  const ok = (own: string, ids: string[]): StreamSample => ({ ok: true, own, count: ids.length, ids })
+describe("the gate: count 1 AND [own ID], from the classified server, attach-only", () => {
+  const ok = (own: string, ids: string[], pid = PID): StreamSample => ({ ok: true, own, pid, count: ids.length, ids })
   test("open only when this window's stream is the only one counted", () => {
-    expect(streamGate(ok(A, [A]), ATTACHED)).toEqual({ open: true })
-    expect(streamGate(ok(A, [A, B]), ATTACHED)).toEqual({ open: false, reason: "1 other event-stream client attached; close them first" })
-    expect(streamGate(ok(A, [A, B, `evs_${"d".repeat(32)}`]), ATTACHED)).toEqual({ open: false, reason: "2 other event-stream clients attached; close them first" })
+    expect(streamGate(ok(A, [A]), ATTACHED, PID)).toEqual({ open: true })
+    expect(streamGate(ok(A, [A, B]), ATTACHED, PID)).toEqual({ open: false, reason: "1 other event-stream client attached; close them first" })
+    expect(streamGate(ok(A, [A, B, `evs_${"d".repeat(32)}`]), ATTACHED, PID)).toEqual({ open: false, reason: "2 other event-stream clients attached; close them first" })
   })
   test("count 1 alone is not enough: A gone, B alone, while this window reads A or nothing", async () => {
-    expect(streamGate(ok(A, [B]), ATTACHED)).toEqual({ open: false, reason: "this window's own event stream is not among those counted" })
-    expect(streamGate(await sampleStreams(reads(undefined), info([B])), ATTACHED).open).toBe(false)
+    expect(streamGate(ok(A, [B]), ATTACHED, PID)).toEqual({ open: false, reason: "this window's own event stream is not among those counted" })
+    expect(streamGate(await sampleStreams(reads(undefined), info([B])), ATTACHED, PID).open).toBe(false)
   })
   test("a first visit with no reconnect: the read holds the ID from setup, and no event is needed", async () => {
     // No `server.connected` event follows: the read already returns the ID the frame carried before the console loaded.
-    expect(streamGate(await sampleStreams(() => A, info([A])), ATTACHED)).toEqual({ open: true })
+    expect(streamGate(await sampleStreams(() => A, info([A])), ATTACHED, PID)).toEqual({ open: true })
   })
   test("A reconnecting as A2: a spanning sample is discarded, [A] with own A2 refuses, [A2] opens", async () => {
     expect((await sampleStreams(reads(A, undefined), info([A]))).ok).toBe(false)
     expect((await sampleStreams(reads(undefined, A2), info([A2]))).ok).toBe(false)
-    expect(streamGate(await sampleStreams(reads(A2), info([A])), ATTACHED).open).toBe(false)
-    expect(streamGate(await sampleStreams(reads(A2), info([A2])), ATTACHED)).toEqual({ open: true })
+    expect(streamGate(await sampleStreams(reads(A2), info([A])), ATTACHED, PID).open).toBe(false)
+    expect(streamGate(await sampleStreams(reads(A2), info([A2])), ATTACHED, PID)).toEqual({ open: true })
   })
   test("a default-mode window never gets the button, whatever the count", () => {
-    expect(streamGate(ok(A, [A]), false)).toEqual({ open: false, reason: "this window was not started attach-only (--server), so it could start a new service after the stop" })
+    expect(streamGate(ok(A, [A]), false, PID)).toEqual({ open: false, reason: "this window was not started attach-only (--server), so it could start a new service after the stop" })
   })
-  test("attach-only is `--server <http url>` or `--server=<url>`", () => {
-    for (const yes of [["bun", "x.ts", "--server", "http://127.0.0.1:4096"], ["--server=https://h:1"]]) expect(attachOnly(yes)).toBe(true)
-    for (const no of [[], ["--server"], ["--server", "file:///x"], ["--server", "not a url"], ["--serverx=http://h"], ["--port", "4096"]]) expect(attachOnly(no)).toBe(false)
+  test("a sample from another server than the one classified (a replacement with the same stream picture) does not open it", () => {
+    expect(streamGate(ok(A, [A], 8), ATTACHED, PID)).toEqual({ open: false, reason: "the server this window reads is no longer the one that was checked" })
   })
 })
 

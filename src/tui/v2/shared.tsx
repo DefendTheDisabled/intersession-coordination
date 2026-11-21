@@ -18,7 +18,7 @@ import type { SelectedService, WindowBinding } from "../core/service-v2.ts"
 import type { Gate } from "../core/stop-gate.ts"
 import type { Launcher } from "../core/new-window.ts"
 import { clientStrip, savedStrips } from "./presence.ts"
-import { configOf, freshBinding, type HomeBinding } from "./binding.ts"
+import { configOf, freshBinding, revOf, type Bound } from "./binding.ts"
 import { baseMode, colors, type Context } from "./host.ts"
 export { ROUTES, colors, navigate, openInTab, outerRoute, goBack, keyText } from "./host.ts"
 export type Draft = { text: string; mentions: Mention[]; sending: false | object; clearIfShowing?: string }
@@ -38,13 +38,20 @@ export type Console = {
   notes: () => Map<string, string[]>; note: (id: string, text: string) => void; wakes: Set<string>
   address?: { job: string; insert: (by: string) => void }
   /** The home this window's service registered in, its settings and Interlink client, or why there is none (v2/binding.ts). */
-  home: () => HomeBinding | { refused: string } | null; setHome: (h: HomeBinding | { refused: string } | null) => void
+  home: () => Bound | null; setHome: (h: Bound | null) => void
+  /** How many binds have started; a bind's result is used only if no later one has started. */
+  bindSeq: number
+  /** Bumped when the bound ISC root changes: pages that show the old root's jobs remount on it. */
+  rootKey: () => number; resetRoot: () => void
+  /** Reruns the service classification for the current binding, where Open sessions or Details is mounted. */
+  refreshService?: () => void
   service: () => SelectedService; setService: (s: SelectedService) => void
-  stopping: Set<string>; stopUnknown: Set<string>
+  /** Per service generation (`home:instance:generation`), across bindings: a stop running here, one sent and not yet answered, and one whose outcome is unknown. */
+  stopping: Set<string>; stopPending: KeySet; stopUnknown: KeySet
   serviceOutcome: () => string | null; setServiceOutcome: (s: string | null) => void
   binding: () => WindowBinding | null; setBinding: (b: WindowBinding | null) => void; interrupting: Set<string>; refreshPresence?: () => void
-  /** Linux Stop server's gate for the current owned service (core/stop-gate.ts), by service key; reset on every rebind. */
-  stopGate: () => { key: string; gate: Gate } | null; setStopGate: (g: { key: string; gate: Gate } | null) => void
+  /** Linux Stop server's gate for the current owned service (core/stop-gate.ts): its service key, binding revision and when it was sampled; reset on every rebind. */
+  stopGate: () => StopGate | null; setStopGate: (g: StopGate | null) => void
   /** This window's own event-stream subscription ID, where the host reports it; undefined on an older host. */
   ownStreamID?: () => string | undefined
   /** OpenTUI's clipboard, created with the window part and disposed with it. */
@@ -53,18 +60,33 @@ export type Console = {
   launcher: () => Launcher | string; opening: Set<string>
   closeMenu: () => void
 }
+export type StopGate = { key: string; rev: number; gate: Gate; at: number }
+/** A set of keys that Solid tracks: `has` and `size` re-run what read them when the set changes. */
+export type KeySet = { has: (key: string) => boolean; add: (key: string) => void; delete: (key: string) => void; readonly size: number }
+export function keySet(): KeySet {
+  const keys = new Set<string>(), [version, bump] = createSignal(0)
+  return { has: (k) => (version(), keys.has(k)), add: (k) => { keys.add(k); bump((n) => n + 1) }, delete: (k) => { if (keys.delete(k)) bump((n) => n + 1) }, get size() { version(); return keys.size } }
+}
 const refusedRun = (error: string) => ({ ok: false, code: null, stdout: "", stderr: "", timedOut: false, aborted: false, error, elapsedMs: 0 })
 export function createConsole(api: Context): Console {
   const life = new AbortController(), flights = new Flights(), iscCli = ownIscCli(join(import.meta.dir, "..", "core"))
-  const [home, setHome] = createSignal<HomeBinding | { refused: string } | null>(null)
-  const runner: Runner = async (request, signal, onStdout) => {
-    const config = c.config
+  const [home, setHome] = createSignal<Bound | null>(null)
+  /**
+   * Every child runs under the binding current when it was asked for: the paths and client are taken then, and a
+   * caller that names a revision (`expect.rev`) gets a refusal, with nothing started, once another binding is current.
+   * A post first takes a fresh proof that the window's server is still the bound one; only a wake also passes that
+   * registration and PID to ISC.
+   */
+  const runner: Runner = async (request, signal, onStdout, expect) => {
+    const rev = revOf(home()), config = c.config
+    if (expect && expect.rev !== rev) return refusedRun("refused: this window's binding changed, so nothing was sent")
     if (!["isc", "interlink-v2"].includes(request.tool) || !bunOk(config.bun)) return refusedRun("unsupported console runtime or reader")
     let wake: { serviceFile: string; hostPid: number } | undefined
-    if (request.op === "write" && request.wake?.length) {
-      // A fresh proof that this window's server is still the one the binding matched, right before the child starts.
-      try { const b = await freshBinding(c, signal); wake = { serviceFile: b.file, hostPid: b.pid } }
-      catch (e) { request.wake.forEach((by) => c.note(by.slice(by.lastIndexOf(":") + 1), String(e))); return refusedRun("refused: this window's service is unverified, so nothing was sent") }
+    if (request.op === "write") {
+      const who = request.wake ?? []
+      try { const b = await freshBinding(c, signal); if (who.length) wake = { serviceFile: b.file, hostPid: b.pid } }
+      catch (e) { who.forEach((by) => c.note(by.slice(by.lastIndexOf(":") + 1), String(e))); return refusedRun("refused: this window's service is unverified, so nothing was sent") }
+      if (revOf(home()) !== rev) return refusedRun("refused: this window's binding changed, so nothing was sent")
     }
     // Disposing a page/plugin cancels reads, never a dispatched effect. No replay of uncertain effects.
     return run(request, config, { signal: request.op === "write" || request.op === "retire" || request.op === "interrupt" ? signal : signal ? AbortSignal.any([life.signal, signal]) : life.signal, onStdout, wake })
@@ -75,14 +97,18 @@ export function createConsole(api: Context): Console {
   const [service, setService] = createSignal<SelectedService>({ kind: "unknown", reason: "not read" })
   const [binding, setBinding] = createSignal<WindowBinding | null>(null)
   const [serviceOutcome, setServiceOutcome] = createSignal<string | null>(null)
-  const [stopGate, setStopGate] = createSignal<{ key: string; gate: Gate } | null>(null)
+  const [stopGate, setStopGate] = createSignal<StopGate | null>(null)
+  const [rootKey, setRootKey] = createSignal(0)
   const c: Console = {
     api, runner, flights, watch, jobs, goodJobs, styles, drafts: new Map(), positions: new Map(), draftsChanged,
     get config() { return configOf(home(), { bun: process.execPath, iscCli }) },
     touchDrafts: () => bump((n) => n + 1), closeMenu: () => {},
     strips: () => [clientStrip(api), ...savedStrips(api)], openSelected: null, openTop: 0, notes, wakes: new Set(),
     note: (id, text) => setNotes((old) => new Map(old).set(id, [...(old.get(id) ?? []), text])),
-    home, setHome, service, setService, stopping: new Set(), stopUnknown: new Set(), binding, setBinding, interrupting: new Set(), serviceOutcome, setServiceOutcome,
+    home, setHome, bindSeq: 0, rootKey,
+    // Another root's jobs, drafts and page positions are not this one's: dropped, and the job pages remount on the new root.
+    resetRoot: () => { c.drafts.clear(); c.positions.clear(); setJobs(undefined); setGoodJobs(undefined); bump((n) => n + 1); setRootKey((n) => n + 1) },
+    service, setService, stopping: new Set(), stopPending: keySet(), stopUnknown: keySet(), binding, setBinding, interrupting: new Set(), serviceOutcome, setServiceOutcome,
     stopGate, setStopGate,
     launcher: () => { const h = home(); return !h ? "this window is not bound to its service's home yet" : "refused" in h ? h.refused : h.launcher }, opening: new Set(),
     async refreshJobs(signal) {

@@ -6,8 +6,9 @@ export type Acceptance = { dependencies: string[]; active: string[]; incomplete:
 /** `driver` and `checkoutRoot`: the creating driver and its checkout, when Interlink's receipt names them. */
 export type OwnedService = { kind: "owned"; home: string; serviceFile: string; instance: string; generation: string; nativeID: string; pid: number; port: number; directory: string; driver?: string; checkoutRoot?: string }
 export type SelectedService = OwnedService | { kind: "shared" } | { kind: "unknown"; reason: string }
-export type WindowBinding = { stateHome: string; file: string; pid: number; nativeID: string }
-export const sameBinding = (a: WindowBinding, b: WindowBinding) => a.pid === b.pid && a.nativeID === b.nativeID && pathSame(a.file, b.file)
+/** The registration this window is bound to: its file, the PID and native ID it records, and the endpoint origin it names. */
+export type WindowBinding = { stateHome: string; file: string; pid: number; nativeID: string; url: string }
+export const sameBinding = (a: WindowBinding, b: WindowBinding) => a.pid === b.pid && a.nativeID === b.nativeID && a.url === b.url && pathSame(a.file, b.file)
 const object = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v)
 const handle = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v)
 export const pathSame = (a: string, b: string) => { const norm = (s: string) => process.platform === "win32" ? resolve(s).toLowerCase() : resolve(s); return norm(a) === norm(b) }
@@ -16,18 +17,29 @@ export const sameService = (a: OwnedService, b: OwnedService) => pathSame(a.home
 export const serviceKey = (s: OwnedService) => `${s.home}:${s.instance}:${s.generation}`
 export const EMPTY_ACCEPTANCE = (): Acceptance => ({ dependencies: [], active: [], incomplete: [] })
 
-/** The file is first bound to the TUI by its public server PID. Interlink alone decides whether its home is owned. */
-export async function selectedService(runner: Runner, file: string, directory: string, pid: number, signal?: AbortSignal): Promise<SelectedService> {
+/** The registration a classification must describe: the bound one, by file, native ID, endpoint origin and PID. */
+export type ExpectedService = { file: string; nativeID: string; url: string; pid: number }
+const origin = (v: unknown) => { if (typeof v !== "string") return null; try { const u = new URL(v); return u.protocol === "http:" && !u.username && !u.password && !u.search && !u.hash && u.pathname === "/" ? u.origin : null } catch { return null } }
+
+/**
+ * Interlink alone decides whether the bound registration's home is owned. Both of its answers must describe that
+ * registration exactly: its file, native ID and endpoint; the owned answer also its server's PID. Any other answer,
+ * including one whose class is not the one that command gives, is unknown, never owned.
+ */
+export async function selectedService(runner: Runner, expected: ExpectedService, directory: string, signal?: AbortSignal): Promise<SelectedService> {
   try {
+    const file = expected.file, pid = expected.pid
     const first = decode(await runner({ tool: "interlink-v2", op: "address", serviceFile: file, directory }, signal))
-    if (!object(first) || first.owner !== null || !handle(first.nativeID) || !handle(first.instanceId) || !handle(first.generation) || typeof first.registrationFile !== "string" || !pathSame(first.registrationFile, file)) throw new Error("Interlink selected-service response is unreadable")
-    if (first.home === undefined && first.class === "external-service") return { kind: "shared" }
+    // --service-file always answers as an HTTP client of the service ("external-service"), even for an owned home; --home qualifies it below.
+    if (!object(first) || first.class !== "external-service" || first.owner !== null || !handle(first.nativeID) || !handle(first.instanceId) || !handle(first.generation) ||
+      typeof first.registrationFile !== "string" || !pathSame(first.registrationFile, file)) throw new Error("Interlink selected-service response is unreadable")
+    if (first.nativeID !== expected.nativeID || origin(first.url) !== expected.url) throw new Error("Interlink's answer names another service than the one this window is bound to")
+    if (first.home === undefined) return { kind: "shared" }
     if (typeof first.home !== "string" || !isAbsolute(first.home)) throw new Error("Interlink home is unknown")
-    // --service-file is deliberately an HTTP-client plane, even for owned homes. --home must positively qualify it.
     const owned = decode(await runner({ tool: "interlink-v2", op: "home-address", home: first.home, directory }, signal))
     if (!object(owned) || owned.class !== "agent-task" || owned.owner !== null || typeof owned.home !== "string" || !pathSame(owned.home, first.home) ||
       typeof owned.registrationFile !== "string" || !pathSame(owned.registrationFile, file) || owned.nativeID !== first.nativeID || owned.instanceId !== first.instanceId ||
-      owned.generation !== first.generation || !Number.isSafeInteger(pid) || pid <= 0 || owned.process?.pid !== pid) throw new Error("owned service does not match this client's selected service")
+      owned.generation !== first.generation || !Number.isSafeInteger(pid) || pid <= 0 || owned.process?.pid !== pid || origin(owned.url) !== expected.url) throw new Error("owned service does not match this client's selected service")
     const url = new URL(owned.url), port = Number(url.port)
     if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) || url.username || url.password || url.search || url.hash || url.pathname !== "/" || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("owned service endpoint is unreadable")
     const named = (v: unknown) => typeof v === "string" && isAbsolute(v) ? v : undefined
@@ -37,13 +49,22 @@ export async function selectedService(runner: Runner, file: string, directory: s
 }
 /**
  * An unconfirmed retirement keeps what its receipt says, and only that: whether Interlink kept the service
- * "stopping" and whether the terminals' shutdown was confirmed. A field the receipt lacks is `null`, unknown:
- * confirmation is never inferred from absence.
+ * "stopping" and whether the terminals' shutdown was confirmed. A field the receipt lacks, or holds in any form but
+ * true or false, is `null`, unknown: confirmation is never inferred from absence.
  */
 export type Unconfirmed = { kind: "unknown"; reason: string; stoppingKept: boolean | null; ptyShutdownUnconfirmed: boolean | null }
 export type Retirement = { kind: "retired" } | { kind: "in-use"; accepted: Acceptance } | { kind: "not-started"; reason: string } | Unconfirmed
 // Only exact pre-intent refusals. A generic {error} is NOT proof: withLock's release can throw after retirement.
 const BEFORE_RETIRE = new Set(["generation/version/retirement state changed", "external-service lifecycle always refused", "creator ineligible or nonreleased client exists; reason alone required", "owner and reason are mutually exclusive", "eligible creator or user-approved/user-unavailable reason alone required"])
+/**
+ * The receipt's meaning, decoded from Interlink's tested shapes (its receipts carry no version field). Only two shapes
+ * mean what they say, and both carry no `stoppingKept` at all, with `ptyShutdownUnconfirmed` true or false:
+ * - stopped: `retired: true`, state "released";
+ * - nothing happened: `retired: false`, state "listening", the exact in-use refusal and its report.
+ * Any `stoppingKept`, even false, comes from a refusal after retirement had effects, and anything else (another
+ * state, a malformed or missing field, unreadable output, an interrupted run) is unknown, except Interlink's named
+ * refusals before it records any intent.
+ */
 export function retirement(r: RunResult, target: OwnedService): Retirement {
   if (r.error?.startsWith("refused:") || r.error?.startsWith("spawn failed") || r.error === "aborted before start") return { kind: "not-started", reason: r.error }
   const unknown = (reason: string, v?: Record<string, unknown>): Unconfirmed => ({ kind: "unknown", reason,
@@ -51,9 +72,9 @@ export function retirement(r: RunResult, target: OwnedService): Retirement {
   let v: any; try { v = JSON.parse(r.stdout) } catch { return unknown(r.error ?? "Interlink retirement is unreadable") }
   if (r.code === 1 && r.error === "exit code 1" && object(v) && typeof v.error === "string" && !Object.hasOwn(v, "retired") && !Object.hasOwn(v, "state") && BEFORE_RETIRE.has(v.error)) return { kind: "not-started", reason: v.error }
   if (!object(v) || v.home !== target.home || v.instanceId !== target.instance || v.generation !== target.generation || v.nativeID !== target.nativeID) return unknown("retirement did not identify the selected generation")
-  if (r.ok && v.retired === true && v.state === "released" && v.stoppingKept !== true) return { kind: "retired" }
-  // A stopping-kept response may follow PTY/shutdown effects. It is NOT an ordinary in-use refusal or a retry licence.
-  if (r.ok && v.retired === false && !v.stoppingKept && v.state === "listening" && v.refusal === "exact current acceptance required; stale/missing items refuse" && object(v.report)) {
+  const plain = !Object.hasOwn(v, "stoppingKept") && typeof v.ptyShutdownUnconfirmed === "boolean"
+  if (r.ok && plain && v.retired === true && v.state === "released") return { kind: "retired" }
+  if (r.ok && plain && v.retired === false && v.state === "listening" && v.refusal === "exact current acceptance required; stale/missing items refuse" && object(v.report)) {
     const report = v.report
     if (["dependencies", "active", "incomplete"].every((k) => Array.isArray(report[k]) && report[k].every((s: unknown) => typeof s === "string" && s && !/[\0\r\n]/.test(s)) && new Set(report[k]).size === report[k].length))
       return { kind: "in-use", accepted: { dependencies: [...report.dependencies], active: [...report.active], incomplete: [...report.incomplete] } }
@@ -68,7 +89,7 @@ export function interruption(r: RunResult, session: string, binding: WindowBindi
   if (r.code === 1 && object(v) && v.error === "unknown v2 command; no legacy fallback") return { outcome: "refused", route: null, raw: v.error, needsNewer: true }
   if (!object(v) || v.session !== session || v.route !== null || !["stopped", "active", "not-running", "refused", "unknown"].includes(v.outcome) ||
     !["address", "before", "after", "native", "reason"].every((k) => Object.hasOwn(v, k))) return unknown()
-  if (v.address !== null && (!object(v.address) || typeof v.address.serviceFile !== "string" || !pathSame(v.address.serviceFile, binding.file) || v.address.nativeID !== binding.nativeID)) return unknown()
+  if (v.address !== null && (!object(v.address) || typeof v.address.serviceFile !== "string" || !pathSame(v.address.serviceFile, binding.file) || v.address.nativeID !== binding.nativeID || origin(v.address.url) !== binding.url)) return unknown()
   const sample = (s: unknown) => object(s) && ["busy", "idle"].includes(s.status) && Number.isSafeInteger(s.subtreeBusy) && s.subtreeBusy >= 0 && typeof s.active === "boolean"
   if (["stopped", "active", "not-running"].includes(v.outcome) && (!r.ok || v.address === null || !sample(v.before) || !sample(v.after) || !object(v.native) || typeof v.native.interrupted !== "boolean")) return unknown()
   if ((v.outcome === "stopped" && (!v.before.active || v.after.active)) || (v.outcome === "active" && !v.after.active) || (v.outcome === "not-running" && (v.before.active || v.after.active))) return unknown()

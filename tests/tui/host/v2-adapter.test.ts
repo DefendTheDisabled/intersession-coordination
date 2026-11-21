@@ -146,6 +146,36 @@ hostTest("native fuzzy ranking: noncontiguous/case-insensitive title, category w
   expect(() => check(mutant(code, ".map((r) => r.obj)", ".map((r) => r.obj).sort((a,b) => options.indexOf(a) - options.indexOf(b))"))).toThrow()
 })
 
+hostTest("native fuzzy ranking at scale: more than ten matches across both categories, weak, cased, non-ASCII and missing-key pairs match Core, and the vendored copy is what selectOptions uses; two mutations killed", () => {
+  const native = readFileSync(hostPath("packages/tui/src/ui/dialog-select.tsx"), "utf8")
+  const oracleCode = `function nativeSelect(props, store) { ${between(native, "  const filtered = createMemo", "  const rows = createMemo")} return flat() }`
+  const { nativeSelect } = compile(oracleCode, ["nativeSelect"], { ...solid, fuzzysort: coreFuzzysort,
+    pipe: (x: any, ...fs: any[]) => fs.reduce((v, f) => f(v), x), filter: (fn: any) => (xs: any[]) => xs.filter(fn),
+    groupBy: (fn: any) => (xs: any[]) => Object.groupBy(xs, fn), entries: () => Object.entries, flatMap: (fn: any) => (xs: any[]) => xs.flatMap(fn) })
+  const options: { title: string; category?: string; searchText?: string; disabled?: boolean }[] = [
+    ...Array.from({ length: 14 }, (_, i) => ({ title: `team-${String.fromCharCode(97 + i)}/job-${i}`, category: "Active" })),
+    ...Array.from({ length: 12 }, (_, i) => ({ title: `old-${String.fromCharCode(97 + i)}/job-run-${i}`, category: "Archived" })),
+    { title: "j-x-o-x-b far apart", category: "Active" }, { title: "JOB IN CAPITALS", category: "Archived" }, { title: "Jöb with a diaeresis", category: "Active" },
+    { title: "日本/仕事 job", category: "Archived" }, { title: "no category at all" }, { title: "only searchText", searchText: "hidden keyword" }, { title: "job disabled", category: "Active", disabled: true },
+  ]
+  const expected = (query: string) => { const r = root(() => nativeSelect({ options }, { filter: query })); r.dispose(); return r.out }
+  const code = between(readFileSync(join(import.meta.dir, "../../../src/tui/core/filter.ts"), "utf8"), "export function selectOptions")
+  const check = (text: string) => {
+    const f = compile(text, ["selectOptions"], { fuzzysort }).selectOptions
+    for (const query of ["job", "JOB", "jb", "bj", "jxoxb", "jöb", "öb", "日本", "仕事", "hidden", "keyword", "category", "no", "zzz", ""]) expect(f(options, query)).toEqual(expected(query))
+    const all = f(options, "job"); expect(all.length).toBeGreaterThan(10) // no cap at ten
+    expect(new Set(all.map((r: any) => r.category)).size).toBeGreaterThanOrEqual(2); expect(all.map((r: any) => r.title)).not.toContain("job disabled")
+    expect(f(options, "jxoxb").map((r: any) => r.title)).toContain("j-x-o-x-b far apart") // a weak, spread match is kept
+    expect(f(options, "hidden").map((r: any) => r.title)).toEqual(["only searchText"]); expect(f(options, "zzz")).toEqual([]) // missing keys: positive and negative
+    // Pinned independently of the oracle: the same job under both categories, Active first.
+    expect(f(options, "team-a/job-0").map((r: any) => r.title).slice(0, 1)).toEqual(["team-a/job-0"])
+  }
+  check(code)
+  expect(() => check(mutant(code, "keys: [\"title\", \"category\", \"searchText\"],", "keys: [\"title\", \"category\", \"searchText\"], limit: 10,"))).toThrow()
+  expect(() => check(mutant(code, "keys: [\"title\", \"category\", \"searchText\"],", "keys: [\"title\", \"category\", \"searchText\"], threshold: 0.5,"))).toThrow()
+  // Not a mutant here: dropping the needle's toLowerCase changes nothing, as fuzzysort ignores case itself.
+})
+
 hostTest("v2 discovery family: setup state never registers keys without host providers; app-slot discovery is global; two mutations killed", () => {
   const code = source("tui.tsx").slice(source("tui.tsx").indexOf("export default Plugin.define")).replace("export default", "const plugin =")
   const check = (text: string) => {
@@ -183,26 +213,28 @@ hostTest("v2 Open sessions key: the command's own bind is none of the host's def
   expect(collides("<leader>s")).toBe(true); expect(collides(bind!)).toBe(false)
 })
 
-hostTest("v2 reconciled-route family: unchanged data identity remounts job AND archive readers; three mutations per wrapper killed", () => {
+hostTest("v2 reconciled-route family: unchanged data identity remounts job AND archive readers, and a new ISC root remounts them too; four mutations per wrapper killed", () => {
   // React-style probe compilation is eager. Give Show's `when` its normal Solid getter semantics explicitly;
   // the expression, keyed child and snapshot below are the implementation's own. Native A->B is also walked.
   for (const [file, name, inner, end] of [["job.tsx", "JobRoute", "JobRouteForJob", "function JobRouteForJob"], ["plan.tsx", "JobLeaf", "JobLeafForJob", "function JobLeafForJob"]]) {
     const code = between(source(file), `${name === "JobRoute" ? "export " : ""}function ${name}(`, end)
       .replace(/when=\{(`[^`]+`)\}/, "when={() => $1}")
     const check = (text: string) => {
-      const [job, setJob] = solid.createSignal("p/a"), [archive, setArchive] = solid.createSignal(false), mounts: any[] = []
+      const [job, setJob] = solid.createSignal("p/a"), [archive, setArchive] = solid.createSignal(false), [rootKey, setRootKey] = solid.createSignal(0), mounts: any[] = []
       const params = { get job() { return job() }, get archive() { return archive() } }
       const Show = (p: any) => solid.Show({ get when() { return p.when() }, keyed: p.keyed, children: p.children })
       const make = compile(text, [name], { h, Show, [inner]: (p: any) => { mounts.push(p.params); return p.params } })
-      const r = root(() => make[name]({ c: {}, params, leaf: "plan", children() {} }))
+      const r = root(() => make[name]({ c: { rootKey }, params, leaf: "plan", children() {} }))
       r.out(); expect(mounts.map((p) => [p.job, p.archive])).toEqual([["p/a", false]])
       setJob("p/b"); r.out(); expect(mounts.map((p) => [p.job, p.archive])).toEqual([["p/a", false], ["p/b", false]])
       setArchive(true); r.out(); expect(mounts.at(-1)).toMatchObject({ job: "p/b", archive: true }); expect(mounts.length).toBe(3)
+      setRootKey(1); r.out(); expect(mounts.length).toBe(4) // the same job under a new ISC root: read again, from that root
       expect(params).toBe(params); r.dispose()
     }
     check(code)
     expect(() => check(mutant(code, "String(props.params?.job)", '"p/frozen"'))).toThrow()
     expect(() => check(mutant(code, "${props.params?.archive === true}", "${false}"))).toThrow()
+    expect(() => check(mutant(code, ":${props.c.rootKey()}", ""))).toThrow()
     expect(() => check(mutant(code, " keyed", ""))).toThrow()
   }
 })
@@ -214,7 +246,8 @@ function consoleOf(text: string, over: Record<string, any> = {}) {
     readJobs: async () => ok({ root: "x", jobs: [] }), ownIscCli: () => "C:/pkg/src/cli/isc.ts", bunOk: () => true, clientStrip: () => ({}), savedStrips: () => [],
     refusedRun: (error: string) => ({ ok: false, code: null, stdout: "", stderr: "", timedOut: false, aborted: false, error, elapsedMs: 0 }),
     configOf: (home: any, base: any) => ({ ...base, ...(home && !("refused" in home) ? { iscRoot: "C:/fixture/isc", iscConfigHome: "C:/fixture/home/config" } : { iscRootMissing: "not bound" }) }),
-    freshBinding: async () => { fresh.push(1); if (over.failBinding) throw new Error("this window's server is no longer the registered one"); return { file: "C:/fixture/home/state/opencode/service-local.json", pid: 4242, nativeID: "n", stateHome: "C:/fixture/home/state" } } }
+    keySet: () => new Set<string>(), revOf: (h: any) => h?.rev ?? null,
+    freshBinding: async () => { fresh.push(1); over.duringProof?.(); if (over.failBinding) throw new Error("this window's server is no longer the registered one"); return { file: "C:/fixture/home/state/opencode/service-local.json", pid: 4242, nativeID: "n", stateHome: "C:/fixture/home/state", url: "http://127.0.0.1:28920" } } }
   const a = api(), make = compile(text, ["createConsole"], deps)
   const r = root(() => make.createConsole(a)), c = r.out
   return { c, calls, closed, fresh, dispose: () => { c.dispose(); r.dispose() } }
@@ -256,23 +289,50 @@ hostTest("createConsole takes no options: its runtime is this process's Bun and 
     ["{ bun: process.execPath, iscCli }) }", "{ bun: \"C:/bun.exe\", iscCli }) }"]] as const) await expect(check(mutant(code, from, to))).rejects.toThrow()
 })
 
-hostTest("Wake: a write with --wake proves the binding first and passes its service file and server PID together; a failed proof sends nothing; writes without wake and other requests prove nothing; two mutations killed", async () => {
+hostTest("a new ISC root drops the old root's drafts, page positions and job lists, and bumps the key its job pages remount on; mutation killed", async () => {
   const code = consoleCode()
   const check = async (text: string) => {
-    const good = consoleOf(text)
+    const { c, dispose } = consoleOf(text)
+    c.drafts.set("p/j", { text: "for the old root", mentions: [], sending: false }); c.positions.set("p/j:false", {} as any); await c.refreshJobs()
+    expect(c.jobs()).toBeDefined(); const key = c.rootKey()
+    c.resetRoot()
+    expect(c.drafts.size).toBe(0); expect(c.positions.size).toBe(0); expect(c.jobs()).toBeUndefined(); expect(c.goodJobs()).toBeUndefined(); expect(c.rootKey()).toBe(key + 1)
+    dispose()
+  }
+  await check(code)
+  await expect(check(mutant(code, "resetRoot: () => { c.drafts.clear(); ", "resetRoot: () => { "))).rejects.toThrow()
+})
+
+hostTest("every post proves the binding first; only a wake passes its service file and server PID together; a failed proof or a rebind during it sends nothing; other requests prove nothing; a caller naming another binding is refused; five mutations killed", async () => {
+  const code = consoleCode()
+  const home = (rev: number) => ({ key: "k", rev, registration: {}, settings: {}, client: null, clientMissing: "x", launcher: "none" })
+  const check = async (text: string) => {
+    const good = consoleOf(text); good.c.setHome(home(1))
     await good.c.runner({ tool: "isc", op: "write", job: "p/j", body: "@a", to: ["a@p:ses_x"], wake: ["a@p:ses_x"] })
     expect(good.fresh.length).toBe(1); expect(good.calls[0].o.wake).toEqual({ serviceFile: "C:/fixture/home/state/opencode/service-local.json", hostPid: 4242 })
     await good.c.runner({ tool: "isc", op: "write", job: "p/j", body: "plain" }); await good.c.runner({ tool: "isc", op: "status" })
-    expect(good.fresh.length).toBe(1); expect(good.calls[1].o.wake).toBeUndefined(); expect(good.calls[2].o.wake).toBeUndefined()
+    expect(good.fresh.length).toBe(2); expect(good.calls[1].o.wake).toBeUndefined(); expect(good.calls[2].o.wake).toBeUndefined() // a plain post is proved, with no Wake pair
+    // A caller that names its binding: run under it, refused with nothing started once another is current.
+    await good.c.runner({ tool: "interlink-v2", op: "interrupt" }, undefined, undefined, { rev: 1 }); expect(good.calls.length).toBe(4)
+    const stale = await good.c.runner({ tool: "interlink-v2", op: "interrupt" }, undefined, undefined, { rev: 0 })
+    expect(stale.error).toBe("refused: this window's binding changed, so nothing was sent"); expect(good.calls.length).toBe(4)
     good.dispose()
-    const bad = consoleOf(text, { failBinding: true })
-    const r = await bad.c.runner({ tool: "isc", op: "write", job: "p/j", body: "@a", to: ["a@p:ses_x"], wake: ["a@p:ses_x"] })
-    expect(r.ok).toBe(false); expect(r.error).toBe("refused: this window's service is unverified, so nothing was sent"); expect(bad.calls).toEqual([])
-    expect(bad.c.notes().get("ses_x")).toEqual(["Error: this window's server is no longer the registered one"])
-    bad.dispose()
+    for (const body of ["@a", "plain"]) {
+      const bad = consoleOf(text, { failBinding: true }); bad.c.setHome(home(1))
+      const r = await bad.c.runner({ tool: "isc", op: "write", job: "p/j", body, ...(body === "@a" ? { to: ["a@p:ses_x"], wake: ["a@p:ses_x"] } : {}) })
+      expect(r.ok).toBe(false); expect(r.error).toBe("refused: this window's service is unverified, so nothing was sent"); expect(bad.calls).toEqual([])
+      if (body === "@a") expect(bad.c.notes().get("ses_x")).toEqual(["Error: this window's server is no longer the registered one"])
+      bad.dispose()
+    }
+    // Rebound while the proof was taken: the post would go to a root of the old binding, so nothing is sent.
+    let rebound: any; const moved = consoleOf(text, { duringProof: () => rebound.c.setHome(home(2)) }); rebound = moved; moved.c.setHome(home(1))
+    expect((await moved.c.runner({ tool: "isc", op: "write", job: "p/j", body: "plain" })).error).toBe("refused: this window's binding changed, so nothing was sent"); expect(moved.calls).toEqual([])
+    moved.dispose()
   }
   await check(code)
-  for (const [from, to] of [['if (request.op === "write" && request.wake?.length) {', "if (false) {"], ["wake = { serviceFile: b.file, hostPid: b.pid }", "wake = { serviceFile: b.file, hostPid: process.pid }"]] as const)
+  for (const [from, to] of [['if (request.op === "write") {', "if (false) {"], ["if (who.length) wake = { serviceFile: b.file, hostPid: b.pid }", "wake = { serviceFile: b.file, hostPid: b.pid }"],
+    ["wake = { serviceFile: b.file, hostPid: b.pid }", "wake = { serviceFile: b.file, hostPid: process.pid }"], ["if (expect && expect.rev !== rev) return refusedRun(", "if (false) return refusedRun("],
+    ["if (revOf(home()) !== rev) return refusedRun(", "if (false) return refusedRun("]] as const)
     await expect(check(mutant(code, from, to))).rejects.toThrow()
 })
 test("v2 theme family: native tokens/surfaces and actual-color syntax cache; mutation killed", () => {

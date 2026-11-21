@@ -8,7 +8,8 @@ import type { ReadRequest, RunResult } from "./run.ts"
 import { unavailable, type ArchivedJob, type IscEvent, type JobSummary, type Read } from "./model.ts"
 
 /** `onStdout` receives the output so far as it arrives (the user's post reads `wrote seq` before its wakes finish). */
-export type Runner = (request: ReadRequest, signal?: AbortSignal, onStdout?: (soFar: string) => void) => Promise<RunResult>
+/** `expect.rev`: run only under that binding revision; under another, refuse with nothing started. */
+export type Runner = (request: ReadRequest, signal?: AbortSignal, onStdout?: (soFar: string) => void, expect?: { rev: number | null }) => Promise<RunResult>
 
 export type Participant = { by: string; sessionId: string; groups: string[]; lastRecordTs?: string }
 

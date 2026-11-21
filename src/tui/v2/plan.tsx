@@ -12,7 +12,8 @@ import { jobHeader, ReadState, useJobView } from "./job.tsx"
 import { colors, nativeScroll, navigate, Page, RE_JOB, ROUTES, usePageWidth, type Console } from "./shared.tsx"
 type View = { loaded: () => Extract<Read<JobView>, { ok: true }> | undefined; failed: () => Extract<Read<JobView>, { ok: false }> | undefined }
 function JobLeaf(props: { c: Console; params?: Record<string, unknown>; leaf: "plan" | "participants"; children: (job: string, view: View) => JSX.Element }) {
-  return <Show when={`${String(props.params?.job)}:${props.params?.archive === true}`} keyed>{(_key) => <JobLeafForJob {...props} params={{ ...props.params }} />}</Show>
+  // Remounted for another job, the archive flag, or a new ISC root (rootKey): a page shows one root's files.
+  return <Show when={`${String(props.params?.job)}:${props.params?.archive === true}:${props.c.rootKey()}`} keyed>{(_key) => <JobLeafForJob {...props} params={{ ...props.params }} />}</Show>
 }
 function JobLeafForJob(props: { c: Console; params?: Record<string, unknown>; leaf: "plan" | "participants"; children: (job: string, view: View) => JSX.Element }) {
   const job = props.params?.job, valid = typeof job === "string" && RE_JOB.test(job)

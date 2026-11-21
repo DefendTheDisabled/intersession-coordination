@@ -167,17 +167,23 @@ test("Go to hydrates root-first into the host then navigates EXACT child; two mu
 })
 
 const actionText = source("v2/actions.tsx")
-function actionFixture(text = actionText, proc?: { platform: string; argv: string[]; execPath: string; env: Record<string, string | undefined> }) {
+type Proc = { platform: string; argv: string[]; execPath: string; env: Record<string, string | undefined> }
+/** The platform an action test runs as, never the machine's: Windows unless a test names another. */
+const WINDOWS: Proc = { platform: "win32", argv: ["bun", "src/index.ts"], execPath: "C:/bun/bun.exe", env: {} }
+/** The bound home an action runs under: revision 1, attach-only unless a test says otherwise. */
+const boundHome = (over: Record<string, unknown> = {}) => ({ key: "k1", rev: 1, endpoint: { mode: "attach", url: "http://127.0.0.1:28920" }, settings: { root: null }, client: {}, clientMissing: null, launcher: "not configured", ...over })
+function actionFixture(text = actionText, proc: Proc = WINDOWS) {
   const posted: any[] = [], toast: any[] = [], nav: any[] = [], tabs: any[] = [], copied: any[] = [], notes: any[] = [], menus: any[] = [], inserted: string[] = []
   const launches: any[] = [], gets: string[] = []
   // The click's session check: resolves unless the test sets c.getFailure, which session.get then throws.
   const client = { session: { get: async (q: { sessionID: string }, _o: unknown) => { gets.push(q.sessionID); if (c.getFailure) throw c.getFailure; return { id: q.sessionID } } } }
   const c: any = { api: { client, renderer: { widthMethod: "unicode", clearSelection() {} }, ui: { dialog: { clear() {}, select: async (o: any) => { menus.push(o); return undefined } }, router: { current: () => ({ type: "home" }) },
-    tabs: { enabled: () => c.tabsOn ?? true, list: () => c.tabList ?? [] } } }, drafts: new Map(), wakes: new Set(), stopping: new Set(), stopUnknown: new Set(), interrupting: new Set(), opening: new Set(), launcher: () => "not configured", binding: () => null,
+    tabs: { enabled: () => c.tabsOn ?? true, list: () => c.tabList ?? [] } } }, drafts: new Map(), wakes: new Set(), stopping: new Set(), stopPending: new Set(), stopUnknown: new Set(), interrupting: new Set(), opening: new Set(), launcher: () => "not configured", binding: () => null,
+    bound: boundHome(), home: () => c.bound,
     stopGate: () => c.gate, setStopGate: (g: any) => { c.gate = g }, ownStreamID: undefined, service: () => ({ kind: "shared" }), serviceOutcome: () => null, setServiceOutcome: (s: string) => { c.serviceOutcome = () => s }, notes: () => new Map(), note: (...args: any[]) => notes.push(args), closeMenu() {}, touchDrafts() {}, runner() {} }
   let answer: any = { kind: "sent", seq: 1, recipients: 1, wakes: [{ reached: true, text: "woke root" }] }, launched: any = { kind: "handed-off" }
   const f = compile(text, ["sessionItems", "participantItems", "showActions", "showSessionDetails", "mention", "wake", "stopServer", "serverItems", "stopDetails", "interruptSession", "interruptNotice", "openWindow"], { USER, folderRefusal, nativeRows: native.nativeRows, nativeTree: native.nativeTree, rootOf: native.rootOf, validSession: native.validSession, sessionGone: native.sessionGone, ...service, ...gate, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, STOP_NOT_STOPPED, STOP_UNCONFIRMED, interruptConfirm, INTERRUPT_TOAST,
-    existsSync: () => false, join, openInDefaultApp: async () => ({ ok: true }), ...(proc ? { process: proc } : {}), goToSession: async (_c: any, id: string) => { nav.push(id) }, fire: (fn: any) => void fn(),
+    existsSync: () => false, join, openInDefaultApp: async () => ({ ok: true }), process: proc, revOf: (h: any) => h?.rev ?? null, goToSession: async (_c: any, id: string) => { nav.push(id) }, fire: (fn: any) => void fn(),
     launchWindow: async (...args: any[]) => { launches.push(args); if (launched instanceof Error) throw launched; return await launched },
     copyWith: async (_clipboard: unknown, value: string) => { copied.push(value); return { ok: true } }, showToast: (_api: any, t: any) => toast.push(t), showCursorMenu: (_c: any, at: any, items: any) => menus.push({ at, items }), copyRoute: (r: any) => r,
     navigate: (_api: any, name: string, data: any) => nav.push({ name, data }), openInTab: (_api: any, name: string, data: any) => tabs.push({ name, data }), ROUTES: { session: "details", job: "job" }, offsets: () => ({ offsetWidth }), postAsUser: async (...args: any[]) => { posted.push(args); return await answer }, oneToast, postToasts,
@@ -396,7 +402,7 @@ test("Details can inspect an unlisted target without admitting it; grouping hide
 })
 
 const result = (v: unknown, ok = true): any => ({ ok, code: ok ? 0 : 1, stdout: JSON.stringify(v), stderr: "", timedOut: false, aborted: false, error: ok ? null : "exit code 1", elapsedMs: 1 })
-const binding: service.WindowBinding = { stateHome: "C:/fixture/state", file: "C:/fixture/state/opencode/service-local.json", pid: 123, nativeID: "native_a" }
+const binding: service.WindowBinding = { stateHome: "C:/fixture/state", file: "C:/fixture/state/opencode/service-local.json", pid: 123, nativeID: "native_a", url: "http://127.0.0.1:28920" }
 const owned: service.OwnedService = { kind: "owned", home: "C:/fixture", serviceFile: binding.file, instance: "inst_a", generation: "gen_a", nativeID: binding.nativeID, pid: 123, port: 28920, directory: "C:/fixture/project" }
 const address = (home = true): any => ({ class: "external-service", owner: null, targetKey: "a", registrationFile: binding.file, nativeID: "native_a", instanceId: "inst_a", generation: "gen_a", url: "http://127.0.0.1:28920", ...(home ? { home: owned.home, process: { pid: 123 } } : {}) })
 const serviceText = source("core/service-v2.ts")
@@ -405,19 +411,23 @@ const serviceModule = (text = serviceText) => compile(text, ["selectedService", 
 test("Interlink alone classifies the selected owned home; shared, mismatched home/PID and unqualified class cannot acquire Stop; three mutations killed", async () => {
   const check = async (mod: typeof service) => {
     const calls: any[] = [], fake = async (req: any) => { calls.push(req); return result(req.op === "address" ? address() : { ...address(), class: "agent-task" }) }
-    expect(await mod.selectedService(fake, binding.file, owned.directory, 123)).toMatchObject({ kind: "owned", home: owned.home, instance: "inst_a", generation: "gen_a" })
+    expect(await mod.selectedService(fake, binding, owned.directory)).toMatchObject({ kind: "owned", home: owned.home, instance: "inst_a", generation: "gen_a" })
     expect(calls.map((c) => c.op)).toEqual(["address", "home-address"]); expect(calls[1].home).toBe(owned.home)
-    expect(await mod.selectedService(async () => result(address(false)), binding.file, owned.directory, 123)).toEqual({ kind: "shared" })
-    for (const change of [{ class: "external-service" }, { process: { pid: 999 } }, { home: "C:/foreign" }]) {
-      expect((await mod.selectedService(async (req) => result(req.op === "address" ? address() : { ...address(), class: "agent-task", ...change }), binding.file, owned.directory, 123)).kind).toBe("unknown")
+    expect(await mod.selectedService(async () => result(address(false)), binding, owned.directory)).toEqual({ kind: "shared" })
+    for (const change of [{ class: "external-service" }, { process: { pid: 999 } }, { home: "C:/foreign" }, { url: "http://127.0.0.1:28921" }]) {
+      expect((await mod.selectedService(async (req) => result(req.op === "address" ? address() : { ...address(), class: "agent-task", ...change }), binding, owned.directory)).kind).toBe("unknown")
+    }
+    for (const change of [{ class: "agent-task" }, { nativeID: "native_b" }, { url: "http://127.0.0.1:28921" }]) { // the first answer must describe the bound registration too
+      expect((await mod.selectedService(async (req) => result(req.op === "address" ? { ...address(), ...change } : { ...address(), class: "agent-task" }), binding, owned.directory)).kind).toBe("unknown")
+      expect((await mod.selectedService(async () => result({ ...address(false), ...change }), binding, owned.directory)).kind).toBe("unknown") // a shared answer has no second check behind it
     }
   }
   await check(serviceModule())
-  for (const [from, to] of [['owned.class !== "agent-task"', "false"], ["owned.process?.pid !== pid", "false"], ["!pathSame(owned.home, first.home)", "false"]]) { const m = mutate(serviceText, from, to); await expect(check(serviceModule(m))).rejects.toThrow() }
+  for (const [from, to] of [['owned.class !== "agent-task"', "false"], ["owned.process?.pid !== pid", "false"], ["!pathSame(owned.home, first.home)", "false"], ['first.class !== "external-service"', "false"], ["first.nativeID !== expected.nativeID ||", "false ||"]]) { const m = mutate(serviceText, from, to); await expect(check(serviceModule(m))).rejects.toThrow() }
 })
 
 test("retirement distinguishes in-use, released, exact pre-effect refusals and post-effect/unknown errors; three mutations killed", () => {
-  const base = { home: owned.home, instanceId: owned.instance, generation: owned.generation, nativeID: owned.nativeID }
+  const base = { home: owned.home, instanceId: owned.instance, generation: owned.generation, nativeID: owned.nativeID, ptyShutdownUnconfirmed: false }
   const check = (mod: typeof service) => {
     expect(mod.retirement(result({ ...base, retired: true, state: "released" }), owned).kind).toBe("retired")
     const report = { dependencies: ["watch_a"], active: ["exact%00session%00running"], incomplete: [] }
@@ -437,7 +447,7 @@ test("retirement distinguishes in-use, released, exact pre-effect refusals and p
 test("Stop server uses captured home/instance/generation, exact accepted reports, click reason, no creator token and no unknown replay; two mutations killed", async () => {
   const check = async (text: string) => {
     const a = actionFixture(text), calls: any[] = []; a.c.setService(owned)
-    const base = { home: owned.home, instanceId: owned.instance, generation: owned.generation, nativeID: owned.nativeID }, report = { dependencies: [], active: ["one%00ses_a%00running"], incomplete: [] }
+    const base = { home: owned.home, instanceId: owned.instance, generation: owned.generation, nativeID: owned.nativeID, ptyShutdownUnconfirmed: false }, report = { dependencies: [], active: ["one%00ses_a%00running"], incomplete: [] }
     a.c.runner = async (r: any) => { calls.push(r); return result(calls.length === 1 ? { ...base, retired: false, state: "listening", refusal: "exact current acceptance required; stale/missing items refuse", report } : { ...base, retired: true, state: "released" }) }
     await a.f.stopServer(a.c, owned); expect(calls.length).toBe(2); expect(calls[1]).toMatchObject({ home: owned.home, instance: owned.instance, generation: owned.generation, accepted: report }); expect(calls[1].owner).toBeUndefined(); expect(a.menus[0].message).toBe(stopMessage("Some sessions on it could not be checked.")); expect(a.menus[1].message).toBe(stopMessage("1 session is running on it."))
     const changed = actionFixture(text); changed.c.setService({ ...owned, generation: "gen_other" }); let changes = 0; changed.c.runner = async () => { changes++; return result({}) }; await changed.f.stopServer(changed.c, owned); expect(changes).toBe(0)
@@ -464,7 +474,7 @@ test("Interrupt is Running-only with a bound selected service; mapping is exactl
 })
 
 test("Interrupt preflight rejects PID/file drift before any command/POST; unknown dispatch never retries; two mutations killed", async () => {
-  const receipt = { session: "ses_a", route: null, address: { serviceFile: binding.file, nativeID: binding.nativeID }, before: { status: "busy", active: true, subtreeBusy: 1 }, after: null, native: null, outcome: "unknown", reason: "lost answer" }
+  const receipt = { session: "ses_a", route: null, address: { serviceFile: binding.file, nativeID: binding.nativeID, url: binding.url }, before: { status: "busy", active: true, subtreeBusy: 1 }, after: null, native: null, outcome: "unknown", reason: "lost answer" }
   const check = async (text: string) => {
     const mismatch = actionFixture(text); mismatch.c.setBinding({ ...binding, pid: 999 }); let posts = 0; mismatch.c.runner = async () => { posts++; return result(receipt, false) }; await mismatch.f.interruptSession(mismatch.c, "ses_a", binding); expect(posts).toBe(0)
     const a = actionFixture(text); a.c.setBinding(binding); const calls: any[] = []; a.c.runner = async (r: any) => { calls.push(r); return result(receipt, false) }; await a.f.interruptSession(a.c, "ses_a", binding)
@@ -478,7 +488,7 @@ test("Interrupt preflight rejects PID/file drift before any command/POST; unknow
 
 test("interrupt receipt parser rejects mismatched service, unreadable after-state and contradictory outcomes; two mutations killed", () => {
   const sample = (active: boolean) => ({ status: active ? "busy" : "idle", subtreeBusy: Number(active), active })
-  const base = { session: "ses_a", route: null, address: { serviceFile: binding.file, nativeID: binding.nativeID }, before: sample(true), after: sample(false), native: { interrupted: true }, outcome: "stopped", reason: null }
+  const base = { session: "ses_a", route: null, address: { serviceFile: binding.file, nativeID: binding.nativeID, url: binding.url }, before: sample(true), after: sample(false), native: { interrupted: true }, outcome: "stopped", reason: null }
   const check = (mod: typeof service) => {
     expect(mod.interruption(result(base), "ses_a", binding).outcome).toBe("stopped")
     expect(mod.interruption(result({ ...base, native: { interrupted: false } }), "ses_a", binding).outcome).toBe("stopped") // observed stop, not a causal claim
@@ -498,7 +508,7 @@ test("Stop Confirm1 precedes every effect, cancel is inert, counted sessions avo
     a.c.runner = async () => { calls++; return result({ error: "generation/version/retirement state changed" }, false) }
     a.c.api.ui.dialog.confirm = async (q: any) => { a.menus.push(q); return false }
     await a.f.stopServer(a.c, owned); expect(calls).toBe(0); expect(a.menus.length).toBe(1)
-    const b = actionFixture(text); b.c.setService(owned); b.c.openRead = { active: new Set(["ses_a"]) }; const accepted = { dependencies: [], active: [encodeURIComponent("C:/p\0ses_a\0running")], incomplete: [] }, base = { home: owned.home, instanceId: owned.instance, generation: owned.generation, nativeID: owned.nativeID }; let n = 0
+    const b = actionFixture(text); b.c.setService(owned); b.c.openRead = { active: new Set(["ses_a"]) }; const accepted = { dependencies: [], active: [encodeURIComponent("C:/p\0ses_a\0running")], incomplete: [] }, base = { home: owned.home, instanceId: owned.instance, generation: owned.generation, nativeID: owned.nativeID, ptyShutdownUnconfirmed: false }; let n = 0
     b.c.runner = async () => result(++n === 1 ? { ...base, retired: false, state: "listening", refusal: "exact current acceptance required; stale/missing items refuse", report: accepted } : { ...base, retired: true, state: "released" })
     await b.f.stopServer(b.c, owned); expect(n).toBe(2); expect(b.menus.map((m) => m.message)).toEqual([stopMessage("1 running session will be interrupted.")])
     const failed = actionFixture(text); failed.c.setService(owned); failed.c.preflightFailure = true; await failed.f.stopServer(failed.c, owned); expect(failed.c.stopUnknown.size).toBe(0); expect(failed.toast.at(-1).message).toBe("Not stopped")
@@ -510,7 +520,7 @@ test("Stop Confirm1 precedes every effect, cancel is inert, counted sessions avo
 
 test("a changed later in-use report always asks Confirm2 again, including previously counted sessions; mutation killed", async () => {
   const check = async (text: string) => {
-    const a = actionFixture(text); a.c.setService(owned); a.c.openRead = { active: new Set(["ses_a"]) }; const active = [encodeURIComponent("C:/p\0ses_a\0running")], base = { home: owned.home, instanceId: owned.instance, generation: owned.generation, nativeID: owned.nativeID }; let n = 0
+    const a = actionFixture(text); a.c.setService(owned); a.c.openRead = { active: new Set(["ses_a"]) }; const active = [encodeURIComponent("C:/p\0ses_a\0running")], base = { home: owned.home, instanceId: owned.instance, generation: owned.generation, nativeID: owned.nativeID, ptyShutdownUnconfirmed: false }; let n = 0
     a.c.runner = async () => result(++n < 3 ? { ...base, retired: false, state: "listening", refusal: "exact current acceptance required; stale/missing items refuse", report: { dependencies: n === 1 ? ["watch_a"] : [], active, incomplete: [] } } : { ...base, retired: true, state: "released" })
     await a.f.stopServer(a.c, owned); expect(n).toBe(3); expect(a.menus.length).toBe(3); expect(a.menus[2].message).toBe(stopMessage("1 session is running on it."))
   }
@@ -566,83 +576,183 @@ test("dispatched v2 effects never die from deadline, abort or output cap; reader
   const kill = mutate(text, 'if (!effect) try { child.kill() }', 'try { child.kill() }'); await expect(check(kill)).rejects.toThrow()
 })
 
+
 // Linux Stop server: the same steps as Windows, offered only while the gate is open, with a fresh sample before each dispatch.
-const LINUX = { platform: "linux", argv: ["bun", "src/index.ts", "--server", "http://127.0.0.1:4096"], execPath: "/opt/bun/bun", env: { OPENCODE_INTERLINK_V2_STATE_ROOT: "/state", OPENCODE_INTERLINK_V2_SCRATCH_ROOT: "/scratch" } }
+const LINUX: Proc = { platform: "linux", argv: ["bun", "src/index.ts", "--server", "http://127.0.0.1:4096"], execPath: "/opt/bun/bun", env: { OPENCODE_INTERLINK_V2_STATE_ROOT: "/state", OPENCODE_INTERLINK_V2_SCRATCH_ROOT: "/scratch" } }
 const ownedL: service.OwnedService = { ...owned, home: "/home/fixture/test", serviceFile: "/home/fixture/test/state/opencode/service-local.json", directory: "/work/p", driver: "/opt/acf/skills/sub-instance-interlink/oc-interlink-v2.ts" }
 const EVS_A = `evs_${"a".repeat(32)}`, EVS_A2 = `evs_${"b".repeat(32)}`, EVS_B = `evs_${"c".repeat(32)}`
-const streams = (ids: string[]) => ({ pid: 123, experimental: { eventStreamClients: ids.length, eventStreamIDs: ids } })
-test("Linux: Stop server only while the gate is open for this service; Details gives the gate's reason and the route, after an unconfirmed stop only what is unknown; Windows unchanged; three mutations killed", () => {
+const streams = (ids: string[], pid = 123) => ({ pid, experimental: { eventStreamClients: ids.length, eventStreamIDs: ids } })
+const AT = new Date(2026, 9, 30, 19, 20).getTime()
+const baseL = { home: ownedL.home, instanceId: ownedL.instance, generation: ownedL.generation, nativeID: ownedL.nativeID, ptyShutdownUnconfirmed: false }
+const ACTIVE = [encodeURIComponent("C:/p\0ses_a\0running")], reportL = { dependencies: [], active: ACTIVE, incomplete: [] }
+const inUseL = { ...baseL, retired: false, state: "listening", refusal: "exact current acceptance required; stale/missing items refuse", report: reportL }, stoppedL = { ...baseL, retired: true, state: "released" }
+const warning = () => stopMessage("x").split("\n").slice(1)
+/** A reply the test releases later: for a dispatch still waiting on Interlink's answer. */
+const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r }); return { promise, resolve } }
+const settle = async (until: () => boolean) => { for (let i = 0; i < 200 && !until(); i++) await Bun.sleep(1); expect(until()).toBe(true) }
+
+test("Linux: Stop server only while the gate is open for this service and binding; Details gives the gate's reason, when it was checked and the route; while sent, only that; after an unconfirmed stop only what is unknown; Windows unchanged; five mutations killed", () => {
   const check = (text: string) => {
     const a = actionFixture(text, LINUX), key = service.serviceKey(ownedL), stop = () => a.f.serverItems(a.c).map((i: any) => i.title)
     a.c.setService(ownedL)
     expect(stop()).toEqual([]) // no sample yet
-    a.c.gate = { key, gate: { open: true } }; expect(stop()).toEqual(["Stop server"]); expect(a.f.stopDetails(a.c)).toEqual([])
-    a.c.gate = { key: "another generation", gate: { open: true } }; expect(stop()).toEqual([])
-    a.c.gate = { key, gate: { open: false, reason: "1 other event-stream client attached; close them first" } }; expect(stop()).toEqual([])
-    const route = a.f.stopDetails(a.c); expect(route[0]).toBe("Stop server is not offered in this window: 1 other event-stream client attached; close them first.")
+    a.c.gate = { key, rev: 1, gate: { open: true }, at: AT }; expect(stop()).toEqual(["Stop server"]); expect(a.f.stopDetails(a.c)).toEqual([])
+    a.c.gate = { key: "another generation", rev: 1, gate: { open: true }, at: AT }; expect(stop()).toEqual([])
+    a.c.gate = { key, rev: 0, gate: { open: true }, at: AT }; expect(stop()).toEqual([]) // a sample from an earlier binding
+    a.c.gate = { key, rev: 1, gate: { open: false, reason: "1 other event-stream client attached; close them first" }, at: AT }; expect(stop()).toEqual([])
+    const route = a.f.stopDetails(a.c); expect(route[0]).toBe("Stop server is not offered in this window: 1 other event-stream client attached; close them first (checked 10-30 19:20).")
     expect(route.join("\n")).toContain("retire-instance --home '/home/fixture/test' --instance 'inst_a' --generation 'gen_a' --reason '<REASON>'")
-    a.c.stopUnknown.add(key); expect(stop()).toEqual([])
+    a.c.gate = { key, rev: 1, gate: { open: true }, at: AT }; a.c.stopPending.add(key); expect(stop()).toEqual([])
+    expect(a.f.stopDetails(a.c)).toEqual(["A Stop server for this service has been sent and has not answered yet, so nothing else is offered for it until it does."])
+    a.c.stopPending.delete(key); a.c.stopUnknown.add(key); expect(stop()).toEqual([])
     const unknown = a.f.stopDetails(a.c); expect(unknown[0]).toBe("The last Stop server's outcome is unknown, so it is not offered again for this service."); expect(unknown.join("\n")).not.toContain("retire-instance")
-    const win = actionFixture(text, { ...LINUX, platform: "win32" }); win.c.setService(ownedL); expect(win.f.serverItems(win.c).map((i: any) => i.title)).toEqual(["Stop server"]); expect(win.f.stopDetails(win.c)).toEqual([])
+    const win = actionFixture(text, WINDOWS); win.c.setService(ownedL); expect(win.f.serverItems(win.c).map((i: any) => i.title)).toEqual(["Stop server"]); expect(win.f.stopDetails(win.c)).toEqual([])
   }
   check(actionText)
-  for (const [from, to] of [["if (!g || g.key !== serviceKey(s) || !g.gate.open) return []", "if (!g || g.key !== serviceKey(s)) return []"], ["if (!g || g.key !== serviceKey(s) || !g.gate.open) return []", "if (!g || !g.gate.open) return []"],
-    ["if (c.stopUnknown.has(serviceKey(s))) return unknownStopRoute(s, inputs)", ""]] as const) diesByAssertion(check, mutateOnce(actionText, from, to))
-})
-test("Linux: each dispatch takes a fresh sample needing count 1 AND [own ID]; a failed or spanning one sends nothing and says Not stopped; three mutations killed", async () => {
-  const base = { home: ownedL.home, instanceId: ownedL.instance, generation: ownedL.generation, nativeID: ownedL.nativeID }, report = { dependencies: [], active: ["one%00ses_a%00running"], incomplete: [] }
-  const inUse = { ...base, retired: false, state: "listening", refusal: "exact current acceptance required; stale/missing items refuse", report }
-  const check = async (text: string) => {
-    const run = async (own: (string | undefined)[], replies: unknown[]) => {
-      const a = actionFixture(text, LINUX), calls: any[] = []; let i = 0, r = 0
-      a.c.setService(ownedL); a.c.ownStreamID = () => own[Math.min(i++, own.length - 1)]
-      a.c.api.client.server = { info: async () => replies[Math.min(r++, replies.length - 1)] }
-      a.c.runner = async (q: any) => { calls.push(q); return result(calls.length === 1 ? inUse : { ...base, retired: true, state: "released" }) }
-      await a.f.stopServer(a.c, ownedL); return { a, calls }
-    }
-    const good = await run([EVS_A], [streams([EVS_A])]) // the gate holds for both dispatches
-    expect(good.calls.length).toBe(2); expect(good.a.toast.at(-1).message).toBe("Server :28920 stopped")
-    const second = await run([EVS_A], [streams([EVS_A]), streams([EVS_A, EVS_B])]) // another client attached before the acceptance pass
-    expect(second.calls.length).toBe(1); expect(second.a.toast.at(-1).message).toBe(STOP_NOT_STOPPED); expect(second.a.c.stopUnknown.size).toBe(0)
-    expect(second.a.c.gate.gate).toEqual({ open: false, reason: "1 other event-stream client attached; close them first" })
-    const spanning = await run([EVS_A, EVS_A2], [streams([EVS_A])]) // [A] in flight while A is replaced: the Core review's case
-    expect(spanning.calls.length).toBe(0); expect(spanning.a.toast.at(-1).message).toBe(STOP_NOT_STOPPED)
-    expect(spanning.a.c.gate.gate).toEqual({ open: false, reason: "the connection changed while checking" })
-    const alone = await run([EVS_A], [streams([EVS_B])]) // count 1, but not this window's stream
-    expect(alone.calls.length).toBe(0)
-    for (const q of good.calls) expect(q).toMatchObject({ op: "retire", home: ownedL.home, instance: ownedL.instance, generation: ownedL.generation })
-    expect(good.a.menus.map((m: any) => m.message.split("\n").slice(-2))).toEqual([gateLines(), gateLines()]) // the warning lines in both confirmations
-  }
-  const gateLines = () => stopMessage("x").split("\n").slice(1)
-  await check(actionText)
-  for (const [from, to] of [["if (!await admitted()) return", "await admitted()"], ['if (process.platform === "win32") return true\n    const gate', "return true\n    const gate"],
-    ["attachOnly(process.argv))", "true)"]] as const) {
-    if (from === "attachOnly(process.argv))") { // the default-mode window: the same good stream, started without --server
-      const check2 = async (text: string) => { const a = actionFixture(text, { ...LINUX, argv: ["bun", "src/index.ts"] }); let calls = 0; a.c.setService(ownedL); a.c.ownStreamID = () => EVS_A; a.c.api.client.server = { info: async () => streams([EVS_A]) }; a.c.runner = async () => { calls++; return result({}) }; await a.f.stopServer(a.c, ownedL); expect(calls).toBe(0) }
-      await check2(actionText); await diesByAssertionAsync(() => check2(mutateOnce(actionText, from, to)))
-    } else await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
-  }
+  const gateLine = "if (!g || g.key !== serviceKey(s) || g.rev !== revOf(c.home()) || !g.gate.open) return []"
+  for (const [from, to] of [[gateLine, "if (!g || g.key !== serviceKey(s) || g.rev !== revOf(c.home())) return []"], [gateLine, "if (!g || g.rev !== revOf(c.home()) || !g.gate.open) return []"], [gateLine, "if (!g || g.key !== serviceKey(s) || !g.gate.open) return []"],
+    ["if (c.stopUnknown.has(key)) return unknownStopRoute(s, inputs)", ""], ["|| c.stopPending.has(serviceKey(s))) return []", ") return []"]] as const) diesByAssertion(check, mutateOnce(actionText, from, to))
 })
 
-test("a rebind discards every earlier Stop server sample, and a sample a rebind spanned is never kept; Windows keeps none; three mutations killed", async () => {
-  const code = slice(presence, "export async function rebind", "export function useService")
+/** One Linux stop through the compiled flow: own-ID reads and server-info replies in order, Interlink's replies in order, the dialogs' answers. */
+async function linuxStop(text: string, opts: { own?: (string | undefined)[]; replies?: unknown[]; answers?: unknown[]; confirm?: (q: any, a: any) => boolean; proc?: Proc; bound?: Record<string, unknown>; enforce?: boolean } = {}) {
+  const a = actionFixture(text, opts.proc ?? LINUX), calls: any[] = []; let i = 0, r = 0
+  const own = opts.own ?? [EVS_A], replies = opts.replies ?? [streams([EVS_A])], answers = opts.answers ?? [inUseL, stoppedL]
+  if (opts.bound) a.c.bound = boundHome(opts.bound)
+  a.c.setService(ownedL); a.c.openRead = { active: new Set(["ses_a"]) }; a.c.ownStreamID = () => own[Math.min(i++, own.length - 1)]
+  a.c.api.client.server = { info: async () => replies[Math.min(r++, replies.length - 1)] }
+  // Like the console's runner: under another binding than the caller names, nothing is started. `enforce: false` drops that, to test the action's own checks.
+  a.c.runner = async (q: any, _s: unknown, _o: unknown, expect?: { rev: number | null }) => { if (opts.enforce !== false && expect && expect.rev !== a.c.bound?.rev) return { ...result({}), ok: false, code: null, error: "refused: this window's binding changed, so nothing was sent" }; calls.push({ ...q, expect }); return result(answers[Math.min(calls.length - 1, answers.length - 1)]) }
+  if (opts.confirm) a.c.api.ui.dialog.confirm = async (q: any) => { a.menus.push(q); return opts.confirm!(q, a) }
+  await a.f.stopServer(a.c, ownedL); return { a, calls }
+}
+test("Linux: each dispatch takes a fresh sample needing this server, count 1 AND [own ID]; the exact report is confirmed before it is accepted; a failed or spanning sample sends nothing; four mutations killed", async () => {
   const check = async (text: string) => {
-    const make = (platform: string, nextHome: () => any) => {
-      const c: any = { ownStreamID: () => EVS_A, gateSet: [] as any[], watch: { setRoot() {} }, refreshJobs: async () => {}, setBinding() {}, setService() {}, setServiceOutcome() {} }
-      let home: any = { key: "k1", settings: { root: null } }, gate: any = "earlier sample"
-      c.home = () => home; c.setHome = (h: any) => { home = h }; c.stopGate = () => gate; c.setStopGate = (g: any) => { gate = g; c.gateSet.push(g) }
-      c.api = { client: { server: { info: async () => { const n = nextHome(); if (n) home = n; return streams([EVS_A]) } } } }
-      const f = compile(text, ["rebind", "readStopGate"], { ...gate_, serviceKey: service.serviceKey, process: { ...LINUX, platform }, bindHome: async () => c.nextBinding, freshBinding() {}, sameBinding() {}, selectedService() {}, ownedClientRefusal() {}, realFiles: {} })
-      return { c, f, gate: () => gate }
-    }
-    const a = make("linux", () => null); a.c.nextBinding = { key: "k2", settings: { root: null } }; await a.f.rebind(a.c); expect(a.gate()).toBeNull() // a new binding: the earlier sample is gone
-    const same = make("linux", () => null); same.c.nextBinding = { key: "k1", settings: { root: null } }; await same.f.rebind(same.c); expect(same.gate()).toBe("earlier sample") // the same binding keeps it
-    const kept = make("linux", () => null); await kept.f.readStopGate(kept.c, ownedL); expect(kept.gate()).toEqual({ key: service.serviceKey(ownedL), gate: { open: true } })
-    const spanned = make("linux", () => ({ key: "k2", settings: { root: null } })); await spanned.f.readStopGate(spanned.c, ownedL); expect(spanned.gate()).toBe("earlier sample") // the sample is discarded
-    const win = make("win32", () => null); await win.f.readStopGate(win.c, ownedL); expect(win.gate()).toBeNull()
+    const good = await linuxStop(text) // the gate holds for both dispatches, and the report is confirmed, though Windows would not ask
+    expect(good.calls.length).toBe(2); expect(good.a.toast.at(-1).message).toBe("Server :28920 stopped"); expect(good.calls[1].accepted).toEqual(reportL)
+    expect(good.a.menus.map((m: any) => m.message)).toEqual([stopMessage(stopConfirmOne(1)), stopMessage("1 session is running on it.")])
+    expect(good.a.menus.map((m: any) => m.message.split("\n").slice(-2))).toEqual([warning(), warning()]) // the warning lines in both confirmations
+    for (const q of good.calls) expect(q).toMatchObject({ op: "retire", home: ownedL.home, instance: ownedL.instance, generation: ownedL.generation, expect: { rev: 1 } })
+    const cancel = await linuxStop(text, { confirm: (_q, a) => a.menus.length === 1 }) // the report is declined: nothing accepts it
+    expect(cancel.calls.length).toBe(1)
+    const second = await linuxStop(text, { replies: [streams([EVS_A]), streams([EVS_A, EVS_B])] }) // another client attached before the acceptance pass
+    expect(second.calls.length).toBe(1); expect(second.a.toast.at(-1).message).toBe(STOP_NOT_STOPPED); expect(second.a.c.stopUnknown.size).toBe(0)
+    expect(second.a.c.gate.gate).toEqual({ open: false, reason: "1 other event-stream client attached; close them first" })
+    const spanning = await linuxStop(text, { own: [EVS_A, EVS_A2] }) // [A] in flight while A is replaced: the Core review's case
+    expect(spanning.calls.length).toBe(0); expect(spanning.a.toast.at(-1).message).toBe(STOP_NOT_STOPPED)
+    expect(spanning.a.c.gate.gate).toEqual({ open: false, reason: "the connection changed while checking" })
+    expect((await linuxStop(text, { replies: [streams([EVS_B])] })).calls.length).toBe(0) // count 1, but not this window's stream
+    expect((await linuxStop(text, { replies: [streams([EVS_A], 124)] })).calls.length).toBe(0) // the same picture from another server
+    expect((await linuxStop(text, { bound: { endpoint: { mode: "default", file: "/home/fixture/test/state/opencode/service-local.json" } } })).calls.length).toBe(0) // a default-mode window
+    // Windows, the same report: its first confirmation's count already named that running session.
+    const win = await linuxStop(text, { proc: WINDOWS }); expect(win.calls.length).toBe(2); expect(win.a.menus.length).toBe(1)
   }
-  await check(code)
-  for (const [from, to] of [["c.setStopGate(null); c.setBinding(null)", "c.setBinding(null)"], ['if (!now || "refused" in now || now.key !== bound) return', "if (!now) return"],
-    ['if (service.kind !== "owned" || process.platform === "win32") { c.setStopGate(null); return }', 'if (service.kind !== "owned") { c.setStopGate(null); return }']] as const)
-    await diesByAssertionAsync(() => check(mutateOnce(code, from, to)))
+  await check(actionText)
+  for (const [from, to] of [["if (!await admitted()) return", "await admitted()"], ['if (process.platform === "win32") return true\n    const h', "return true\n    const h"],
+    ['attached = !!h && !("refused" in h) && h.endpoint.mode === "attach"', "attached = true"], ['process.platform === "win32" && round === 0', "round === 0"]] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
+})
+test("a stop belongs to the binding it was confirmed under: a change before either dispatch sends nothing more, and every dispatch names that binding; two mutations killed", async () => {
+  const check = async (text: string) => {
+    // The runner's own refusal is left out here (enforce: false): these are the action's checks, which hold on their own.
+    for (const proc of [LINUX, WINDOWS]) {
+      const first = await linuxStop(text, { proc, enforce: false, confirm: (_q, a) => { a.c.bound = boundHome({ rev: 2 }); return true } }) // rebound during the first confirmation
+      expect(first.calls.length).toBe(0); expect(first.a.toast.at(-1).message).toBe(STOP_NOT_STOPPED)
+      const acceptance = await linuxStop(text, { proc, enforce: false, confirm: (_q, a) => { if (a.menus.length === 2) a.c.bound = boundHome({ rev: 2 }); return true } }) // rebound during the report's confirmation
+      if (proc === LINUX) { expect(acceptance.calls.length).toBe(1); expect(acceptance.a.toast.at(-1).message).toBe(STOP_NOT_STOPPED) }
+    }
+    expect((await linuxStop(text, { enforce: false })).calls.length).toBe(2) // control: no change, two dispatches
+    // Rebound while the sample was being read: nothing is sent, and the stale sample is not kept.
+    const a = actionFixture(text, LINUX); a.c.setService(ownedL); a.c.ownStreamID = () => EVS_A; let calls = 0
+    a.c.api.client.server = { info: async () => { a.c.bound = boundHome({ rev: 2 }); return streams([EVS_A]) } }; a.c.runner = async () => { calls++; return result(stoppedL) }
+    await a.f.stopServer(a.c, ownedL); expect(calls).toBe(0); expect(a.c.gate).toBeUndefined()
+  }
+  await check(actionText)
+  // The check before each pass and the check after the sample are one guard each; each mutant removes one.
+  for (const [from, to] of [["if (!current()) return changed()\n    if (process.platform", "if (process.platform"], ["if (!current()) return changed()\n    c.setStopGate", "c.setStopGate"]] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(mutateOnce(actionText, from, to), "if (!current()) return changed()\n      if (now.kind", "if (now.kind")))
+})
+test("a sent stop is pending until Interlink answers: no button and no route meanwhile, even as the gate closes; a lost answer leaves only the unknown outcome for that generation; contrasts: the exact report and a first-gate refusal; two mutations killed", async () => {
+  const check = async (text: string) => {
+    const key = service.serviceKey(ownedL), a = actionFixture(text, LINUX), held = deferred<any>(); const calls: any[] = []
+    a.c.setService(ownedL); a.c.openRead = { active: new Set() }; a.c.ownStreamID = () => EVS_A; a.c.api.client.server = { info: async () => streams([EVS_A]) }
+    a.c.runner = async (q: any) => { calls.push(q); return held.promise }
+    const running = a.f.stopServer(a.c, ownedL)
+    await settle(() => calls.length === 1)
+    expect(a.c.stopPending.has(key)).toBe(true); expect(a.f.serverItems(a.c)).toEqual([])
+    a.c.gate = { key, rev: 1, gate: { open: false, reason: "1 other event-stream client attached; close them first" }, at: AT } // a refresh closes the gate meanwhile
+    expect(a.f.stopDetails(a.c).join("\n")).not.toContain("retire-instance"); expect(a.f.stopDetails(a.c)[0]).toContain("has been sent and has not answered yet")
+    held.resolve({ ...result({}), ok: false, code: null, stdout: "", error: "action process failed after start: EPIPE" }); await running // the answer is lost
+    expect(a.c.stopPending.has(key)).toBe(false); expect(a.c.stopUnknown.has(key)).toBe(true)
+    a.c.setService(ownedL) // a later refresh still classifies the same generation as owned
+    a.c.gate = { key, rev: 1, gate: { open: true }, at: AT }; expect(a.f.serverItems(a.c)).toEqual([])
+    const after = a.f.stopDetails(a.c).join("\n"); expect(after).toContain("outcome is unknown"); expect(after).not.toContain("retire-instance")
+    // Contrast: the exact report clears the pending state before its confirmation, and a closed first gate gives the route, as nothing was sent.
+    let pendingAtReport: boolean | undefined
+    const report = await linuxStop(text, { confirm: (_q, b) => { if (b.menus.length === 2) pendingAtReport = b.c.stopPending.has(key); return true } })
+    expect(pendingAtReport).toBe(false); expect(report.calls.length).toBe(2)
+    const refused = await linuxStop(text, { replies: [streams([EVS_A, EVS_B])] }); expect(refused.calls.length).toBe(0)
+    expect(refused.a.f.stopDetails(refused.a.c).join("\n")).toContain("retire-instance")
+  }
+  await check(actionText)
+  for (const [from, to] of [["dispatched = true; c.stopPending.add(key);", "dispatched = true;"], ['if (c.stopPending.has(key)) return ["A Stop server', 'if (false) return ["A Stop server']] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
+})
+
+/** The binding functions of presence.ts, compiled against stand-ins the test drives. */
+function presenceFixture(text: string, platform = "linux") {
+  const c: any = { bindSeq: 0, ownStreamID: () => EVS_A, roots: [] as (string | null)[], resets: 0, refreshes: 0, services: [] as any[], watch: { setRoot: (r: string | null) => c.roots.push(r) }, refreshJobs: async () => {}, resetRoot: () => { c.resets++ },
+    setBinding: (b: any) => { c.bound_ = b }, binding: () => c.bound_ ?? null, setServiceOutcome() {}, refreshService: () => { c.refreshes++ } }
+  let home: any = null, gate: any = "earlier sample", service_: any = { kind: "unknown", reason: "not read" }
+  c.home = () => home; c.setHome = (h: any) => { home = h }; c.stopGate = () => gate; c.setStopGate = (g: any) => { gate = g }
+  c.service = () => service_; c.setService = (s: any) => { service_ = s; c.services.push(s) }
+  c.api = { client: { server: { info: async () => { c.onInfo?.(); return streams([EVS_A]) } } } }
+  const binds: { resolve: (v: any) => void }[] = []
+  const f = compile(text, ["rebind", "readSelectedService", "readStopGate"], { ...gate_, serviceKey: service.serviceKey, process: { ...LINUX, platform, cwd: () => "/work/p" }, samePath: (x: string, y: string) => x === y, revOf: (h: any) => h?.rev ?? null,
+    bindHome: () => new Promise((resolve) => binds.push({ resolve })), freshBinding: async () => ({ ...binding }), sameBinding: () => true, selectedService: (...args: any[]) => c.classify(...args), ownedClientRefusal: () => null, realFiles: {} })
+  const bindTo = async (next: any) => { const p = f.rebind(c); binds.at(-1)!.resolve(next); await p }
+  return { c, f, binds, bindTo, gate: () => gate, setHome: (h: any) => { home = h } }
+}
+const reg = (key: string, root: string | null, over: Record<string, unknown> = {}) => ({ key, endpoint: { mode: "attach", url: "http://127.0.0.1:28920" }, registration: { file: "/s/opencode/service-local.json" }, settings: { root, rootMissing: root ? null : "no root", launcher: "L1" }, client: { driver: "/d1" }, clientMissing: null, launcher: "L1", ...over })
+const rebindCode = slice(presence, "export async function rebind", "/** Reads the service while Open sessions")
+test("rebinding: the latest bind started wins; a reconnect to the same registration keeps its root and adopts the console settings; a new root drops the old one's views; four mutations killed", async () => {
+  const check = async (text: string) => {
+    const order = presenceFixture(text) // two binds in flight, finishing out of order: the later-started one is current
+    const p1 = order.f.rebind(order.c), p2 = order.f.rebind(order.c)
+    order.binds[1]!.resolve(reg("B", "/rB")); await p2; order.binds[0]!.resolve(reg("A", "/rA")); await p1
+    expect(order.c.home()).toMatchObject({ key: "B", rev: 2 })
+    const x = presenceFixture(text) // A, then B, then A again: each a new revision; each root change drops the old root's views once
+    await x.bindTo(reg("A", "/rA")); await x.bindTo(reg("B", "/rB")); await x.bindTo(reg("A", "/rA"))
+    expect(x.c.home()).toMatchObject({ key: "A", rev: 3 }); expect(x.c.roots).toEqual(["/rA", "/rB", "/rA"]); expect(x.c.resets).toBe(2); expect(x.c.refreshes).toBe(3)
+    const same = presenceFixture(text) // the same registration again, with isc.jsonc edited and the console settings changed
+    await same.bindTo(reg("A", "/rA")); same.c.setStopGate({ key: "k", rev: 1, gate: { open: true }, at: AT }); same.c.setService(ownedL)
+    await same.bindTo(reg("A", "/edited", { settings: { root: "/edited", rootMissing: null, launcher: "L2" }, client: { driver: "/d2" }, launcher: "L2" }))
+    expect(same.c.home()).toMatchObject({ rev: 2, settings: { root: "/rA", launcher: "L2" }, client: { driver: "/d2" }, launcher: "L2" })
+    expect(same.gate()).toBeNull(); expect(same.c.service()).toEqual({ kind: "unknown", reason: "not read" }); expect(same.c.resets).toBe(0); expect(same.c.roots).toEqual(["/rA"])
+    const control = presenceFixture(text) // unchanged values: still a new revision, nothing about the root changes
+    await control.bindTo(reg("A", "/rA")); await control.bindTo(reg("A", "/rA")); expect(control.c.home().rev).toBe(2); expect(control.c.resets).toBe(0); expect(control.c.roots).toEqual(["/rA"])
+    const refused = presenceFixture(text); await refused.bindTo({ refused: "why" }); expect(refused.c.refreshes).toBe(0) // a refusal starts no read
+  }
+  await check(rebindCode)
+  for (const [from, to] of [["if (seq !== c.bindSeq) return", "if (false) return"], ["...(sameRegistration ? { settings:", "...(false ? { settings:"],
+    ["if (old) c.resetRoot()", ""], ['if (options.refresh !== false && !("refused" in published))', 'if (options.refresh !== false)']] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
+})
+test("a classification or sample a rebind spanned is never kept; Windows keeps no sample; three mutations killed", async () => {
+  const check = async (text: string) => {
+    const x = presenceFixture(text); await x.bindTo(reg("A", "/rA", { rev: 0 }))
+    const classifying = deferred<any>(); let asked = false; x.c.classify = () => { asked = true; return classifying.promise }
+    const pending = x.f.readSelectedService(x.c)
+    await settle(() => asked) // Interlink has been asked: only the result's own check stands between it and the window
+    const p = x.f.rebind(x.c); x.binds.at(-1)!.resolve(reg("B", "/rB")); await p // rebound while Interlink was asked
+    classifying.resolve(ownedL); expect((await pending).kind).toBe("unknown"); expect(x.c.services.some((s: any) => s.kind === "owned")).toBe(false)
+    const y = presenceFixture(text); await y.bindTo(reg("A", "/rA")); y.c.setService(ownedL)
+    await y.f.readStopGate(y.c, y.c.service()); expect(y.gate()).toMatchObject({ key: service.serviceKey(ownedL), rev: 1, gate: { open: true } })
+    y.c.setStopGate("earlier sample"); y.c.onInfo = () => y.setHome({ ...y.c.home(), rev: 2 }); await y.f.readStopGate(y.c, y.c.service()); expect(y.gate()).toBe("earlier sample") // discarded
+    const win = presenceFixture(text, "win32"); await win.bindTo(reg("A", "/rA")); win.c.setService(ownedL); await win.f.readStopGate(win.c, ownedL); expect(win.gate()).toBeNull()
+  }
+  await check(rebindCode)
+  for (const [from, to] of [["const settle = (value: SelectedService): SelectedService => { if (!current()) return superseded; c.setService(value); return value }", "const settle = (value: SelectedService): SelectedService => { c.setService(value); return value }"],
+    ["if (revOf(c.home()) !== rev || c.service() !== service) return", "if (false) return"], ['if (service.kind !== "owned" || process.platform === "win32") { c.setStopGate(null); return }', 'if (service.kind !== "owned") { c.setStopGate(null); return }']] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
 })

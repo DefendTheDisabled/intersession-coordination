@@ -5,14 +5,15 @@
  *
  * The evidence is advisory and instantaneous. Interlink's owned classification and the user's confirmation
  * authorize the retirement; this only decides whether to offer it. OpenCode's server info counts every
- * event-stream subscription (windows, web pages, SDK clients, Interlink's collectors and viewers, and a dropped
- * connection until its heartbeat ends it) and lists their IDs; this window reads its own subscription's ID from
- * its connection state, never from a listener, which would miss the `server.connected` frame of a window that
- * connected before the console loaded.
+ * event-stream subscription it still holds (windows, web pages, SDK clients, Interlink's collectors and viewers)
+ * and lists their IDs. A client that has gone away stays counted until the server notices; its 15-second heartbeat
+ * is how often it writes, not a deadline by which a gone client is dropped. This window reads its own
+ * subscription's ID from its connection state, never from a listener, which would miss the `server.connected`
+ * frame of a window that connected before the console loaded.
  */
 import type { OwnedService } from "./service-v2.ts"
 
-export type StreamSample = { ok: true; own: string; count: number; ids: string[] } | { ok: false; reason: string }
+export type StreamSample = { ok: true; own: string; pid: number; count: number; ids: string[] } | { ok: false; reason: string }
 const RE_STREAM = /^evs_[0-9a-f]{32}$/
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
 
@@ -29,24 +30,24 @@ export async function sampleStreams(ownID: (() => string | undefined) | undefine
   try { server = await info() } catch (e) { return { ok: false, reason: `server info could not be read (${e instanceof Error ? e.message : String(e)})` } }
   const after = ownID()
   if (after !== before) return { ok: false, reason: "the connection changed while checking" }
-  const x = object(server) ? server.experimental : undefined
+  const x = object(server) ? server.experimental : undefined, pid = object(server) ? server.pid : undefined
   const count = object(x) ? x.eventStreamClients : undefined, ids = object(x) ? x.eventStreamIDs : undefined
   if (!Number.isSafeInteger(count) || (count as number) < 0 || !Array.isArray(ids) || ids.length !== count || !ids.every((i) => typeof i === "string" && RE_STREAM.test(i)) || new Set(ids).size !== ids.length)
     return { ok: false, reason: "this OpenCode does not report its event-stream clients" }
-  return { ok: true, own: before, count: count as number, ids: [...ids] as string[] }
-}
-
-/** True when this window was started attach-only (`--server <url>`): it cannot start a replacement service after the stop. */
-export function attachOnly(argv: readonly string[]): boolean {
-  const url = (s: string | undefined) => { try { return !!s && /^https?:$/.test(new URL(s).protocol) } catch { return false } }
-  return argv.some((a, i) => (a === "--server" && url(argv[i + 1])) || (a.startsWith("--server=") && url(a.slice(9))))
+  if (!Number.isSafeInteger(pid) || (pid as number) <= 0) return { ok: false, reason: "server info did not report the server's PID" }
+  return { ok: true, own: before, pid: pid as number, count: count as number, ids: [...ids] as string[] }
 }
 
 export type Gate = { open: true } | { open: false; reason: string }
-/** The gate itself: count 1 AND live IDs exactly `[own ID]`, in an attach-only window. Neither alone is enough. */
-export function streamGate(sample: StreamSample, attached: boolean): Gate {
+/**
+ * The gate itself, for the classified service `pid`: an attach-only window (it cannot start a replacement service
+ * after the stop), a sample from that same server, and count 1 AND live IDs exactly `[own ID]`. Neither count nor
+ * list alone is enough.
+ */
+export function streamGate(sample: StreamSample, attached: boolean, pid: number): Gate {
   if (!attached) return { open: false, reason: "this window was not started attach-only (--server), so it could start a new service after the stop" }
   if (!sample.ok) return { open: false, reason: sample.reason }
+  if (sample.pid !== pid) return { open: false, reason: "the server this window reads is no longer the one that was checked" }
   if (sample.count === 1 && sample.ids[0] === sample.own) return { open: true }
   if (!sample.ids.includes(sample.own)) return { open: false, reason: "this window's own event stream is not among those counted" }
   const others = sample.count - 1

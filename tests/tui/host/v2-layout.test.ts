@@ -161,7 +161,7 @@ hostTest("v2 Open sessions fits its rows to the width Page reports, seeded with 
     const make = compile(text, ["OpenRoute"], { ...solid, h, Fragment, Show, For, fitRow, stamp: model.stamp, LOADING: present.LOADING, queueLines: present.queueLines,
       useTerminalDimensions: () => () => ({ width: 120, height: 40 }), usePresence: () => ({ read: () => ({ at: 1 }), failed: () => false }), useService() {},
       nativeGroups: () => [{ key: "selected", heading: "", rows: [row] }], colors: () => ({}), baseMode: () => true, onMount() {}, fire() {}, readQueue() {},
-      runPrimary() {}, showSessionActions() {}, serverItems: () => [], goBack() {}, claimRight: () => () => {}, onRightClick: () => () => {}, clicked: () => () => {},
+      runPrimary() {}, showSessionActions() {}, serverItems: () => [], stopDetails: () => [], goBack() {}, claimRight: () => () => {}, onRightClick: () => () => {}, clicked: () => () => {},
       Lines: () => null, SessionLine: () => null, useAgentColours: () => () => null, sessionCount: () => null, useLoad: () => () => null, nativeScroll, Page: (p: any) => ({ pageProps: p }) })
     const r = root(() => make.OpenRoute({ c, params: {} })), { layout, page } = r.out as any
     const wheel = subtree(page.pageProps.children).find((n: any) => n.type === "scrollbox")?.props.scrollAcceleration // OpenCode's wheel (3 lines), not OpenTUI's default of one

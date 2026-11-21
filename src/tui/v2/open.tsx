@@ -72,6 +72,8 @@ export function OpenRoute(props: { c: Console; params?: Record<string, unknown> 
         <For each={layout()[rows().indexOf(r)] ?? []}>{(line, n) => <SessionLine row={r} line={line} first={n() === 0} selected={selected() === r.key} theme={theme()} agent={agentOf(r)} />}</For>
       </box>}</For></>}</For>
       <Show when={presence.read() && !rows().length}><text fg={theme().textMuted}>No open sessions</text></Show>
+      {/* A service with no session rows has no Details page to say why Stop server is not offered: say it here. */}
+      <Show when={presence.read() && !rows().length && stopDetails(c).length}><box paddingTop={1} flexShrink={0} flexDirection="column"><For each={stopDetails(c)}>{(line) => <text fg={theme().textMuted}>{line}</text>}</For></box></Show>
       <box paddingTop={1} flexShrink={0}><Lines api={api} lines={queueLines(queue(), goodQueue())} /></box>
     </scrollbox>
   </Page>

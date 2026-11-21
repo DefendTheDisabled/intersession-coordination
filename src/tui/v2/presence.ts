@@ -1,11 +1,11 @@
 /** The public native client and enabled strips are the only session sources. No fabricated handles. */
 import { createEffect, createSignal, onCleanup, onMount } from "solid-js"
-import { ownedClientRefusal, realFiles } from "../core/binding.ts"
+import { ownedClientRefusal, realFiles, samePath } from "../core/binding.ts"
 import { Coalesce } from "../core/flight.ts"
 import { ancestry, readNative, sessionGone, type NativeRead, type NativeReader, type TabStrip } from "../core/session-v2.ts"
 import { selectedService, sameBinding, serviceKey, type SelectedService } from "../core/service-v2.ts"
-import { attachOnly, sampleStreams, streamGate } from "../core/stop-gate.ts"
-import { bindHome, freshBinding } from "./binding.ts"
+import { sampleStreams, streamGate } from "../core/stop-gate.ts"
+import { bindHome, freshBinding, revOf, type Bound } from "./binding.ts"
 import type { Context, TabsApi } from "./host.ts"
 import type { Console } from "./shared.tsx"
 
@@ -62,61 +62,89 @@ export function usePresence(c: Console, inspect?: string) {
 }
 
 /**
- * (Re)binds the window's home (v2/binding.ts). A different registration is a new binding: its settings are read
- * afresh, the root watch follows the new root, and every earlier Stop server sample is discarded.
+ * (Re)binds the window's home (v2/binding.ts). Each bind that completes while it is still the latest one started
+ * becomes the current binding with a new revision; an older one finishing later is discarded.
+ *
+ * What a new revision keeps: the ISC root, for the same registration. A root is read when its registration is
+ * first bound and changes only with a new registration, never by editing `isc.jsonc` while the service runs.
+ * What it does not: the console settings (launcher and Interlink client), which are adopted from each bind,
+ * including a reconnect to the same registration, and the service classification and every Stop server sample,
+ * which belong to one binding and are read again. A stop whose outcome is unknown stays unknown for its generation.
+ * When the root changes, the old root's jobs, drafts and pages are dropped.
  */
-export async function rebind(c: Console, signal?: AbortSignal): Promise<void> {
+export async function rebind(c: Console, signal?: AbortSignal, options: { refresh?: boolean } = {}): Promise<void> {
+  const seq = ++c.bindSeq
   let next: Awaited<ReturnType<typeof bindHome>>
   try { next = await bindHome(c.api, signal) } catch (e) { if (signal?.aborted) return; next = { refused: `this window's server could not be read (${e instanceof Error ? e.message : String(e)})` } }
-  const old = c.home(), same = old && next && !("refused" in old) && !("refused" in next) && old.key === next.key
-  if (same) return
+  if (seq !== c.bindSeq) return // a later bind has started: this result is superseded
+  const old = c.home(), oldBound = old && !("refused" in old) ? old : null
+  const sameRegistration = !!oldBound && !("refused" in next) && oldBound.key === next.key
+  const published: Bound = "refused" in next ? { ...next, rev: seq }
+    : { ...next, rev: seq, ...(sameRegistration ? { settings: { ...next.settings, root: oldBound!.settings.root, rootMissing: oldBound!.settings.rootMissing } } : {}) }
+  const root = (h: Bound | null) => h && !("refused" in h) ? h.settings.root : null, oldRoot = root(old), newRoot = root(published)
   c.setStopGate(null); c.setBinding(null); c.setService({ kind: "unknown", reason: "not read" }); c.setServiceOutcome(null)
-  c.setHome(next)
-  c.watch.setRoot("refused" in next ? null : next.settings.root)
-  void c.refreshJobs().catch(() => {})
+  c.setHome(published)
+  if (oldRoot !== newRoot && !(oldRoot && newRoot && samePath(oldRoot, newRoot))) {
+    if (old) c.resetRoot()
+    c.watch.setRoot(newRoot)
+    void c.refreshJobs().catch(() => {})
+  }
+  // A refused bind triggers no read, so a refusal cannot start a loop; the classification's own first bind passes refresh: false, as it reads next anyway.
+  if (options.refresh !== false && !("refused" in published)) c.refreshService?.()
 }
 
-/** Classifies the bound service with the selected client: owned only on Interlink's positive proof, never by default. */
+/**
+ * Classifies the bound service with the selected client: owned only on Interlink's positive proof, never by default.
+ * The result belongs to the binding current when it started: once another is current, it is returned to its caller
+ * as unknown and never published.
+ */
 export async function readSelectedService(c: Console, signal?: AbortSignal): Promise<SelectedService> {
-  const previous = c.binding()
-  c.setBinding(null)
-  const unknown = (reason: string): SelectedService => { const value: SelectedService = { kind: "unknown", reason }; c.setService(value); return value }
+  if (!c.home() || "refused" in c.home()!) await rebind(c, signal, { refresh: false })
+  const previous = c.binding(), rev = revOf(c.home()), current = () => revOf(c.home()) === rev
+  const superseded: SelectedService = { kind: "unknown", reason: "this window's binding changed while its service was being checked" }
+  const settle = (value: SelectedService): SelectedService => { if (!current()) return superseded; c.setService(value); return value }
+  const unknown = (reason: string) => settle({ kind: "unknown", reason })
   try {
-    if (!c.home() || "refused" in c.home()!) await rebind(c, signal)
-    const bound = await freshBinding(c, signal).catch(async (e) => { await rebind(c, signal); throw e })
-    if (previous && !sameBinding(previous, bound)) c.setServiceOutcome(null)
-    c.setBinding(bound)
     const h = c.home()
     if (!h || "refused" in h) return unknown("this window is not bound to its service's home")
+    c.setBinding(null)
+    const bound = await freshBinding(c, signal).catch(async (e) => { if (current()) await rebind(c, signal); throw e })
+    if (!current()) return superseded
+    if (previous && !sameBinding(previous, bound)) c.setServiceOutcome(null)
+    c.setBinding(bound)
     if (!h.client) return unknown(h.clientMissing ?? "Interlink's command-line client is not available")
-    const found = await selectedService(c.runner, bound.file, process.cwd(), bound.pid, signal)
+    const found = await selectedService(c.runner, bound, process.cwd(), signal)
     if (found.kind === "owned") { const refusal = ownedClientRefusal(h.client, found.driver, realFiles); if (refusal) return unknown(refusal) }
     if (found.kind === "shared" && h.viewerOwned) return unknown("the viewer hint's service is no longer classified as owned")
-    c.setService(found); return found
+    return settle(found)
   } catch (e) { if (signal?.aborted) throw e; return unknown(e instanceof Error ? e.message : String(e)) }
 }
 
 /**
- * Linux Stop server's gate for the owned service just classified: one fresh sample (core/stop-gate.ts). Windows
- * lists and accepts its managed watch windows instead, so no gate is kept there.
+ * Linux Stop server's gate for the owned service just classified: one fresh sample (core/stop-gate.ts), kept only
+ * while the same classification and binding are current. Windows lists and accepts its managed watch windows
+ * instead, so no gate is kept there.
  */
 export async function readStopGate(c: Console, service: SelectedService): Promise<void> {
   if (service.kind !== "owned" || process.platform === "win32") { c.setStopGate(null); return }
-  const key = c.home(), bound = key && !("refused" in key) ? key.key : null
+  const h = c.home(), rev = revOf(h)
+  if (!h || "refused" in h || c.service() !== service) return
   const sample = await sampleStreams(c.ownStreamID, () => c.api.client.server.info({ signal: AbortSignal.timeout(15_000) }))
-  const now = c.home()
-  if (!now || "refused" in now || now.key !== bound) return // a rebind spanned the sample: discarded
-  c.setStopGate({ key: serviceKey(service), gate: streamGate(sample, attachOnly(process.argv)) })
+  if (revOf(c.home()) !== rev || c.service() !== service) return // a rebind or a new classification spanned the sample: discarded
+  c.setStopGate({ key: serviceKey(service), rev: rev!, gate: streamGate(sample, h.endpoint.mode === "attach", service.pid), at: Date.now() })
 }
 
+/** Reads the service while Open sessions or Details is mounted: on mount, each minute, on reconnect and after every bind. */
 export function useService(c: Console) {
   const life = new AbortController(), refresh = new Coalesce(async () => {
     const s = await readSelectedService(c, AbortSignal.any([life.signal, AbortSignal.timeout(60_000)]))
     await readStopGate(c, s)
   })
-  onMount(() => { refresh.trigger(); const timer = setInterval(() => refresh.trigger(), 60_000); onCleanup(() => clearInterval(timer)) })
-  onCleanup(c.api.data.on("server.connected", () => refresh.trigger()))
-  onCleanup(() => { refresh.close(); life.abort() })
+  const trigger = () => refresh.trigger()
+  c.refreshService = trigger
+  onMount(() => { trigger(); const timer = setInterval(trigger, 60_000); onCleanup(() => clearInterval(timer)) })
+  onCleanup(c.api.data.on("server.connected", trigger))
+  onCleanup(() => { refresh.close(); life.abort(); if (c.refreshService === trigger) c.refreshService = undefined })
 }
 
 /** Native focus(child) means root. Hydrating then navigating the exact ID selects its root tab AND its child view. */
