@@ -20,23 +20,30 @@ import { selectedService, type OwnedService, type WindowBinding } from "../core/
 export type ServerInfoApi = { client: { server: { info: (input?: { signal?: AbortSignal }) => Promise<{ pid: number; experimental?: unknown }> } } }
 
 export const RECONNECTED = "this window reconnected to a different service than the one its console can reach; reopen this window"
+export const UNLISTED = "the service this window's console reaches did not list its event streams, so it cannot be shown to be this window's service"
 /**
  * The connected server's PID, read through the plugin's client, and proof that this client reaches the service the
- * window's event stream is on. OpenCode hands a plugin the client it had at setup, and a managed reconnect can move
- * the window's own connection to a service at another endpoint while that client still addresses the old one.
- * Stream IDs are random per subscription, so where the host reports this window's own ID and the server lists its
- * streams, another service's list does not hold it: then the window is refused and asked to reopen, never bound to
- * a guess. Without both facts (an older host) only the PID is read, and the registration checks it next.
+ * window's event stream is on. A managed reconnect can move the window's own connection to a service at another
+ * endpoint, and a plugin client that does not follow it still addresses the old one. Stream IDs are random per
+ * subscription, so another service's list does not hold this window's ID: then the window is refused and asked to
+ * reopen, never bound to a guess.
+ *
+ * The window's own-ID read and the server's stream list arrive together in acf-opencode. So a window that has the
+ * read must also get a list holding its ID: a missing or malformed list proves nothing and refuses. Only a window
+ * without the read (an older acf-opencode) is bound on the PID alone; the registration then checks that PID and
+ * this window's endpoint, and Linux Stop server is never offered there.
  */
 export async function serverProof(api: ServerInfoApi, ownID: (() => string | undefined) | undefined, signal?: AbortSignal): Promise<{ pid: unknown } | { refused: string }> {
+  // The plugin's client is read here, at each call, so a host whose client follows a reconnect is used as it is now.
   const info = () => api.client.server.info({ signal })
   if (typeof ownID !== "function") return { pid: (await info()).pid }
   const before = ownID()
-  if (!before) return { refused: "this window's event stream is not connected right now" }
+  if (typeof before !== "string" || !before) return { refused: "this window's event stream is not connected right now" }
   const server = await info()
   if (ownID() !== before) return { refused: "this window's connection changed while it was being checked" }
   const x = server.experimental as { eventStreamIDs?: unknown } | null | undefined, ids = x && typeof x === "object" ? x.eventStreamIDs : undefined
-  if (Array.isArray(ids) && !ids.includes(before)) return { refused: RECONNECTED }
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return { refused: UNLISTED }
+  if (!ids.includes(before)) return { refused: RECONNECTED }
   return { pid: server.pid }
 }
 

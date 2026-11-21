@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
 import { bundledClient, candidates, loopbackOrigin, matchRegistration, ownedClientRefusal, readHomeSettings, realFiles, regularFile, selectClient, windowEndpoint, type Files, type HomeSettings } from "../../src/tui/core/binding.ts"
 import { run } from "../../src/tui/core/run.ts"
-import { bindHome, configOf, freshBinding, type HomeBinding } from "../../src/tui/v2/binding.ts"
+import { bindHome, configOf, freshBinding, RECONNECTED, UNLISTED, type HomeBinding } from "../../src/tui/v2/binding.ts"
 
 // Binding: which service this window is on, which home's settings it reads, and which Interlink client runs its
 // controls; in the order the rules require, against files written here (a fake Files for what real files cannot show).
@@ -220,9 +220,44 @@ describe("binding, in order", () => {
     // Not connected right now, or the connection changed while it was read: refused, and bound again on the next connection.
     await refusedUnread(home({ settings }), PLAIN, "this window's event stream is not connected right now", 4242, { own: () => undefined, ids: [EVS_A] })
     let n = 0; await refusedUnread(home({ settings }), PLAIN, "this window's connection changed while it was being checked", 4242, { own: () => n++ ? EVS_A2 : EVS_A, ids: [EVS_A, EVS_A2] })
-    // An older host: no own-ID read, or no stream list, and only the PID proves the service.
+  })
+  test("an older window (no own-ID read) binds on the PID with the registration's endpoint checks; a window with the read and a missing or malformed list is unverified: zero settings reads, and the fresh proof refuses", async () => {
+    const settings = { root: resolve(tmp, "isc-root") }
+    // No own-ID read: the PID, then the registration's PID and this window's endpoint, as before the read existed.
     expect(await bind(home({ settings }), realFiles, PLAIN, 4242, undefined)).toMatchObject({ registration: { pid: 4242 } })
-    expect(await bind(home({ settings }), realFiles, PLAIN, 4242, { own: () => EVS_A })).toMatchObject({ registration: { pid: 4242 } })
+    expect(await bind(home({ settings }), realFiles, ATTACHED(), 4242, undefined)).toMatchObject({ endpoint: ATTACH() })
+    await refusedUnread(home({ settings }), PLAIN, "names another service", 9999, undefined)
+    await refusedUnread(home({ url: URL_B, settings }), ATTACHED(), "names another endpoint", 4242, undefined)
+    // The read is there, the PID is the same, but the list is missing or malformed: not proof of an older host.
+    const replying = (reply: object) => ({ client: { server: { info: async () => reply } } }) as any
+    const unlisted = [{ pid: 4242 }, { pid: 4242, experimental: null }, { pid: 4242, experimental: { eventStreamClients: 1 } },
+      { pid: 4242, experimental: { eventStreamIDs: EVS_A } }, { pid: 4242, experimental: { eventStreamIDs: [EVS_A, 7] } }, { pid: 4242, experimental: { eventStreamIDs: { 0: EVS_A } } }]
+    for (const reply of unlisted) {
+      const x = home({ settings }), { f, reads } = spied()
+      const r = await bindHome(replying(reply), undefined, { files: f, env: x.env, argv: PLAIN, main: x.main, ownID: () => EVS_A })
+      expect(r).toEqual({ refused: UNLISTED }); expect(reads).not.toContain(x.settingsFile)
+    }
+    // The same reply with the list holding this window's stream binds: only the list differs.
+    const x = home({ settings })
+    expect(await bindHome(replying({ pid: 4242, experimental: { eventStreamIDs: [EVS_A] } }), undefined, { files: realFiles, env: x.env, argv: PLAIN, main: x.main, ownID: () => EVS_A })).toMatchObject({ registration: { pid: 4242 } })
+    // The fresh proof before an effect refuses the same way.
+    const b = await bind(x, realFiles, PLAIN, 4242, { own: () => EVS_A, ids: [EVS_A] }) as HomeBinding
+    for (const reply of unlisted) await expect(freshBinding({ api: replying(reply), home: () => b, ownStreamID: () => EVS_A })).rejects.toThrow(UNLISTED)
+    expect(await freshBinding({ api: replying({ pid: 4242 }), home: () => b })).toMatchObject({ pid: 4242 }) // an older window: the PID and registration
+  })
+  test("the plugin's client is read at each call, never kept: a client that changes after setup is the one each later proof uses", async () => {
+    const x = home({ settings: { root: resolve(tmp, "isc-root") } })
+    const calls: string[] = []
+    const tracked = (label: string, ids: string[]) => ({ server: { info: async () => { calls.push(label); return { pid: 4242, experimental: { eventStreamIDs: ids } } } } })
+    let current = tracked("old", [EVS_A])
+    const api = { get client() { return current } } as any
+    const b = await bindHome(api, undefined, { files: realFiles, env: x.env, argv: PLAIN, main: x.main, ownID: () => EVS_A }) as HomeBinding
+    expect(calls).toEqual(["old"])
+    current = tracked("new", [EVS_B]) // the host's client now follows a reconnect to a service that does not hold this stream
+    await expect(freshBinding({ api, home: () => b, ownStreamID: () => EVS_A })).rejects.toThrow(RECONNECTED)
+    current = tracked("again", [EVS_A])
+    expect(await freshBinding({ api, home: () => b, ownStreamID: () => EVS_A })).toMatchObject({ pid: 4242 })
+    expect(calls).toEqual(["old", "new", "again"])
   })
   test("an unreadable settings file with a viable bundle present: no client, its reason shown, and no control child can start; a missing file selects the bundle", async () => {
     const launchable = async (x: Home, files: Files) => {
