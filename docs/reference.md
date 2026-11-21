@@ -1,14 +1,16 @@
 # ISC reference
 
 This page covers what the [README](../README.md) leaves out: configuration, identities and
-addressing, output and exit codes, waking, the machine queue, archives and recovery. Every
+addressing, output and exit codes, waking, the machine queue, archives and recovery, and the
+coordination console. Every
 command also has `--help`, and agents learn ISC from the `sub-intersession-coordination` skill
 the plugin registers.
 
 **Contents:** [Configuration](#configuration) · [Jobs, identities and addressing](#jobs-identities-and-addressing) ·
 [Posts, reading and notices](#posts-reading-and-notices) · [Output and exit codes](#output-and-exit-codes) ·
 [Posts from the user](#posts-from-the-user) · [Waking](#waking) ·
-[The machine queue](#the-machine-queue) · [Archives, recovery and limits](#archives-recovery-and-limits)
+[The machine queue](#the-machine-queue) · [Archives, recovery and limits](#archives-recovery-and-limits) ·
+[The coordination console](#the-coordination-console)
 
 ## Configuration
 
@@ -45,6 +47,8 @@ The displayed values are the defaults apart from the explicit root.
   and at least 15 idle minutes at confirmation. When the service cannot be read, or has
   restarted between the two, there is no idle-based release. Enable it only when all writers
   on the root are compatible and host/PID associations are correct.
+- The `console` key holds the coordination console's own settings; ISC's plugin and CLI accept it
+  and ignore it ([The coordination console](#the-coordination-console)).
 - ISC warns about unknown keys, including the former `interlink` setting, which is now
   ignored. Use the types and ranges shown here. Malformed JSONC or a configuration validation
   failure prevents CLI operations from mutating jobs and disables the plugin's
@@ -254,3 +258,86 @@ or close event is already recorded.
 All writers sharing a root must use compatible ISC code; do not downgrade across
 newer record kinds without a compatibility review. ISC's filesystem and process
 observations do not grant authority to stop or clean up another actor's work.
+
+## The coordination console
+
+The console is the package's `./tui` export. acf-opencode's terminal interface loads it in every
+window whose service lists ISC's package directory in its `plugins`; it is not listed separately in
+`cli.json`. A `cli.json` `plugins` entry `"-acf.coordination-console"`, placed after the entries it
+follows, keeps it out of the windows without disabling ISC's plugin; a later explicit entry turns
+it back on.
+
+### What it reads, and how each is proved
+
+A window part loaded this way receives no options, so the console finds each input and proves it
+before using it:
+
+| Input | Where it comes from | Proof |
+|---|---|---|
+| Bun | The window's own runtime | Its executable is named `bun` |
+| ISC's command-line tool | This package's own `src/cli/isc.ts` | The same package, so the same ISC version |
+| The window's service | The first registration, `<state>/opencode/service-local.json`, that records the PID the window's server reports. `<state>` is tried in order: `XDG_STATE_HOME` (or `~/.local/state`); the `state` folder beside `XDG_CONFIG_HOME`; Interlink's viewer hint, `OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME`, in a viewer window it opened | A regular file, not redirected, naming the server's PID. The viewer hint counts only once Interlink, with the client bundled with this window's acf-opencode, classifies that home as a test service it owns; until then nothing in that home is read |
+| ISC's root and the console settings | `<home>/config/opencode/isc.jsonc`, where `<home>` holds that registration's `state` folder | A regular file inside that home by its real path. Missing, or without `root`: the console says `ISC has no root in <file>` and posts nothing |
+| Interlink's client | `console.interlinkV2`, else the client bundled with the acf-opencode checkout the window runs from | A regular file with its `bunfig.toml` beside it. For a test service Interlink owns, a `console.interlinkV2` client must be the one that created it. Without a client, Interrupt session and Stop server are hidden and Details says why |
+
+Each effect takes a fresh proof first: the registration still records the window's server. A
+replacement service with another PID fails it. The console reads its binding once at start and
+again whenever the window reconnects, so a home keeps its `config` and `state` folders side by
+side, and `root` is edited only while that service is stopped.
+
+### Settings
+
+The console's settings are the `console` key of that `isc.jsonc`. ISC's plugin and command-line
+tool accept the key and ignore it. Each invalid value hides only its own feature.
+
+```jsonc
+{
+  "root": "/absolute/path/isc-data",
+  "console": {
+    // Open in new window: the launcher value acf-opencode's installer prints.
+    "launcher": ["/path/to/bun", "--cwd", "/path/to/home/launcher", "--no-env-file", "--no-install",
+                 "/path/to/home/launcher/launcher.ts", "run", "{folder}", "--session", "{session}"],
+    // Optional: another Interlink client instead of the bundled one.
+    "interlinkV2": "/absolute/path/oc-interlink-v2.ts",
+    // Optional: that client is an older one with no bunfig.toml beside it.
+    "interlinkV2Legacy": false
+  }
+}
+```
+
+`launcher` is an argument list, not a command line. `{folder}` and `{session}` each appear once,
+each as a whole argument, and are replaced by the session's folder and ID. `%` is refused anywhere.
+A list run through `cmd.exe` is held to stricter rules: none of `& | < > ^ !` anywhere, and the
+`/c` command's path without spaces or `( ) , = ;`. An unset or malformed value hides the item; the
+console never guesses one. At the click, the service must still have the session.
+
+### Platforms
+
+| | Windows | Linux |
+|---|---|---|
+| Copy | The terminal's clipboard support and the desktop clipboard | The same |
+| Open a job's plan | Its default application | `xdg-open`, in an environment limited to the desktop's variables; not found, an error code and no answer yet are each reported |
+| OpenCode's load line | The service's process tree | The same, from `/proc` |
+| Open in new window | Windows Terminal running the launcher value | No item; Details shows the launcher's command to run in another terminal |
+| Interrupt session | Interlink's client | The same |
+| Stop server | Interlink-owned test services | The same, shown only while this window is the one client attached (below) |
+
+### Stop server on Linux
+
+Stop server is offered only in a window started attach-only (`--server <url>`) while that window's
+own event stream is the only one the service counts: acf-opencode's server info reports the count
+and the streams' IDs, and the window reads its own stream's ID from its connection. A sample is
+used only if the window's ID is the same before and after the server's answer. Each dispatch, the
+first and each acceptance pass, takes a fresh sample; any other result sends nothing and says
+`Not stopped`.
+
+Otherwise Details gives the reason and, for an Interlink-owned test service, the commands to stop
+it from a terminal once every client is closed, with a read-only check to run if the result is
+unclear. After a stop whose outcome is unknown, the console offers neither again for that service:
+only the check, and the advice to ask the agent that owns the test service.
+
+Every Stop server confirmation, on both systems, ends with:
+
+> Its terminals are shut down first. They may close even if the stop then does not finish, and
+> their shutdown may not be confirmed.
+> Work that starts on it from now on may be interrupted or left pending.

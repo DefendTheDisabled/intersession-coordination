@@ -248,6 +248,24 @@ command-line tool finds the job by its `<project>/<job>` address. The post is re
 ordinary unread notices when notices are enabled; a post without `--wake` prompts no one. It lets
 the user tell all the sessions in a job something at once, rather than each in turn.
 
+### The coordination console
+
+ISC's package has a second part, the coordination console, which acf-opencode's terminal
+interface loads in every window whose service lists ISC. It shows the user what the sessions are
+coordinating, inside the window they already use:
+
+- **Jobs**: the sidebar's recent jobs and `/jobs`, a searchable list of open and archived jobs.
+- **A job's page**: its log, the plan and its participants. The user can post there as `user`,
+  mention a participant with `@` and wake one, the same post `isc write --as-user` makes.
+- **Open sessions**: the sessions of this window's service, open in a tab or saved layout or
+  running, with their subagents. Each session's actions are Details, Open in new tab, Open in
+  new window, Interrupt session and Copy session ID.
+- **Stop server**, for a test service Interlink started and owns, never a home's shared service.
+
+Interrupt session and Stop server are acf-opencode's Interlink commands: the console runs them on
+the user's choice in its menu, with Interlink's confirmations, and Interlink rechecks the service
+and performs them. The console registers no tool or command an agent could run.
+
 ## Design choices
 
 - **Files, not a service.** Jobs are plain files under one root directory. ISC adds no daemon,
@@ -267,10 +285,11 @@ the user tell all the sessions in a job something at once, rather than each in t
 - **Trusted and local.** ISC serves one user and cooperating agents on one machine. An identity
   attributes a post; it does not authenticate the poster. ISC is not a multi-user or adversarial
   messaging service.
-- **No control over hosts or workloads.** ISC never starts or stops acf-opencode's service or
-  another agent's work; asking the service to prompt an idle session is the only way it starts a
-  turn, and an uncertain prompt is never resent. Releasing a queue claim does not stop the work it
-  covered.
+- **No control over hosts or workloads.** ISC's plugin and command-line tool never start or stop
+  acf-opencode's service or another agent's work; asking the service to prompt an idle session is
+  the only way they start a turn, and an uncertain prompt is never resent. Releasing a queue claim
+  does not stop the work it covered. The console acts only on the user's own input in its window,
+  and Interrupt session and Stop server are performed by Interlink, not by ISC.
 - **Mechanisms added on evidence.** An earlier design produced about 154 KB of specification,
   including a coordinating agent, for a requirement stated in about twenty lines. It was rejected
   in full, and ISC began with what that requirement needed: the shared plan, the log, notices,
@@ -306,7 +325,9 @@ Reports from people who try ISC in their own work are welcome; see [Contact](#co
 **Tests.** ISC's command-line and unit tests run on Windows and on Linux (Ubuntu 24.04 under WSL2,
 on ext4) with Bun 1.4.4. An earlier 1.0.0 candidate, before the built-in waking client, passed
 529 tests on both with Bun 1.4.2; that result is historical. These checks are separate from the
-native-host install qualification below.
+native-host install qualification below. The coordination console's tests run its code on
+fixtures and, with `ACF_SRC` set ([Development](#development)), against acf-opencode's own Solid
+build, transform and dialogs; they do not test its rendering in a terminal.
 
 ## Requirements and compatibility
 
@@ -323,6 +344,10 @@ native-host install qualification below.
   Git, but recovery snapshots are then unavailable.
 - The operating system's **`tar`** for archive/restore and archive inspection.
   Windows uses `System32/tar.exe`; Linux uses `tar` on `PATH`.
+- **For the coordination console**, nothing more for its views. Copy uses the terminal's clipboard
+  support and, where there is one, the desktop's clipboard. Opening a job's plan uses the default
+  application: on Linux, `xdg-open`. Open in new window needs Windows Terminal and the launcher
+  setting below; on Linux, Details shows the launcher's command to run in another terminal instead.
 
 The native-host install checks used separate configuration, data, state and cache
 folders (`XDG_*`), as acf-opencode's first-run guide describes, and a scripted local
@@ -345,8 +370,11 @@ git checkout v1.0.0
 bun install --frozen-lockfile
 ```
 
-The last command is needed only to run ISC's checks: the plugin and CLI themselves
-import only package-local code and runtime built-ins.
+The last command is needed only to run ISC's checks. The plugin and CLI import only
+package-local code and runtime built-ins. The console also imports the modules acf-opencode's
+terminal interface provides to plugins (OpenTUI, Solid and its plugin API), and carries one piece
+of third-party code, fuzzysort 3.1.0, vendored under `src/tui/vendor` (see
+[THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)); nothing is installed for it.
 
 1. **Preseed `isc.jsonc` with an explicit absolute shared root** before enabling the plugin.
    ISC reads `$XDG_CONFIG_HOME/opencode/isc.jsonc`, or `~/.config/opencode/isc.jsonc` when
@@ -364,8 +392,11 @@ import only package-local code and runtime built-ins.
    [reference](docs/reference.md#configuration).
 2. Add the **package directory**, not a TypeScript file, to the `plugins` list in
    acf-opencode's global configuration file, `opencode.json` or `opencode.jsonc` in its
-   configuration directory (by default the same directory as `isc.jsonc`), so that every
-   project's sessions load the plugin. Merge this entry with the plugins you already use:
+   configuration directory (by default the same directory as `isc.jsonc`; acf-opencode's
+   `acf-update status` prints it, and its `acf/config/opencode.example.jsonc` is the file to start
+   from), so that every project's sessions load the plugin and every window gets the console.
+   Not a project's own `opencode.json`: then only that project's windows would. Merge this entry
+   with the plugins you already use:
 
    ```jsonc
    {
@@ -376,7 +407,11 @@ import only package-local code and runtime built-ins.
 
    On Windows an entry such as `"C:/tools/intersession-coordination"` is an
    absolute directory path. The package's `package.json` names the plugin's entry
-   file, so the directory is enough.
+   file and the console's (`./tui`), so the directory is enough. Do not also list ISC in the
+   terminal interface's `cli.json`: the console is loaded from this entry. It follows the plugin:
+   if the plugin fails to load, the window shows acf-opencode's "Plugin failed" notice and no
+   console. To leave the console out of the windows, add `"-acf.coordination-console"` as the
+   last entry of `cli.json`'s `plugins` list; that does not disable the plugin.
 3. **Do not copy the skill into the config skills directory.** The plugin
    registers `sub-intersession-coordination` natively from its own template.
    A skill with the same ID in acf-opencode's configured skills directory
@@ -389,6 +424,11 @@ import only package-local code and runtime built-ins.
    host's skill list.
 5. If this home was built from a copy of another home's data, or must not join another home's
    jobs, give it its own absolute `root` in step 1 ([Waking](#waking)).
+6. **For Open in new window**, copy the launcher value acf-opencode's installer prints into
+   `isc.jsonc` as `console.launcher` ([reference](docs/reference.md#the-coordination-console)).
+   Without it, the console works and that item is hidden. The console reads the `isc.jsonc` of the
+   home whose service it is on, in a home that keeps its `config` and `state` folders side by
+   side, as acf-opencode's first-run layout does; edit `root` only while that service is stopped.
 
 On valid configuration, the plugin supplies these values to the shells that agents
 run commands in, through acf-opencode's shell hook:
@@ -495,7 +535,9 @@ configuration keys, the format of job archives, how the command-line tool finds 
 ([Waking](#waking)) and the shell variables the plugin exports (`ISC_ROOT`, `ISC_CLI`,
 `ISC_HOST_PID`) are not yet covered by that promise and may change in a minor release. The
 `ISC_SESSION` variable, kept from ISC's support for ACF's earlier OpenCode 1 build, is
-deprecated; the former `interlink` setting is ignored with a warning.
+deprecated; the former `interlink` setting is ignored with a warning. The coordination console's
+screens, menus, wording, command IDs, its `console` settings and its opt-out entry are not covered
+either.
 
 ## Development
 
@@ -509,6 +551,14 @@ Tests use isolated fixtures. The plugin's adapter to acf-opencode carries minima
 local type definitions of the host fields it consumes and does not require a host
 SDK package. Those types and unit tests are not a substitute for qualification
 against the exact acf-opencode release named above.
+
+The console's host-coupled tests and typecheck need an acf-opencode source checkout with its
+packages installed. Name it in `ACF_SRC`; without it those tests are skipped:
+
+```sh
+ACF_SRC=/path/to/acf-opencode bun test
+ACF_SRC=/path/to/acf-opencode bun run typecheck:host
+```
 
 ## Contact
 
