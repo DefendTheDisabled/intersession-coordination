@@ -14,14 +14,14 @@
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fail, internal } from "./errors.js";
 import { run } from "./exec.js";
 import { isValidJobId, isValidProject, tsToInstant } from "./model.js";
 import { archiveDirOf, archivePathOf, checkLiveJob } from "./paths.js";
 import { type JobState, isTerminal, replay, replayFile, unreadFor } from "./replay.js";
-import { type Warn, isPositivelyDead, stillMine, withJobLock } from "./store.js";
+import { type Warn, stillMine, withJobLock } from "./store.js";
 
 /**
  * Resolved absolutely on win32 rather than through PATH, because the exclusion semantics
@@ -472,13 +472,13 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
   const badLink = await unsafeLinks(archivePath, id);
   if (badLink) throw fail("VALIDATION", `${archivePath} is unsafe to extract: ${badLink}`, { archive: archivePath });
 
-  // --- 2. Refuse an existing destination; clear crashed restores' leftovers ---
+  // --- 2. Refuse an existing destination; name crashed restores' leftovers ---
   const dest = join(namespace, id);
   const occupied = () =>
     fail("VALIDATION", `the live destination ${dest} already exists; restore never overwrites or merges a live job`, { job: dest });
-  if (await pathExists(dest)) throw occupied();
+  if (await destinationPresent(dest)) throw occupied();
   const archiveDir = dirname(archivePath);
-  await clearInterruptedRestores(archiveDir, id, warn);
+  await reportInterruptedRestores(archiveDir, id, warn);
 
   // --- 3. Extract into a hidden temporary inside `_archive` (CP-int-015 Part R) ---
   // Job enumeration never looks inside `_archive`, so readers see either no job or the
@@ -511,11 +511,11 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
     // --- 5. Publish in one rename, never over an existing destination ---------
     // A concurrent restorer that renamed first leaves a nonempty destination, which a
     // directory rename refuses on every supported OS; the loser reports it as occupied.
-    if (await pathExists(dest)) throw occupied();
+    if (await destinationPresent(dest)) throw occupied();
     try {
       await rename(staged, dest);
     } catch (err) {
-      if (await pathExists(dest)) throw occupied();
+      if (await destinationPresent(dest)) throw occupied();
       throw internal(`moving the restored job into place at ${dest}; the archive is retained and nothing was restored`, err);
     }
   } finally {
@@ -530,19 +530,33 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
 }
 
 /**
- * A restore killed mid-extraction leaves only its temporary. The next restore of the same
- * job removes such leftovers, but only those whose recorded process is positively gone
- * (the lock-owner test, §7.1): a live restorer's temporary is never touched.
+ * The live destination is present unless `lstat` positively finds nothing there: a
+ * dangling link or junction occupies the name, and trouble inspecting it is not absence.
  */
-async function clearInterruptedRestores(archiveDir: string, id: string, warn: Warn): Promise<void> {
-  const pattern = new RegExp(`^\\.${id}\\.isc-tmp-restore-([1-9][0-9]{0,15})-[0-9a-f]+$`);
+async function destinationPresent(dest: string): Promise<boolean> {
+  try {
+    await lstat(dest);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return false;
+    throw internal(`inspecting the live destination ${dest}; the archive is retained and nothing was restored`, err);
+  }
+}
+
+/**
+ * A restore killed mid-extraction leaves only its hidden temporary, which no job or archive
+ * enumeration reads and which never blocks a later restore. ISC does not remove another
+ * run's temporary: a process number cannot show that its restorer (perhaps in another PID
+ * namespace on a shared root) or that restorer's extractor has stopped writing. Restore
+ * names each leftover so its owner can remove it once no restore of the job is running.
+ */
+async function reportInterruptedRestores(archiveDir: string, id: string, warn: Warn): Promise<void> {
+  const pattern = new RegExp(`^\\.${id}\\.isc-tmp-restore-[1-9][0-9]{0,15}-[0-9a-f]+$`);
   let entries;
   try { entries = await readdir(archiveDir, { withFileTypes: true }); } catch { return; }
   for (const entry of entries) {
-    const match = pattern.exec(entry.name);
-    if (!match || !entry.isDirectory() || !isPositivelyDead(Number(match[1]))) continue;
-    const leftover = join(archiveDir, entry.name);
-    await rm(leftover, { recursive: true, force: true }).catch(() =>
-      warn(`isc: could not remove ${leftover}, left by an interrupted restore; remove it by hand`));
+    if (!pattern.test(entry.name) || !entry.isDirectory()) continue;
+    warn(`isc: ${join(archiveDir, entry.name)} was left by an interrupted restore of ${id}; ISC ignores it. Remove it by hand once no restore of ${id} is running.`);
   }
 }

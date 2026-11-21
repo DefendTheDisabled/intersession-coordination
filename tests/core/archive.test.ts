@@ -451,11 +451,13 @@ describe("restore staging (CP-int-015 Part R)", () => {
     expect(await restoreJob(dir, noop)).toBe(dir);
   });
 
-  test("a crashed restore's leftover is invisible to job listing and cleared by the next restore; a live one is kept", async () => {
+  test("a crashed restore's leftover is invisible to job listing, never removed by another restore, and named to its owner", async () => {
     const root = await newRoot();
     const dir = await makeJob(root, terminalLog(5));
     await archiveJob(dir, 1, noop);
     const archiveDir = join(root, "proj", "_archive");
+    // A locally absent PID may be a live restorer in another PID namespace on a shared root,
+    // or a dead restorer whose extractor still writes: neither leftover is ISC's to delete.
     const dead = join(archiveDir, `.job-a.isc-tmp-restore-${await deadPid()}-0a1b2c`);
     const live = join(archiveDir, `.job-a.isc-tmp-restore-${process.pid}-3d4e5f`);
     for (const t of [dead, live]) {
@@ -466,13 +468,15 @@ describe("restore staging (CP-int-015 Part R)", () => {
     const { enumerateJobDirs } = await import("../../src/core/paths.js");
     expect(await enumerateJobDirs(root, collect(logs))).toEqual([]);
     expect(logs).toEqual([]);
-    expect(await restoreJob(dir, noop)).toBe(dir);
-    expect(await exists(dead)).toBe(false);
-    expect(await exists(live)).toBe(true); // its process is alive: never touched
+    expect(await restoreJob(dir, collect(logs))).toBe(dir);
+    expect(await exists(join(dead, "job-a", "events.jsonl"))).toBe(true);
+    expect(await exists(join(live, "job-a", "events.jsonl"))).toBe(true);
+    expect(logs.filter((l) => l.includes(dead) && /interrupted restore of job-a; ISC ignores it\. Remove it by hand once no restore of job-a is running/.test(l))).toHaveLength(1);
+    expect(logs.filter((l) => l.includes(live))).toHaveLength(1);
     expect((await checkLiveJob(dir)).ok).toBe(true);
   });
 
-  test("a restore killed mid-extraction never leaves a visible partial job; the rerun completes", async () => {
+  test("a restore killed during extraction, before publication, leaves no visible job; the rerun completes", async () => {
     const root = await newRoot();
     const dir = await makeJob(root, terminalLog(5));
     const { randomBytes } = await import("node:crypto");
@@ -483,24 +487,50 @@ describe("restore staging (CP-int-015 Part R)", () => {
       `const { restoreJob } = await import(${JSON.stringify(join(import.meta.dir, "../../src/core/archive.ts"))}); await restoreJob(${JSON.stringify(dir)}, () => {});`],
       { stdio: "ignore" });
     const staging = new RegExp(`^\\.job-a\\.isc-tmp-restore-${child.pid}-`);
-    let caught = false;
-    for (const until = Date.now() + 20_000; Date.now() < until && !caught;) {
+    let killedTemp: string | undefined, stagedAtKill = -1;
+    for (const until = Date.now() + 20_000; Date.now() < until && !killedTemp;) {
       const temp = (await readdir(archiveDir)).find((n) => staging.test(n));
-      if (temp && (await exists(join(archiveDir, temp, "job-a")))) { child.kill("SIGKILL"); caught = true; }
-      else if (child.exitCode !== null) break;
+      const tree = temp && join(archiveDir, temp, "job-a");
+      const names = tree ? await readdir(tree).catch(() => undefined) : undefined;
+      // Kill only while extraction is visibly incomplete, so publication cannot yet have happened.
+      if (names && names.filter((n) => n.endsWith(".bin")).length < 6 && !(await exists(dir))) {
+        stagedAtKill = names.length;
+        child.kill("SIGKILL");
+        killedTemp = join(archiveDir, temp!);
+      } else if (child.exitCode !== null) break;
       else await new Promise((r) => setTimeout(r, 2));
     }
     await new Promise((r) => (child.exitCode !== null || child.signalCode !== null ? r(null) : child.on("exit", r)));
-    // Whatever the timing: either no job at all, or the whole verified job.
-    if (await exists(dir)) expect((await checkLiveJob(dir)).ok).toBe(true);
-    else {
-      await new Promise((r) => setTimeout(r, 150)); // let the OS retire the killed PID
-      expect(await restoreJob(dir, noop)).toBe(dir);
-      expect((await checkLiveJob(dir)).ok).toBe(true);
-      expect(await readdir(archiveDir)).toEqual(["job-a.tar.gz"]); // the killed run's temporary is cleared
-    }
-    expect(caught).toBe(true); // the interruption actually landed during extraction
+    expect(killedTemp).toBeDefined(); // the interruption landed during extraction
+    expect(stagedAtKill).toBeGreaterThanOrEqual(0);
+    expect(await exists(dir)).toBe(false); // killed before publication: no job at all
+    const logs: string[] = [];
+    expect(await restoreJob(dir, collect(logs))).toBe(dir);
+    expect((await checkLiveJob(dir)).ok).toBe(true);
+    expect(await exists(killedTemp!)).toBe(true); // hidden and kept, not deleted on a PID's say-so
+    expect(logs.some((l) => l.includes(killedTemp!))).toBe(true);
   }, 60_000);
+
+  test("anything already at the destination, even a dangling link, is VALIDATION and is left alone", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, terminalLog(5));
+    await archiveJob(dir, 1, noop);
+    await writeFile(dir, "a file", "utf8");
+    const file = await restoreJob(dir, noop).catch((e) => e);
+    expect((file as IscError).code).toBe("VALIDATION");
+    expect((file as IscError).message).toMatch(/already exists/);
+    expect(await readFile(dir, "utf8")).toBe("a file");
+    await rm(dir);
+    const { lstat, symlink } = await import("node:fs/promises");
+    // A junction needs no privilege on Windows; both kinds dangle, so `stat` cannot see them.
+    await symlink(join(root, "missing-target"), dir, process.platform === "win32" ? "junction" : "dir");
+    const link = await restoreJob(dir, noop).catch((e) => e);
+    expect((link as IscError).code).toBe("VALIDATION");
+    expect((link as IscError).message).toMatch(/already exists/);
+    expect((await lstat(dir)).isSymbolicLink()).toBe(true);
+    expect(await exists(join(root, "missing-target"))).toBe(false);
+    expect(await readdir(join(root, "proj", "_archive"))).toEqual(["job-a.tar.gz"]);
+  });
 
   test("a reader polling during a successful restore sees no job, then the whole job, never part of it", async () => {
     const root = await newRoot();
