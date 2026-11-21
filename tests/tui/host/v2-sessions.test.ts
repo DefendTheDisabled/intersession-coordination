@@ -171,6 +171,9 @@ type Proc = { platform: string; argv: string[]; execPath: string; env: Record<st
 /** The platform an action test runs as, never the machine's: Windows unless a test names another. */
 const WINDOWS: Proc = { platform: "win32", argv: ["bun", "src/index.ts"], execPath: "C:/bun/bun.exe", env: {} }
 /** The bound home an action runs under: revision 1, attach-only unless a test says otherwise. */
+/** Stand-ins for shared.tsx's Stamp helpers, with the same rules: a root item needs the root's epoch, a binding item the binding's revision. */
+const stamps = { STALE: "This menu is out of date; open it again", stampOf: (c: any) => ({ rev: c.home()?.rev ?? null, root: c.rootKey() }),
+  isStale: (c: any, s: any, scope: string) => scope === "root" ? c.rootKey() !== s.root : (c.home()?.rev ?? null) !== s.rev }
 const boundHome = (over: Record<string, unknown> = {}) => ({ key: "k1", rev: 1, endpoint: { mode: "attach", url: "http://127.0.0.1:28920" }, settings: { root: null }, client: {}, clientMissing: null, launcher: "not configured", ...over })
 function actionFixture(text = actionText, proc: Proc = WINDOWS) {
   const posted: any[] = [], toast: any[] = [], nav: any[] = [], tabs: any[] = [], copied: any[] = [], notes: any[] = [], menus: any[] = [], inserted: string[] = []
@@ -179,11 +182,11 @@ function actionFixture(text = actionText, proc: Proc = WINDOWS) {
   const client = { session: { get: async (q: { sessionID: string }, _o: unknown) => { gets.push(q.sessionID); if (c.getFailure) throw c.getFailure; return { id: q.sessionID } } } }
   const c: any = { api: { client, renderer: { widthMethod: "unicode", clearSelection() {} }, ui: { dialog: { clear() {}, select: async (o: any) => { menus.push(o); return undefined } }, router: { current: () => ({ type: "home" }) },
     tabs: { enabled: () => c.tabsOn ?? true, list: () => c.tabList ?? [] } } }, drafts: new Map(), wakes: new Set(), stopping: new Set(), stopPending: new Set(), stopUnknown: new Set(), interrupting: new Set(), opening: new Set(), launcher: () => "not configured", binding: () => null,
-    bound: boundHome(), home: () => c.bound,
+    bound: boundHome(), home: () => c.bound, root: 0, rootKey: () => c.root,
     stopGate: () => c.gate, setStopGate: (g: any) => { c.gate = g }, ownStreamID: undefined, service: () => ({ kind: "shared" }), serviceOutcome: () => null, setServiceOutcome: (s: string) => { c.serviceOutcome = () => s }, notes: () => new Map(), note: (...args: any[]) => notes.push(args), closeMenu() {}, touchDrafts() {}, runner() {} }
   let answer: any = { kind: "sent", seq: 1, recipients: 1, wakes: [{ reached: true, text: "woke root" }] }, launched: any = { kind: "handed-off" }
-  const f = compile(text, ["sessionItems", "participantItems", "showActions", "showSessionDetails", "mention", "wake", "stopServer", "serverItems", "stopDetails", "interruptSession", "interruptNotice", "openWindow"], { USER, folderRefusal, nativeRows: native.nativeRows, nativeTree: native.nativeTree, rootOf: native.rootOf, validSession: native.validSession, sessionGone: native.sessionGone, ...service, ...gate, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, STOP_NOT_STOPPED, STOP_UNCONFIRMED, interruptConfirm, INTERRUPT_TOAST,
-    existsSync: () => false, join, openInDefaultApp: async () => ({ ok: true }), process: proc, revOf: (h: any) => h?.rev ?? null, goToSession: async (_c: any, id: string) => { nav.push(id) }, fire: (fn: any) => void fn(),
+  const f = compile(text, ["sessionItems", "participantItems", "chooseParticipant", "showActions", "showSessionDetails", "mention", "wake", "stopServer", "serverItems", "stopDetails", "interruptSession", "interruptNotice", "openWindow"], { USER, folderRefusal, nativeRows: native.nativeRows, nativeTree: native.nativeTree, rootOf: native.rootOf, validSession: native.validSession, sessionGone: native.sessionGone, ...service, ...gate, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, STOP_NOT_STOPPED, STOP_UNCONFIRMED, interruptConfirm, INTERRUPT_TOAST,
+    existsSync: () => false, join, openInDefaultApp: async () => ({ ok: true }), process: proc, revOf: (h: any) => h?.rev ?? null, ...stamps, goToSession: async (_c: any, id: string) => { nav.push(id) }, fire: (fn: any) => void fn(),
     launchWindow: async (...args: any[]) => { launches.push(args); if (launched instanceof Error) throw launched; return await launched },
     copyWith: async (_clipboard: unknown, value: string) => { copied.push(value); return { ok: true } }, showToast: (_api: any, t: any) => toast.push(t), showCursorMenu: (_c: any, at: any, items: any) => menus.push({ at, items }), copyRoute: (r: any) => r,
     navigate: (_api: any, name: string, data: any) => nav.push({ name, data }), openInTab: (_api: any, name: string, data: any) => tabs.push({ name, data }), ROUTES: { session: "details", job: "job" }, offsets: () => ({ offsetWidth }), postAsUser: async (...args: any[]) => { posted.push(args); return await answer }, oneToast, postToasts,
@@ -316,6 +319,45 @@ test("Participant Actions: explicit Wake/Mention only in open jobs, user exclude
   const readonly = mutate(actionText, 'view.source === "live" && view.job.status === "open"', "true"); expect(() => check(readonly)).toThrow()
   const human = mutate(actionText, "if (by === USER) return []", "if (false) return []"); expect(() => check(human)).toThrow()
 })
+test("an item, menu or dialog left open across a new root or a rebind does nothing but say it is out of date, and is never aimed at the new one; controls act once; four mutations killed by assertion", async () => {
+  const launcher = { argv: ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-File", "C:\\h\\launch\\Start-Daily.ps1", "-OcHome", "C:\\h", "-Verb", "open", "-Project", "{folder}", "-OpenSession", "{session}"],
+    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false }, session = s("ses_a")
+  const bound = { stateHome: "C:/h/state", file: "C:\\H\\state\\opencode\\service-local.json", pid: 7, nativeID: "native_a" }
+  const by = "Builder-GPT@demo:ses_a", STALE = stamps.STALE
+  const check = async (text: string) => {
+    // Root A's participant menu; then root B, which has a job with the same ID. Neither Wake nor Mention reaches B.
+    const a = actionFixture(text), items = a.f.participantItems(a.c, "demo/job", by, view)
+    a.c.root = 1
+    items.find((i: any) => i.id === "wake").run(); items.find((i: any) => i.id === "mention").run()
+    await settle(() => a.toast.length === 2)
+    expect(a.posted).toEqual([]); expect(a.c.drafts.size).toBe(0); expect(a.toast.map((t: any) => t.message)).toEqual([STALE, STALE])
+    // Control: under its own root the same item posts once, naming that root for the runner's own check.
+    const b = actionFixture(text); b.f.participantItems(b.c, "demo/job", by, view).find((i: any) => i.id === "wake").run()
+    await settle(() => b.posted.length === 1); expect(b.posted[0][4]).toMatchObject({ wake: [by], expect: { root: 0 } })
+    // The host's participant list stays open across the new root; the choice made in it then shows no actions.
+    const d = actionFixture(text); d.c.api.ui.dialog.select = async (o: any) => { d.menus.push(o); d.c.root = 1; return by }
+    const listed = { ...view, participants: [{ by }] }
+    d.f.chooseParticipant(d.c, "demo/job", listed); await settle(() => d.toast.length === 1)
+    expect(d.menus.length).toBe(1); expect(d.toast[0].message).toBe(STALE)
+    const e = actionFixture(text); e.c.api.ui.dialog.select = async (o: any) => { e.menus.push(o); return e.menus.length === 1 ? by : undefined }
+    e.f.chooseParticipant(e.c, "demo/job", listed); await settle(() => e.menus.length === 2); expect(e.toast).toEqual([]) // control: the actions are shown
+    // A same-registration rebind removed the launcher while its old menu was open: nothing is launched.
+    const w = actionFixture(text); w.c.launcher = () => launcher; w.c.setBinding(bound)
+    const open = w.f.sessionItems(w.c, { id: "ses_a", resolved: true, session }).find((i: any) => i.id === "new-window")
+    w.c.bound = boundHome({ rev: 2 }); w.c.launcher = () => "this home has no launcher"
+    open.run(); for (let i = 0; i < 12; i++) await Promise.resolve()
+    expect(w.launches).toEqual([]); expect(w.toast.at(-1).message).toBe(STALE)
+    // Open in new window itself refuses a revision that is not current, whatever item called it.
+    await w.f.openWindow(w.c, launcher, bound, "ses_a", "C:/fixture/demo", 1); expect(w.launches).toEqual([]); expect(w.notes.at(-1)).toEqual(["ses_a", "not opened: this window's binding changed"])
+    // Interrupt session and Stop server likewise refuse the revision their item was built under, before any dialog.
+    const x = actionFixture(text); x.c.setBinding(bound); let runs = 0; x.c.runner = async () => { runs++; return result({}) }
+    await x.f.interruptSession(x.c, "ses_a", bound, undefined, 0); await x.f.stopServer(x.c, ownedL, 0); expect(runs).toBe(0); expect(x.menus).toEqual([])
+  }
+  await check(actionText)
+  for (const [from, to] of [['if (isStale(c, stamp, scope)) return toast(c, STALE, "info"); act()', "act()"], ['if (isStale(c, stamp, "root")) return toast(c, STALE, "info")\n    showParticipantActions', "showParticipantActions"],
+    ["wake: [by], expect: { root } })", "wake: [by] })"], ['const current = () => revOf(c.home()) === rev\n  if (!current()) {', 'const current = () => revOf(c.home()) === rev\n  if (false) {']] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
+})
 test("Mention preserves Unicode offsets and live cursor insertion, never sends/wakes, and returns to the job page in place (a tab follows, none opens); three mutations killed", () => {
   const check = (text: string) => {
     const a = actionFixture(text), by = "Builder-GPT@demo:ses_a", before = "漢字 👩‍💻"
@@ -344,14 +386,14 @@ test("Details stays an in-place page that returns to the page it came from, and 
 test("Wake posts visibly and explicitly, unknown is retained without retry and concurrent clicks are coalesced; two mutations killed", async () => {
   const check = async (text: string) => {
     const a = actionFixture(text), by = "Builder-GPT@demo:ses_a"
-    await a.f.wake(a.c, "demo/job", by); expect(a.posted[0].slice(1, 4)).toEqual(["demo/job", `@${by}`, [by]]); expect(a.posted[0][4].wake).toEqual([by]); expect(a.toast).toEqual([])
-    a.answer({ kind: "unknown", reason: "uncertain wire" }); await a.f.wake(a.c, "demo/job", by); expect(a.posted.length).toBe(2); expect(a.notes).toContainEqual(["ses_a", "uncertain wire"]); expect(a.toast[0].message).not.toContain("wire")
-    let done!: (v: any) => void; a.answer(new Promise((r) => { done = r })); const first = a.f.wake(a.c, "demo/job", by); await a.f.wake(a.c, "demo/job", by); expect(a.posted.length).toBe(3); done({ kind: "sent", seq: 2, wakes: [] }); await first
+    await a.f.wake(a.c, "demo/job", by, 0); expect(a.posted[0].slice(1, 4)).toEqual(["demo/job", `@${by}`, [by]]); expect(a.posted[0][4]).toMatchObject({ wake: [by], expect: { root: 0 } }); expect(a.toast).toEqual([])
+    a.answer({ kind: "unknown", reason: "uncertain wire" }); await a.f.wake(a.c, "demo/job", by, 0); expect(a.posted.length).toBe(2); expect(a.notes).toContainEqual(["ses_a", "uncertain wire"]); expect(a.toast[0].message).not.toContain("wire")
+    let done!: (v: any) => void; a.answer(new Promise((r) => { done = r })); const first = a.f.wake(a.c, "demo/job", by, 0); await a.f.wake(a.c, "demo/job", by, 0); expect(a.posted.length).toBe(3); done({ kind: "sent", seq: 2, wakes: [] }); await first
   }
   await check(actionText)
-  const implicit = mutate(actionText, "{ wake: [by] }", "{ wake: [] }"); await expect(check(implicit)).rejects.toThrow()
+  const implicit = mutate(actionText, "{ wake: [by], expect: { root } }", "{ wake: [], expect: { root } }"); await expect(check(implicit)).rejects.toThrow()
   const checkConcurrent = async (text: string) => {
-    const a = actionFixture(text); let done!: (v: any) => void; a.answer(new Promise((r) => { done = r })); const calls = [a.f.wake(a.c, "demo/job", "Builder-GPT@demo:ses_a"), a.f.wake(a.c, "demo/job", "Builder-GPT@demo:ses_a")]
+    const a = actionFixture(text); let done!: (v: any) => void; a.answer(new Promise((r) => { done = r })); const calls = [a.f.wake(a.c, "demo/job", "Builder-GPT@demo:ses_a", 0), a.f.wake(a.c, "demo/job", "Builder-GPT@demo:ses_a", 0)]
     const count = a.posted.length; done({ kind: "sent", seq: 1, wakes: [] }); await Promise.all(calls); expect(count).toBe(1)
   }
   await checkConcurrent(actionText); const duplicate = mutate(actionText, "if (c.wakes.has(key))", "if (false)"); await expect(checkConcurrent(duplicate)).rejects.toThrow()
@@ -449,11 +491,11 @@ test("Stop server uses captured home/instance/generation, exact accepted reports
     const a = actionFixture(text), calls: any[] = []; a.c.setService(owned)
     const base = { home: owned.home, instanceId: owned.instance, generation: owned.generation, nativeID: owned.nativeID, ptyShutdownUnconfirmed: false }, report = { dependencies: [], active: ["one%00ses_a%00running"], incomplete: [] }
     a.c.runner = async (r: any) => { calls.push(r); return result(calls.length === 1 ? { ...base, retired: false, state: "listening", refusal: "exact current acceptance required; stale/missing items refuse", report } : { ...base, retired: true, state: "released" }) }
-    await a.f.stopServer(a.c, owned); expect(calls.length).toBe(2); expect(calls[1]).toMatchObject({ home: owned.home, instance: owned.instance, generation: owned.generation, accepted: report }); expect(calls[1].owner).toBeUndefined(); expect(a.menus[0].message).toBe(stopMessage("Some sessions on it could not be checked.")); expect(a.menus[1].message).toBe(stopMessage("1 session is running on it."))
-    const changed = actionFixture(text); changed.c.setService({ ...owned, generation: "gen_other" }); let changes = 0; changed.c.runner = async () => { changes++; return result({}) }; await changed.f.stopServer(changed.c, owned); expect(changes).toBe(0)
-    const unknown = actionFixture(text); unknown.c.setService(owned); let unknownCalls = 0; unknown.c.runner = async () => { unknownCalls++; return result({ ...base, state: "stopping", retired: false, stoppingKept: true }) }; await unknown.f.stopServer(unknown.c, owned)
+    await a.f.stopServer(a.c, owned, 1); expect(calls.length).toBe(2); expect(calls[1]).toMatchObject({ home: owned.home, instance: owned.instance, generation: owned.generation, accepted: report }); expect(calls[1].owner).toBeUndefined(); expect(a.menus[0].message).toBe(stopMessage("Some sessions on it could not be checked.")); expect(a.menus[1].message).toBe(stopMessage("1 session is running on it."))
+    const changed = actionFixture(text); changed.c.setService({ ...owned, generation: "gen_other" }); let changes = 0; changed.c.runner = async () => { changes++; return result({}) }; await changed.f.stopServer(changed.c, owned, 1); expect(changes).toBe(0)
+    const unknown = actionFixture(text); unknown.c.setService(owned); let unknownCalls = 0; unknown.c.runner = async () => { unknownCalls++; return result({ ...base, state: "stopping", retired: false, stoppingKept: true }) }; await unknown.f.stopServer(unknown.c, owned, 1)
     unknown.c.setService(owned) // A later positive address read alone does not reconcile the earlier uncertain retirement.
-    await unknown.f.stopServer(unknown.c, owned); expect(unknownCalls).toBe(1); expect(unknown.c.stopUnknown.has(service.serviceKey(owned))).toBe(true)
+    await unknown.f.stopServer(unknown.c, owned, 1); expect(unknownCalls).toBe(1); expect(unknown.c.stopUnknown.has(service.serviceKey(owned))).toBe(true)
     const shared = actionFixture(text); expect(shared.f.serverItems(shared.c)).toEqual([])
   }
   await check(actionText)
@@ -476,8 +518,8 @@ test("Interrupt is Running-only with a bound selected service; mapping is exactl
 test("Interrupt preflight rejects PID/file drift before any command/POST; unknown dispatch never retries; two mutations killed", async () => {
   const receipt = { session: "ses_a", route: null, address: { serviceFile: binding.file, nativeID: binding.nativeID, url: binding.url }, before: { status: "busy", active: true, subtreeBusy: 1 }, after: null, native: null, outcome: "unknown", reason: "lost answer" }
   const check = async (text: string) => {
-    const mismatch = actionFixture(text); mismatch.c.setBinding({ ...binding, pid: 999 }); let posts = 0; mismatch.c.runner = async () => { posts++; return result(receipt, false) }; await mismatch.f.interruptSession(mismatch.c, "ses_a", binding); expect(posts).toBe(0)
-    const a = actionFixture(text); a.c.setBinding(binding); const calls: any[] = []; a.c.runner = async (r: any) => { calls.push(r); return result(receipt, false) }; await a.f.interruptSession(a.c, "ses_a", binding)
+    const mismatch = actionFixture(text); mismatch.c.setBinding({ ...binding, pid: 999 }); let posts = 0; mismatch.c.runner = async () => { posts++; return result(receipt, false) }; await mismatch.f.interruptSession(mismatch.c, "ses_a", binding, undefined, 1); expect(posts).toBe(0)
+    const a = actionFixture(text); a.c.setBinding(binding); const calls: any[] = []; a.c.runner = async (r: any) => { calls.push(r); return result(receipt, false) }; await a.f.interruptSession(a.c, "ses_a", binding, undefined, 1)
     expect(calls).toEqual([{ tool: "interlink-v2", op: "interrupt", serviceFile: binding.file, session: "ses_a" }]); expect(a.toast.at(-1)).toEqual(INTERRUPT_TOAST.unknown)
   }
   await check(actionText)
@@ -507,11 +549,11 @@ test("Stop Confirm1 precedes every effect, cancel is inert, counted sessions avo
     const a = actionFixture(text); a.c.setService(owned); let calls = 0
     a.c.runner = async () => { calls++; return result({ error: "generation/version/retirement state changed" }, false) }
     a.c.api.ui.dialog.confirm = async (q: any) => { a.menus.push(q); return false }
-    await a.f.stopServer(a.c, owned); expect(calls).toBe(0); expect(a.menus.length).toBe(1)
+    await a.f.stopServer(a.c, owned, 1); expect(calls).toBe(0); expect(a.menus.length).toBe(1)
     const b = actionFixture(text); b.c.setService(owned); b.c.openRead = { active: new Set(["ses_a"]) }; const accepted = { dependencies: [], active: [encodeURIComponent("C:/p\0ses_a\0running")], incomplete: [] }, base = { home: owned.home, instanceId: owned.instance, generation: owned.generation, nativeID: owned.nativeID, ptyShutdownUnconfirmed: false }; let n = 0
     b.c.runner = async () => result(++n === 1 ? { ...base, retired: false, state: "listening", refusal: "exact current acceptance required; stale/missing items refuse", report: accepted } : { ...base, retired: true, state: "released" })
-    await b.f.stopServer(b.c, owned); expect(n).toBe(2); expect(b.menus.map((m) => m.message)).toEqual([stopMessage("1 running session will be interrupted.")])
-    const failed = actionFixture(text); failed.c.setService(owned); failed.c.preflightFailure = true; await failed.f.stopServer(failed.c, owned); expect(failed.c.stopUnknown.size).toBe(0); expect(failed.toast.at(-1).message).toBe("Not stopped")
+    await b.f.stopServer(b.c, owned, 1); expect(n).toBe(2); expect(b.menus.map((m) => m.message)).toEqual([stopMessage("1 running session will be interrupted.")])
+    const failed = actionFixture(text); failed.c.setService(owned); failed.c.preflightFailure = true; await failed.f.stopServer(failed.c, owned, 1); expect(failed.c.stopUnknown.size).toBe(0); expect(failed.toast.at(-1).message).toBe("Not stopped")
   }
   await check(actionText)
   const noConfirm = mutate(actionText, 'if (!await c.api.ui.dialog.confirm({ title: `Stop server ${p}?`, message: stopMessage(counted', 'if (false && !await c.api.ui.dialog.confirm({ title: `Stop server ${p}?`, message: stopMessage(counted'); await expect(check(noConfirm)).rejects.toThrow()
@@ -522,7 +564,7 @@ test("a changed later in-use report always asks Confirm2 again, including previo
   const check = async (text: string) => {
     const a = actionFixture(text); a.c.setService(owned); a.c.openRead = { active: new Set(["ses_a"]) }; const active = [encodeURIComponent("C:/p\0ses_a\0running")], base = { home: owned.home, instanceId: owned.instance, generation: owned.generation, nativeID: owned.nativeID, ptyShutdownUnconfirmed: false }; let n = 0
     a.c.runner = async () => result(++n < 3 ? { ...base, retired: false, state: "listening", refusal: "exact current acceptance required; stale/missing items refuse", report: { dependencies: n === 1 ? ["watch_a"] : [], active, incomplete: [] } } : { ...base, retired: true, state: "released" })
-    await a.f.stopServer(a.c, owned); expect(n).toBe(3); expect(a.menus.length).toBe(3); expect(a.menus[2].message).toBe(stopMessage("1 session is running on it."))
+    await a.f.stopServer(a.c, owned, 1); expect(n).toBe(3); expect(a.menus.length).toBe(3); expect(a.menus[2].message).toBe(stopMessage("1 session is running on it."))
   }
   await check(actionText); const repeat = mutate(actionText, "round === 0 && result.accepted.active.length > 0 && counted", "counted"); await expect(check(repeat)).rejects.toThrow()
 })
@@ -538,8 +580,8 @@ test("actual older Interlink error is known pre-effect and maps Needs a newer In
 test("Interrupt warns only when the row shows subagents; cancel sends nothing; mutation killed", async () => {
   const check = async (text: string) => {
     const a = actionFixture(text); a.c.setBinding(binding); let calls = 0; a.c.runner = async () => { calls++; return result({}) }; a.c.api.ui.dialog.confirm = async (q: any) => { a.menus.push(q); return false }
-    await a.f.interruptSession(a.c, "ses_a", binding, { session: { agent: "builder-gpt" }, children: [{}] }); expect(calls).toBe(0); expect(a.menus[0]).toEqual(interruptConfirm("builder-gpt"))
-    await a.f.interruptSession(a.c, "ses_a", binding, { children: [] }); expect(calls).toBe(1); expect(a.menus.length).toBe(1)
+    await a.f.interruptSession(a.c, "ses_a", binding, { session: { agent: "builder-gpt" }, children: [{}] }, 1); expect(calls).toBe(0); expect(a.menus[0]).toEqual(interruptConfirm("builder-gpt"))
+    await a.f.interruptSession(a.c, "ses_a", binding, { children: [] }, 1); expect(calls).toBe(1); expect(a.menus.length).toBe(1)
   }
   await check(actionText); const warning = mutate(actionText, 'node?.children?.length &&', 'false &&'); await expect(check(warning)).rejects.toThrow()
 })
@@ -609,8 +651,8 @@ test("Linux: Stop server only while the gate is open for this service and bindin
     const win = actionFixture(text, WINDOWS); win.c.setService(ownedL); expect(win.f.serverItems(win.c).map((i: any) => i.title)).toEqual(["Stop server"]); expect(win.f.stopDetails(win.c)).toEqual([])
   }
   check(actionText)
-  const gateLine = "if (!g || g.key !== serviceKey(s) || g.rev !== revOf(c.home()) || !g.gate.open) return []"
-  for (const [from, to] of [[gateLine, "if (!g || g.key !== serviceKey(s) || g.rev !== revOf(c.home())) return []"], [gateLine, "if (!g || g.rev !== revOf(c.home()) || !g.gate.open) return []"], [gateLine, "if (!g || g.key !== serviceKey(s) || !g.gate.open) return []"],
+  const gateLine = "if (!g || g.key !== serviceKey(s) || g.rev !== stamp.rev || !g.gate.open) return []"
+  for (const [from, to] of [[gateLine, "if (!g || g.key !== serviceKey(s) || g.rev !== stamp.rev) return []"], [gateLine, "if (!g || g.rev !== stamp.rev || !g.gate.open) return []"], [gateLine, "if (!g || g.key !== serviceKey(s) || !g.gate.open) return []"],
     ["if (c.stopUnknown.has(key)) return unknownStopRoute(s, inputs)", ""], ["|| c.stopPending.has(serviceKey(s))) return []", ") return []"]] as const) diesByAssertion(check, mutateOnce(actionText, from, to))
 })
 
@@ -624,7 +666,7 @@ async function linuxStop(text: string, opts: { own?: (string | undefined)[]; rep
   // Like the console's runner: under another binding than the caller names, nothing is started. `enforce: false` drops that, to test the action's own checks.
   a.c.runner = async (q: any, _s: unknown, _o: unknown, expect?: { rev: number | null }) => { if (opts.enforce !== false && expect && expect.rev !== a.c.bound?.rev) return { ...result({}), ok: false, code: null, error: "refused: this window's binding changed, so nothing was sent" }; calls.push({ ...q, expect }); return result(answers[Math.min(calls.length - 1, answers.length - 1)]) }
   if (opts.confirm) a.c.api.ui.dialog.confirm = async (q: any) => { a.menus.push(q); return opts.confirm!(q, a) }
-  await a.f.stopServer(a.c, ownedL); return { a, calls }
+  await a.f.stopServer(a.c, ownedL, a.c.bound?.rev ?? null); return { a, calls }
 }
 test("Linux: each dispatch takes a fresh sample needing this server, count 1 AND [own ID]; the exact report is confirmed before it is accepted; a failed or spanning sample sends nothing; four mutations killed", async () => {
   const check = async (text: string) => {
@@ -646,10 +688,15 @@ test("Linux: each dispatch takes a fresh sample needing this server, count 1 AND
     expect((await linuxStop(text, { bound: { endpoint: { mode: "default", file: "/home/fixture/test/state/opencode/service-local.json" } } })).calls.length).toBe(0) // a default-mode window
     // Windows, the same report: its first confirmation's count already named that running session.
     const win = await linuxStop(text, { proc: WINDOWS }); expect(win.calls.length).toBe(2); expect(win.a.menus.length).toBe(1)
+    // Windows, the same count of one but a different running session: the count was not of this one, so the report is confirmed.
+    const otherReport = { ...reportL, active: [encodeURIComponent("C:/p\0ses_b\0running")] }
+    const other = await linuxStop(text, { proc: WINDOWS, answers: [{ ...inUseL, report: otherReport }, stoppedL] })
+    expect(other.calls.length).toBe(2); expect(other.a.menus.length).toBe(2); expect(other.calls[1].accepted).toEqual(otherReport)
   }
   await check(actionText)
   for (const [from, to] of [["if (!await admitted()) return", "await admitted()"], ['if (process.platform === "win32") return true\n    const h', "return true\n    const h"],
-    ['attached = !!h && !("refused" in h) && h.endpoint.mode === "attach"', "attached = true"], ['process.platform === "win32" && round === 0', "round === 0"]] as const)
+    ['attached = !!h && !("refused" in h) && h.endpoint.mode === "attach"', "attached = true"], ['process.platform === "win32" && round === 0', "round === 0"],
+    ['parts[2] === "running" && counted.has(parts[1])', 'parts[2] === "running"']] as const)
     await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
 })
 test("a stop belongs to the binding it was confirmed under: a change before either dispatch sends nothing more, and every dispatch names that binding; two mutations killed", async () => {
@@ -665,7 +712,7 @@ test("a stop belongs to the binding it was confirmed under: a change before eith
     // Rebound while the sample was being read: nothing is sent, and the stale sample is not kept.
     const a = actionFixture(text, LINUX); a.c.setService(ownedL); a.c.ownStreamID = () => EVS_A; let calls = 0
     a.c.api.client.server = { info: async () => { a.c.bound = boundHome({ rev: 2 }); return streams([EVS_A]) } }; a.c.runner = async () => { calls++; return result(stoppedL) }
-    await a.f.stopServer(a.c, ownedL); expect(calls).toBe(0); expect(a.c.gate).toBeUndefined()
+    await a.f.stopServer(a.c, ownedL, 1); expect(calls).toBe(0); expect(a.c.gate).toBeUndefined()
   }
   await check(actionText)
   // The check before each pass and the check after the sample are one guard each; each mutant removes one.
@@ -677,7 +724,7 @@ test("a sent stop is pending until Interlink answers: no button and no route mea
     const key = service.serviceKey(ownedL), a = actionFixture(text, LINUX), held = deferred<any>(); const calls: any[] = []
     a.c.setService(ownedL); a.c.openRead = { active: new Set() }; a.c.ownStreamID = () => EVS_A; a.c.api.client.server = { info: async () => streams([EVS_A]) }
     a.c.runner = async (q: any) => { calls.push(q); return held.promise }
-    const running = a.f.stopServer(a.c, ownedL)
+    const running = a.f.stopServer(a.c, ownedL, 1)
     await settle(() => calls.length === 1)
     expect(a.c.stopPending.has(key)).toBe(true); expect(a.f.serverItems(a.c)).toEqual([])
     a.c.gate = { key, rev: 1, gate: { open: false, reason: "1 other event-stream client attached; close them first" }, at: AT } // a refresh closes the gate meanwhile
@@ -732,10 +779,18 @@ test("rebinding: the latest bind started wins; a reconnect to the same registrat
     const control = presenceFixture(text) // unchanged values: still a new revision, nothing about the root changes
     await control.bindTo(reg("A", "/rA")); await control.bindTo(reg("A", "/rA")); expect(control.c.home().rev).toBe(2); expect(control.c.resets).toBe(0); expect(control.c.roots).toEqual(["/rA"])
     const refused = presenceFixture(text); await refused.bindTo({ refused: "why" }); expect(refused.c.refreshes).toBe(0) // a refusal starts no read
+    // A transient refusal between two binds of the same registration: the root bound first stays, though isc.jsonc was edited meanwhile,
+    // and nothing of the old root is dropped. Against it, a genuinely new registration after the refusal brings its own root.
+    const back = presenceFixture(text); await back.bindTo(reg("A", "/rA")); await back.bindTo({ refused: "server could not be read" })
+    expect(back.c.roots).toEqual(["/rA"]); expect(back.c.resets).toBe(0)
+    await back.bindTo(reg("A", "/edited", { settings: { root: "/edited", rootMissing: null, launcher: "L1" } }))
+    expect(back.c.home()).toMatchObject({ key: "A", rev: 3, settings: { root: "/rA" } }); expect(back.c.roots).toEqual(["/rA"]); expect(back.c.resets).toBe(0)
+    const moved = presenceFixture(text); await moved.bindTo(reg("A", "/rA")); await moved.bindTo({ refused: "server could not be read" }); await moved.bindTo(reg("B", "/rB"))
+    expect(moved.c.home()).toMatchObject({ key: "B", settings: { root: "/rB" } }); expect(moved.c.roots).toEqual(["/rA", "/rB"]); expect(moved.c.resets).toBe(1)
   }
   await check(rebindCode)
   for (const [from, to] of [["if (seq !== c.bindSeq) return", "if (false) return"], ["...(sameRegistration ? { settings:", "...(false ? { settings:"],
-    ["if (old) c.resetRoot()", ""], ['if (options.refresh !== false && !("refused" in published))', 'if (options.refresh !== false)']] as const)
+    ["if (act) c.resetRoot()", ""], ['if ("refused" in published) return', 'if ("refused" in published) { c.activation = null; return }']] as const)
     await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
 })
 test("a classification or sample a rebind spanned is never kept; Windows keeps no sample; three mutations killed", async () => {

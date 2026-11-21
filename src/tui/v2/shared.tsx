@@ -41,6 +41,8 @@ export type Console = {
   home: () => Bound | null; setHome: (h: Bound | null) => void
   /** How many binds have started; a bind's result is used only if no later one has started. */
   bindSeq: number
+  /** The registration last bound and the root read for it; kept through refused binds (presence.ts rebind). */
+  activation: { key: string; root: string | null; rootMissing: string | null } | null
   /** Bumped when the bound ISC root changes: pages that show the old root's jobs remount on it. */
   rootKey: () => number; resetRoot: () => void
   /** Reruns the service classification for the current binding, where Open sessions or Details is mounted. */
@@ -67,6 +69,18 @@ export function keySet(): KeySet {
   const keys = new Set<string>(), [version, bump] = createSignal(0)
   return { has: (k) => (version(), keys.has(k)), add: (k) => { keys.add(k); bump((n) => n + 1) }, delete: (k) => { if (keys.delete(k)) bump((n) => n + 1) }, get size() { version(); return keys.size } }
 }
+/**
+ * Where a menu item, dialog or queued callback came from: the binding revision and the ISC root's epoch it was
+ * built under. One built under a binding or root that is no longer current does nothing but say so; the runner
+ * checks the same again before it starts anything (Expect).
+ */
+export type Stamp = { rev: number | null; root: number }
+export const stampOf = (c: Pick<Console, "home" | "rootKey">): Stamp => ({ rev: revOf(c.home()), root: c.rootKey() })
+export const STALE = "This menu is out of date; open it again"
+/** `root`: the item acts on the root's jobs; `binding`: on this window's service. */
+export const isStale = (c: Pick<Console, "home" | "rootKey">, s: Stamp, scope: "root" | "binding") => scope === "root" ? c.rootKey() !== s.root : revOf(c.home()) !== s.rev
+/** A runner for one root's reads and writes: under another root it refuses, starting nothing. */
+export const atRoot = (c: Pick<Console, "runner">, root: number): Runner => (request, signal, onStdout, expect) => c.runner(request, signal, onStdout, { ...expect, root })
 const refusedRun = (error: string) => ({ ok: false, code: null, stdout: "", stderr: "", timedOut: false, aborted: false, error, elapsedMs: 0 })
 export function createConsole(api: Context): Console {
   const life = new AbortController(), flights = new Flights(), iscCli = ownIscCli(join(import.meta.dir, "..", "core"))
@@ -78,8 +92,12 @@ export function createConsole(api: Context): Console {
    * registration and PID to ISC.
    */
   const runner: Runner = async (request, signal, onStdout, expect) => {
-    const rev = revOf(home()), config = c.config
-    if (expect && expect.rev !== rev) return refusedRun("refused: this window's binding changed, so nothing was sent")
+    const rev = revOf(home()), root = rootKey(), config = c.config
+    // Whatever the request came from must still be current: the binding it was chosen under, and the ISC root whose job it names.
+    const changed = () => expect && "rev" in expect && expect.rev !== revOf(home()) ? "refused: this window's binding changed, so nothing was sent"
+      : expect?.root !== undefined && expect.root !== rootKey() ? "refused: this window's ISC root changed, so nothing was sent" : null
+    const before = changed()
+    if (before) return refusedRun(before)
     if (!["isc", "interlink-v2"].includes(request.tool) || !bunOk(config.bun)) return refusedRun("unsupported console runtime or reader")
     let wake: { serviceFile: string; hostPid: number } | undefined
     if (request.op === "write") {
@@ -87,6 +105,7 @@ export function createConsole(api: Context): Console {
       try { const b = await freshBinding(c, signal); if (who.length) wake = { serviceFile: b.file, hostPid: b.pid } }
       catch (e) { who.forEach((by) => c.note(by.slice(by.lastIndexOf(":") + 1), String(e))); return refusedRun("refused: this window's service is unverified, so nothing was sent") }
       if (revOf(home()) !== rev) return refusedRun("refused: this window's binding changed, so nothing was sent")
+      if (rootKey() !== root) return refusedRun("refused: this window's ISC root changed, so nothing was sent")
     }
     // Disposing a page/plugin cancels reads, never a dispatched effect. No replay of uncertain effects.
     return run(request, config, { signal: request.op === "write" || request.op === "retire" || request.op === "interrupt" ? signal : signal ? AbortSignal.any([life.signal, signal]) : life.signal, onStdout, wake })
@@ -105,15 +124,17 @@ export function createConsole(api: Context): Console {
     touchDrafts: () => bump((n) => n + 1), closeMenu: () => {},
     strips: () => [clientStrip(api), ...savedStrips(api)], openSelected: null, openTop: 0, notes, wakes: new Set(),
     note: (id, text) => setNotes((old) => new Map(old).set(id, [...(old.get(id) ?? []), text])),
-    home, setHome, bindSeq: 0, rootKey,
-    // Another root's jobs, drafts and page positions are not this one's: dropped, and the job pages remount on the new root.
-    resetRoot: () => { c.drafts.clear(); c.positions.clear(); setJobs(undefined); setGoodJobs(undefined); bump((n) => n + 1); setRootKey((n) => n + 1) },
+    home, setHome, bindSeq: 0, activation: null, rootKey,
+    // Another root's jobs, drafts and page positions are not this one's: dropped, the console's own cursor menu closed,
+    // and the job pages remount on the new root. Host dialogs stay open; what they would run checks the root first.
+    resetRoot: () => { c.closeMenu(); c.drafts.clear(); c.positions.clear(); setJobs(undefined); setGoodJobs(undefined); bump((n) => n + 1); setRootKey((n) => n + 1) },
     service, setService, stopping: new Set(), stopPending: keySet(), stopUnknown: keySet(), binding, setBinding, interrupting: new Set(), serviceOutcome, setServiceOutcome,
     stopGate, setStopGate,
     launcher: () => { const h = home(); return !h ? "this window is not bound to its service's home yet" : "refused" in h ? h.refused : h.launcher }, opening: new Set(),
+    // One read per root: a read of the old root is neither joined nor published once the root has changed.
     async refreshJobs(signal) {
-      const r = await flights.run("isc:status", (s) => readJobs(runner, s), signal)
-      if (r && !life.signal.aborted) { setJobs(r); if (r.ok) setGoodJobs(r) }
+      const root = rootKey(), r = await flights.run(`isc:status:${root}`, (s) => readJobs(atRoot(c, root), s), signal)
+      if (r && !life.signal.aborted && rootKey() === root) { setJobs(r); if (r.ok) setGoodJobs(r) }
     },
     dispose() { life.abort(); c.closeMenu(); watch.close(); for (const s of styles.values()) s.destroy(); styles.clear() },
   }

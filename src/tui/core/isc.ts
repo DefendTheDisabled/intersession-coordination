@@ -8,8 +8,12 @@ import type { ReadRequest, RunResult } from "./run.ts"
 import { unavailable, type ArchivedJob, type IscEvent, type JobSummary, type Read } from "./model.ts"
 
 /** `onStdout` receives the output so far as it arrives (the user's post reads `wrote seq` before its wakes finish). */
-/** `expect.rev`: run only under that binding revision; under another, refuse with nothing started. */
-export type Runner = (request: ReadRequest, signal?: AbortSignal, onStdout?: (soFar: string) => void, expect?: { rev: number | null }) => Promise<RunResult>
+/**
+ * `expect` names where the request came from: `rev`, the binding revision, and `root`, the ISC root's epoch (it
+ * changes whenever the bound root does). Under another one, the request is refused with nothing started.
+ */
+export type Expect = { rev?: number | null; root?: number }
+export type Runner = (request: ReadRequest, signal?: AbortSignal, onStdout?: (soFar: string) => void, expect?: Expect) => Promise<RunResult>
 
 export type Participant = { by: string; sessionId: string; groups: string[]; lastRecordTs?: string }
 
@@ -231,7 +235,7 @@ export function wakeOutcomes(stdout: string, woken: string[]): WakeOutcome[] {
 export const POST_CONFIRM_MS = 15_000
 
 export async function postAsUser(runner: Runner, job: string, body: string, to: string[],
-  options: { wake?: string[]; signal?: AbortSignal; onSent?: (seq: number) => void; confirmMs?: number } = {}): Promise<PostResult> {
+  options: { wake?: string[]; signal?: AbortSignal; onSent?: (seq: number) => void; confirmMs?: number; expect?: Expect } = {}): Promise<PostResult> {
   const wake = options.wake ?? []
   let announced = false
   // No `wrote seq` in time: stop the child; whether it wrote is then unknown (the box keeps the text).
@@ -241,7 +245,7 @@ export async function postAsUser(runner: Runner, job: string, body: string, to: 
   const result = await runner({ tool: "isc", op: "write", job, body, ...(to.length ? { to } : {}), ...(wake.length ? { wake } : {}) }, signal, (soFar) => {
     const seq = WROTE.exec(soFar)
     if (seq && !announced) { announced = true; try { options.onSent?.(Number(seq[1])) } catch { /* the view's problem, not the post's */ } }
-  }).finally(() => clearTimeout(timer))
+  }, options.expect).finally(() => clearTimeout(timer))
   const seq = WROTE.exec(result.stdout)
   if (seq) {
     if (!announced) { announced = true; try { options.onSent?.(Number(seq[1])) } catch { /* as above */ } }

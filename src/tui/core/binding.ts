@@ -18,15 +18,19 @@ import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { stripJsonc } from "../../core/config.ts"
 
-/** The three reads binding needs, injectable for tests. Each answers null when the path is missing or unreadable. */
+/** The three reads binding needs, injectable for tests. `real` and `read` answer null when the path is missing or unreadable. */
 export type Files = {
-  /** `"file"` for a regular file, `"other"` for anything else (a link, a folder), null when missing. Not followed. */
-  kind(path: string): "file" | "other" | null
+  /**
+   * `"file"` for a regular file, `"other"` for anything else (a link, a folder), `"unreadable"` when it cannot be
+   * examined (no permission, for example), null only when it does not exist. Not followed.
+   */
+  kind(path: string): "file" | "other" | "unreadable" | null
   real(path: string): string | null
   read(path: string): string | null
 }
+const missing = (e: unknown) => { const code = (e as { code?: unknown } | null)?.code; return code === "ENOENT" || code === "ENOTDIR" }
 export const realFiles: Files = {
-  kind: (path) => { try { const s = lstatSync(path); return s.isFile() && !s.isSymbolicLink() ? "file" : "other" } catch { return null } },
+  kind: (path) => { try { const s = lstatSync(path); return s.isFile() && !s.isSymbolicLink() ? "file" : "other" } catch (e) { return missing(e) ? null : "unreadable" } },
   real: (path) => { try { return realpathSync.native(path) } catch { return null } },
   read: (path) => { try { return readFileSync(path, "utf8") } catch { return null } },
 }
@@ -43,6 +47,7 @@ export const within = (p: string, dir: string, platform = process.platform) => {
 export function regularFile(path: string, files: Files): string | null {
   const kind = files.kind(path)
   if (kind === null) return `${path} was not found`
+  if (kind === "unreadable") return `${path} could not be examined`
   if (kind !== "file") return `${path} is not a regular file`
   const real = files.real(path)
   if (real === null || !samePath(real, path)) return `${path} is redirected`
@@ -135,11 +140,13 @@ export const sameRegistration = (a: Pick<Registration, "file" | "pid" | "nativeI
   a.pid === b.pid && a.nativeID === b.nativeID && a.url === b.url && samePath(a.file, b.file)
 
 /**
- * Which Interlink client the home's settings select: none (`absent`, so the bundled client), a named one, or an
- * invalid selection. An invalid one never falls back to the bundle: it hides Stop server and Interrupt session with
- * its reason, and nothing else.
+ * Which Interlink client the home's settings select: none (`absent`, so the bundled client), a named one, an
+ * invalid selection, or `unknown` when the settings file exists but cannot be read as a settings document. Only a
+ * settings file that does not exist, or one with no `console.interlinkV2`, is absent: not being able to read the
+ * selection does not show there is none. Invalid and unknown never fall back to the bundle: they hide Stop server and
+ * Interrupt session with their reason, and nothing else.
  */
-export type ClientSetting = { kind: "absent" } | { kind: "named"; driver: string; legacy: boolean } | { kind: "invalid"; reason: string }
+export type ClientSetting = { kind: "absent" } | { kind: "named"; driver: string; legacy: boolean } | { kind: "invalid"; reason: string } | { kind: "unknown"; reason: string }
 export type HomeSettings = {
   file: string
   /** The ISC root, or why there is none (`ISC has no root in <file>`). */
@@ -156,12 +163,15 @@ export const settingsFile = (home: string) => join(home, "config", "opencode", "
 export function readHomeSettings(home: string, files: Files): HomeSettings {
   const file = settingsFile(home)
   const out: HomeSettings = { file, root: null, rootMissing: `ISC has no root in ${file}`, launcher: undefined, client: { kind: "absent" }, problems: [] }
-  if (files.kind(file) === null) return out
+  if (files.kind(file) === null) return out // no settings file: nothing is selected
+  const unread = (reason: string) => { out.rootMissing = reason; out.client = { kind: "unknown", reason }; return out }
   const irregular = regularFile(file, files), realHome = files.real(home)
-  if (irregular || !realHome || !within(files.real(file) ?? file, realHome)) { out.rootMissing = `ISC's settings are not read: ${irregular ?? `${file} is not inside the home`}`; return out }
+  if (irregular || !realHome || !within(files.real(file) ?? file, realHome)) return unread(`ISC's settings are not read: ${irregular ?? `${file} is not inside the home`}`)
+  const text = files.read(file)
+  if (text === null) return unread(`ISC's settings in ${file} could not be read`)
   let v: unknown
-  try { v = JSON.parse(stripJsonc(files.read(file) ?? "")) } catch { out.rootMissing = `ISC's settings in ${file} are unreadable`; return out }
-  if (!v || typeof v !== "object" || Array.isArray(v)) { out.rootMissing = `ISC's settings in ${file} are unreadable`; return out }
+  try { v = JSON.parse(stripJsonc(text)) } catch { return unread(`ISC's settings in ${file} are unreadable`) }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return unread(`ISC's settings in ${file} are unreadable`)
   const s = v as Record<string, unknown>
   if ("root" in s) {
     if (typeof s.root === "string" && s.root && isAbsolute(s.root)) { out.root = resolve(s.root); out.rootMissing = null }
@@ -222,6 +232,7 @@ export function selectClient(settings: HomeSettings, bundled: Client | { missing
   const s = settings.client
   if (s.kind === "absent") return bundled
   if (s.kind === "invalid") return { missing: `Interlink's client setting is invalid: ${s.reason}` }
+  if (s.kind === "unknown") return { missing: `Interlink's client setting could not be read: ${s.reason}` }
   const driver = s.driver, irregular = regularFile(driver, files)
   if (irregular) return { missing: `Interlink's command-line client was not found at ${driver}` }
   if (s.legacy) return { driver, config: null, legacy: true, origin: "settings" }

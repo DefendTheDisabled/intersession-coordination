@@ -30,6 +30,8 @@ describe("Linux: xdg-open with the path as its one argument, in a desktop-scoped
     expect(s.seen).toHaveLength(1); const [c] = s.seen
     expect(c!.program).toBe("/usr/bin/xdg-open"); expect(c!.args).toEqual([PATH]); expect(c!.options.shell).toBe(false)
     expect(Object.keys(c!.options.env).every((k) => (DESKTOP as readonly string[]).includes(k))).toBe(true)
+    // What the desktop needs does reach it, with the values given: the display, the session bus and the runtime folder.
+    expect(c!.options.env).toMatchObject({ DISPLAY: ":0", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1/bus", XDG_RUNTIME_DIR: "/run/user/1", HOME: "/home/fixture", PATH: "/usr/bin" })
     for (const name of [...IDENTITY, "XDG_STATE_HOME", "OPENCODE_INTERLINK_V2_STATE_ROOT"]) expect(c!.options.env[name]).toBeUndefined()
   })
   test("three distinct failures: not found (nothing started), answered nonzero, and no answer by the deadline (never killed: it may still open)", async () => {

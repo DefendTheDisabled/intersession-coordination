@@ -2,13 +2,13 @@
 /** Live /jobs: supported dialog.show, not dialog.select's frozen array. Native list spacing, keys and focus. */
 import { type InputRenderable, type ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { Coalesce } from "../core/flight.ts"
 import { selectOptions } from "../core/filter.ts"
 import { readArchived, type Archived } from "../core/isc.ts"
 import { cutEnd, type JobRow, type Read } from "../core/model.ts"
 import { jobOptions, jobsNotices, LOADING } from "../core/present.ts"
-import { colors, fire, goBack, navigate, onRootChange, openInTab, outerRoute, ROUTES, SETTLE_MS, showDialog, type Console, type Crumb } from "./shared.tsx"
+import { atRoot, colors, fire, goBack, navigate, onRootChange, openInTab, outerRoute, ROUTES, SETTLE_MS, showDialog, type Console, type Crumb } from "./shared.tsx"
 
 export function showJobs(c: Console) { showDialog(c, "ISC jobs list", () => <JobsDialog c={c} />); c.api.ui.dialog.set({ size: "large" }) }
 export const upToJobs = (c: Console, params?: Record<string, unknown>) => { goBack(c.api, params); showJobs(c) }
@@ -31,10 +31,11 @@ export function useJobs(c: Console) {
   const live = new Coalesce(() => c.refreshJobs(life.signal), SETTLE_MS)
   const liveIds = () => c.goodJobs()?.value.jobs.map((j) => j.id).sort().join("\n")
   let archFor: string | undefined | null = null
-  const arch = new Coalesce(async () => {
-    const readFor = untrack(liveIds)
-    const r = await c.flights.run("isc:status-archived", (s) => readArchived(c.runner, s), life.signal)
+  const arch: Coalesce = new Coalesce(async (): Promise<void> => {
+    const readFor = untrack(liveIds), root = untrack(c.rootKey)
+    const r = await c.flights.run(`isc:status-archived:${root}`, (s) => readArchived(atRoot(c, root), s), life.signal)
     if (!r) return
+    if (untrack(c.rootKey) !== root) { arch.trigger(); return } // read from the old root: discarded, and the new root's read instead
     if (r.ok) archFor = readFor
     if (r.ok || !archived()?.ok) { setArchived(r); setArchUpdate(undefined) } else setArchUpdate(r)
     if (r.ok && untrack(liveIds) !== undefined && untrack(liveIds) !== readFor) arch.trigger()
@@ -45,6 +46,8 @@ export function useJobs(c: Console) {
     if (!cold) arch.trigger()
   })
   onRootChange(c, null, (e) => { if (e.file !== "plan") live.trigger() })
+  // A new ISC root: the old root's archived list is not this one's.
+  createEffect(on(c.rootKey, () => { setArchived(undefined); setArchUpdate(undefined); archFor = null; arch.trigger() }, { defer: true }))
   createEffect(() => {
     c.jobs(); const ids = liveIds()
     untrack(() => {

@@ -2,7 +2,7 @@
 /** Open sessions over OpenCode's own facts; no process or window topology. */
 import { type ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { readQueue, type Queue } from "../core/isc.ts"
 import { stamp, type Read } from "../core/model.ts"
 import { LOADING, queueLines, technicalLine } from "../core/present.ts"
@@ -15,7 +15,7 @@ import { usePresence, useService } from "./presence.ts"
 import { SessionLine } from "./rows.tsx"
 import { useLoad } from "./load.ts"
 import { useAgentColours } from "./agents.ts"
-import { clicked, colors, fire, Lines, nativeScroll, navigate, Page, ROUTES, type Console } from "./shared.tsx"
+import { atRoot, clicked, colors, fire, Lines, nativeScroll, navigate, Page, ROUTES, type Console } from "./shared.tsx"
 
 export const openSessionsPage = (c: Console) => { c.closeMenu(); c.api.ui.dialog.clear(); navigate(c.api, ROUTES.open, { returnRoute: outerRoute(c.api) }) }
 export function OpenRoute(props: { c: Console; params?: Record<string, unknown> }) {
@@ -50,7 +50,12 @@ export function OpenRoute(props: { c: Console; params?: Record<string, unknown> 
     { bind: "tab", title: "Session actions", run: () => { const r = rows()[index()]; if (r) showSessionActions(c, r.node) } },
   ] }))
   const [queue, setQueue] = createSignal<Read<Queue>>(), [goodQueue, setGoodQueue] = createSignal<Extract<Read<Queue>, { ok: true }>>()
-  const life = new AbortController(), refreshQueue = async () => { const r = await c.flights.run("isc:queue", (s) => readQueue(c.runner, s), life.signal); if (r) { setQueue(r); if (r.ok) setGoodQueue(r) } }
+  // The machine queue is a job in the bound ISC root: one read per root, published only while that root is current.
+  const life = new AbortController(), refreshQueue = async () => {
+    const root = untrack(c.rootKey), r = await c.flights.run(`isc:queue:${root}`, (s) => readQueue(atRoot(c, root), s), life.signal)
+    if (r && untrack(c.rootKey) === root) { setQueue(r); if (r.ok) setGoodQueue(r) }
+  }
+  createEffect(on(c.rootKey, () => { setQueue(undefined); setGoodQueue(undefined); fire(refreshQueue) }, { defer: true }))
   onMount(() => { fire(refreshQueue); const t = setInterval(() => fire(refreshQueue), 60_000); onCleanup(() => clearInterval(t)); if (scroll) scroll.scrollTop = c.openTop })
   onCleanup(() => life.abort())
   return <Page api={api} label="Open sessions page" onWidth={setPageWidth} header={{ crumbs: [{ label: "ISC", go: () => goBack(api, props.params) }, { label: "Open sessions" }], right: () => presence.read() ? `updated ${stamp(presence.read()!.at)}` : LOADING,

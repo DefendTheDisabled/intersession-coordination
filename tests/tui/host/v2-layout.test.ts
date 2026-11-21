@@ -157,10 +157,10 @@ hostTest("v2 Open sessions fits its rows to the width Page reports, seeded with 
   expect(lines(120).length).toBe(1); expect(fitsAt).toBeLessThan(120); expect(lines(fitsAt - 1).length).toBeGreaterThan(1); expect(lines(78).length).toBeGreaterThan(1) // the fixture does discriminate
   const nativeScroll = compile(between(source("shared.tsx"), "export type ScrollConfig"), ["nativeScroll"], { MacOSScrollAccel: class { tick() { return 99 } reset() {} } }).nativeScroll // the real wheel policy
   const check = (text: string) => {
-    const c: any = { api: api(), openSelected: null, openTop: 0, flights: {}, runner() {} }
+    const c: any = { api: api(), openSelected: null, openTop: 0, flights: {}, runner() {}, rootKey: () => 0 }
     const make = compile(text, ["OpenRoute"], { ...solid, h, Fragment, Show, For, fitRow, stamp: model.stamp, LOADING: present.LOADING, queueLines: present.queueLines,
       useTerminalDimensions: () => () => ({ width: 120, height: 40 }), usePresence: () => ({ read: () => ({ at: 1 }), failed: () => false }), useService() {},
-      nativeGroups: () => [{ key: "selected", heading: "", rows: [row] }], colors: () => ({}), baseMode: () => true, onMount() {}, fire() {}, readQueue() {},
+      nativeGroups: () => [{ key: "selected", heading: "", rows: [row] }], colors: () => ({}), baseMode: () => true, onMount() {}, fire() {}, readQueue() {}, atRoot: (c: any) => c.runner,
       runPrimary() {}, showSessionActions() {}, serverItems: () => [], stopDetails: () => [], goBack() {}, claimRight: () => () => {}, onRightClick: () => () => {}, clicked: () => () => {},
       Lines: () => null, SessionLine: () => null, useAgentColours: () => () => null, sessionCount: () => null, useLoad: () => () => null, nativeScroll, Page: (p: any) => ({ pageProps: p }) })
     const r = root(() => make.OpenRoute({ c, params: {} })), { layout, page } = r.out as any

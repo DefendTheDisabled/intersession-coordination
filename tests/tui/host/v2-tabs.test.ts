@@ -210,7 +210,7 @@ hostTest("Plan, Participants, breadcrumbs and Esc from a leaf are local moves th
   const palette = (text: string) => {
     const s = spies(), a = rig("opens")
     const { JobPage } = compile(text, ["JobPage"], { ...solid, ...model, colors: () => ({}), baseMode: () => true, keyText: () => "ctrl+p", ROUTES, ...s })
-    const r = root(() => JobPage({ c: { api: a.api, positions: new Map() }, job: "demo/big-coord", archive: false, params, loaded: () => undefined, failed: () => undefined }))
+    const r = root(() => JobPage({ c: { api: a.api, positions: new Map(), rootKey: () => 0 }, job: "demo/big-coord", archive: false, params, loaded: () => undefined, failed: () => undefined }))
     const commands = a.layers.map((f) => f()).find((l) => l.mode === "global").commands
     for (const id of ["acf.console.job.plan", "acf.console.job.participants"]) commands.find((x: any) => x.id === id).run()
     expect(s.navs).toEqual([{ name: ROUTES.plan, data: params }, { name: ROUTES.participants, data: params }]); expect(s.tabs).toEqual([]); r.dispose()

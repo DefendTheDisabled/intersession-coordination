@@ -16,8 +16,29 @@ import type { Runner } from "../core/isc.ts"
 import { launcherOf, type Launcher } from "../core/new-window.ts"
 import { run, type RunConfig } from "../core/run.ts"
 import { selectedService, type OwnedService, type WindowBinding } from "../core/service-v2.ts"
-/** The one host read binding needs: the connected server's PID. Structural, so these rules need no host types. */
-export type ServerInfoApi = { client: { server: { info: (input?: { signal?: AbortSignal }) => Promise<{ pid: number }> } } }
+/** The one host read binding needs: the connected server's PID, and the streams it lists. Structural, so these rules need no host types. */
+export type ServerInfoApi = { client: { server: { info: (input?: { signal?: AbortSignal }) => Promise<{ pid: number; experimental?: unknown }> } } }
+
+export const RECONNECTED = "this window reconnected to a different service than the one its console can reach; reopen this window"
+/**
+ * The connected server's PID, read through the plugin's client, and proof that this client reaches the service the
+ * window's event stream is on. OpenCode hands a plugin the client it had at setup, and a managed reconnect can move
+ * the window's own connection to a service at another endpoint while that client still addresses the old one.
+ * Stream IDs are random per subscription, so where the host reports this window's own ID and the server lists its
+ * streams, another service's list does not hold it: then the window is refused and asked to reopen, never bound to
+ * a guess. Without both facts (an older host) only the PID is read, and the registration checks it next.
+ */
+export async function serverProof(api: ServerInfoApi, ownID: (() => string | undefined) | undefined, signal?: AbortSignal): Promise<{ pid: unknown } | { refused: string }> {
+  const info = () => api.client.server.info({ signal })
+  if (typeof ownID !== "function") return { pid: (await info()).pid }
+  const before = ownID()
+  if (!before) return { refused: "this window's event stream is not connected right now" }
+  const server = await info()
+  if (ownID() !== before) return { refused: "this window's connection changed while it was being checked" }
+  const x = server.experimental as { eventStreamIDs?: unknown } | null | undefined, ids = x && typeof x === "object" ? x.eventStreamIDs : undefined
+  if (Array.isArray(ids) && !ids.includes(before)) return { refused: RECONNECTED }
+  return { pid: server.pid }
+}
 
 export type HomeBinding = {
   /** The registration's file, PID, native ID and endpoint: a different one is a different registration. */
@@ -35,7 +56,7 @@ export type HomeBinding = {
 }
 export type Refused = { refused: string; rev?: number }
 export type Bound = HomeBinding | Refused
-export type Bindable = { api: ServerInfoApi; home: () => Bound | null }
+export type Bindable = { api: ServerInfoApi; home: () => Bound | null; ownStreamID?: () => string | undefined }
 /** The current binding's revision, or null when the window is unbound. */
 export const revOf = (h: Bound | null) => h?.rev ?? null
 
@@ -56,19 +77,21 @@ export const keyOf = (r: Pick<Registration, "file" | "pid" | "nativeID" | "url">
 const clientRunner = (client: Client, bun: string): Runner => (request, signal) =>
   run(request, { bun, iscCli: bun, interlinkV2: client.driver, ...(client.config ? { interlinkV2Config: client.config } : {}), ...(client.legacy ? { interlinkV2Legacy: true } : {}) }, { signal })
 
-export type BindInputs = { files?: Files; env?: Readonly<Record<string, string | undefined>>; argv?: readonly string[]; main?: string; classify?: typeof selectedService }
+export type BindInputs = { files?: Files; env?: Readonly<Record<string, string | undefined>>; argv?: readonly string[]; main?: string; classify?: typeof selectedService; ownID?: () => string | undefined }
 /**
- * Binds the window, in the order the rules require: find the endpoint; match the registration; for the viewer hint,
- * prove the owned classification with the bundled client and re-read the same registration before any settings are
- * read; read the home's settings; pick the client. The caller sets `rev`.
+ * Binds the window, in the order the rules require: find the endpoint; read the server through a client proved to
+ * reach the window's own connection; match the registration; for the viewer hint, prove the owned classification
+ * with the bundled client and re-read the same registration before any settings are read; read the home's settings;
+ * pick the client. The caller sets `rev`.
  */
 export async function bindHome(api: ServerInfoApi, signal?: AbortSignal, inputs: BindInputs = {}): Promise<Omit<HomeBinding, "rev"> | Refused> {
   const files = inputs.files ?? realFiles, env = inputs.env ?? process.env, argv = inputs.argv ?? process.argv, main = inputs.main ?? Bun.main, classify = inputs.classify ?? selectedService
   const endpoint = windowEndpoint(argv, env)
   if ("refused" in endpoint) return endpoint
-  const server = await api.client.server.info({ signal })
+  const server = await serverProof(api, inputs.ownID, signal)
+  if ("refused" in server) return server
   const { list, problems } = candidates(env)
-  const registration = matchRegistration(list, server.pid, files, endpoint)
+  const registration = matchRegistration(list, server.pid as number, files, endpoint)
   if ("refused" in registration) return { refused: [registration.refused, ...problems].join("; ") }
   const bundled = bundledClient(main, files)
   let viewerOwned: OwnedService | undefined
@@ -97,7 +120,8 @@ export async function freshBinding(c: Bindable, signal?: AbortSignal, files: Fil
   if (!h) throw new Error("this window is not bound to its service's home yet")
   if ("refused" in h) throw new Error(h.refused)
   const file = registrationFile(h.registration.base)
-  const server = await c.api.client.server.info({ signal })
+  const server = await serverProof(c.api, c.ownStreamID, signal)
+  if ("refused" in server) throw new Error(server.refused)
   const r = readRegistration(file, files)
   if ("problem" in r) throw new Error(r.problem)
   if (r.pid !== server.pid || !sameRegistration({ ...r, file }, h.registration)) throw new Error("this window's server is no longer the service it was bound to")

@@ -70,7 +70,9 @@ export function retirement(r: RunResult, target: OwnedService): Retirement {
   const unknown = (reason: string, v?: Record<string, unknown>): Unconfirmed => ({ kind: "unknown", reason,
     stoppingKept: typeof v?.stoppingKept === "boolean" ? v.stoppingKept : null, ptyShutdownUnconfirmed: typeof v?.ptyShutdownUnconfirmed === "boolean" ? v.ptyShutdownUnconfirmed : null })
   let v: any; try { v = JSON.parse(r.stdout) } catch { return unknown(r.error ?? "Interlink retirement is unreadable") }
-  if (r.code === 1 && r.error === "exit code 1" && object(v) && typeof v.error === "string" && !Object.hasOwn(v, "retired") && !Object.hasOwn(v, "state") && BEFORE_RETIRE.has(v.error)) return { kind: "not-started", reason: v.error }
+  // A named refusal before any intent is Interlink's bare `{ error }` document and nothing else: one that also carries
+  // a receipt's fields (`stoppingKept` among them, in any form) contradicts itself, so it stays unknown.
+  if (r.code === 1 && r.error === "exit code 1" && object(v) && Object.keys(v).length === 1 && typeof v.error === "string" && BEFORE_RETIRE.has(v.error)) return { kind: "not-started", reason: v.error }
   if (!object(v) || v.home !== target.home || v.instanceId !== target.instance || v.generation !== target.generation || v.nativeID !== target.nativeID) return unknown("retirement did not identify the selected generation")
   const plain = !Object.hasOwn(v, "stoppingKept") && typeof v.ptyShutdownUnconfirmed === "boolean"
   if (r.ok && plain && v.retired === true && v.state === "released") return { kind: "retired" }

@@ -18,7 +18,7 @@ import { copyRoute } from "./host.ts"
 import { goToSession, readSelectedService } from "./presence.ts"
 import { launchWindow } from "./window.ts"
 import { offsets } from "./mention.ts"
-import { fire, navigate, ROUTES, showToast, type Console } from "./shared.tsx"
+import { fire, isStale, navigate, ROUTES, showToast, STALE, stampOf, type Console, type Stamp } from "./shared.tsx"
 
 type Item = { id: string; title: string; run: () => void }
 const toast = (c: Console, message: string, variant: "error" | "warning" | "info" | "success" = "error") => showToast(c.api, { message, variant })
@@ -47,17 +47,22 @@ function tabTitle(c: Console, id: string): string {
   const root = (c.openRead && rootOf(c.openRead, id)) ?? id
   return tabs.list().some((t) => t.sessionID === root) ? "Go to tab" : "Open in new tab"
 }
-export function sessionItems(c: Console, node: Pick<NativeNode, "id" | "resolved" | "state"> & Partial<Pick<NativeNode, "session" | "children">>): Item[] {
+/**
+ * An item that acts runs only while the binding or root it was built under is current (Stamp): a menu or dialog
+ * left open across a rebind or a new root does nothing but say it is out of date, and is never re-aimed at the new one.
+ */
+const whileCurrent = (c: Console, stamp: Stamp, scope: "root" | "binding", act: () => void) => () => { if (isStale(c, stamp, scope)) return toast(c, STALE, "info"); act() }
+export function sessionItems(c: Console, node: Pick<NativeNode, "id" | "resolved" | "state"> & Partial<Pick<NativeNode, "session" | "children">>, stamp: Stamp = stampOf(c)): Item[] {
   const launcher = c.launcher(), directory = node.session?.location.directory, binding = c.binding(), service = c.service()
   // From any window of the home, its own or an agent's watch window: the home's launcher opens the new one, so this window must be bound to the service registered in that home.
   const another = typeof launcher === "object" && directory && !folderRefusal(directory, launcher) && binding && pathSame(binding.file, launcher.registration) ? { launcher, directory, binding } : null
   const open = node.resolved ? [{ id: "open", title: tabTitle(c, node.id), run: () => fire(() => goToSession(c, node.id)) },
-    ...(another ? [{ id: "new-window", title: "Open in new window", run: () => fire(() => openWindow(c, another.launcher, another.binding, node.id, another.directory)) }] : [])] : []
+    ...(another ? [{ id: "new-window", title: "Open in new window", run: whileCurrent(c, stamp, "binding", () => fire(() => openWindow(c, another.launcher, another.binding, node.id, another.directory, stamp.rev))) }] : [])] : []
   const details = { id: "details", title: "Details", run: () => showSessionDetails(c, node.id) }
   // Enter runs the first item: Details whenever there is nothing to open, never Interrupt session or Stop server.
   const detailsFirst = node.state?.label === "Unknown" || !open.length
   return [...(detailsFirst ? [details, ...open] : open),
-    ...(node.state?.label === "Running" && binding && service.kind !== "unknown" ? [{ id: "interrupt", title: "Interrupt session", run: () => fire(() => interruptSession(c, node.id, binding, node)) }] : []), ...serverItems(c), ...(detailsFirst ? [] : [details]),
+    ...(node.state?.label === "Running" && binding && service.kind !== "unknown" ? [{ id: "interrupt", title: "Interrupt session", run: whileCurrent(c, stamp, "binding", () => fire(() => interruptSession(c, node.id, binding, node, stamp.rev))) }] : []), ...serverItems(c, stamp), ...(detailsFirst ? [] : [details]),
     { id: "copy", title: "Copy session ID", run: () => fire(() => copy(c, node.id, node.id)) }]
 }
 /**
@@ -65,10 +70,11 @@ export function sessionItems(c: Console, node: Pick<NativeNode, "id" | "resolved
  * First a fresh proof, as Interrupt session takes: this window's server answers now and is still the registered one a new window will find.
  * A default-mode window that finds the service not answering replaces it (Core's ordinary recovery), so none is started then.
  */
-export async function openWindow(c: Console, launcher: Launcher, captured: WindowBinding, id: string, directory: string) {
+export async function openWindow(c: Console, launcher: Launcher, captured: WindowBinding, id: string, directory: string, rev: number | null) {
   if (c.opening.has(id)) return toast(c, "Already in progress", "info")
+  // The launcher is the one the menu was built with: under another binding it may no longer be the home's.
+  if (revOf(c.home()) !== rev) { c.note(id, "not opened: this window's binding changed"); return toast(c, "Failed to open new window") }
   c.opening.add(id)
-  const rev = revOf(c.home())
   try {
     let fresh: WindowBinding | undefined
     try { fresh = await freshBinding(c, AbortSignal.timeout(5_000)) }
@@ -100,29 +106,38 @@ export function mention(c: Console, job: string, by: string, params?: Record<str
   d.text += `${separator}@${by} `; d.mentions.push({ start, end: start + offsets(c.api.renderer.widthMethod).offsetWidth(`@${by}`), identity: by }); c.touchDrafts()
   navigate(c.api, ROUTES.job, { ...params, job })
 }
-export async function wake(c: Console, job: string, by: string) {
+/** `root`: the ISC root's epoch the job was shown under; under another root nothing is posted. */
+export async function wake(c: Console, job: string, by: string, root: number) {
   const key = `${job}:${by}`
   if (c.wakes.has(key)) return toast(c, "Already in progress", "info")
   c.wakes.add(key)
   try {
-    const result = await postAsUser(c.runner, job, `@${by}`, [by], { wake: [by] })
+    const result = await postAsUser(c.runner, job, `@${by}`, [by], { wake: [by], expect: { root } })
     const id = participantSession(by) ?? by
     if (result.kind !== "sent") c.note(id, result.reason)
     else result.wakes.filter((w) => !w.reached).forEach((w) => c.note(id, w.text))
     const t = oneToast(postToasts(result)); if (t) showToast(c.api, t)
   } finally { c.wakes.delete(key) }
 }
-export function participantItems(c: Console, job: string, by: string, view: JobView, params?: Record<string, unknown>): Item[] {
+/** `stamp`: where the job's view was shown. Wake and Mention act on that root's job only. */
+export function participantItems(c: Console, job: string, by: string, view: JobView, params?: Record<string, unknown>, stamp: Stamp = stampOf(c)): Item[] {
   if (by === USER) return []
   const id = participantSession(by), node = id && c.openRead ? nativeRows(nativeTree(c.openRead)).find((r) => r.key === id)?.node : undefined
   const open = view.source === "live" && view.job.status === "open"
-  return [...(open ? [{ id: "wake", title: "Wake", run: () => fire(() => wake(c, job, by)) }, { id: "mention", title: "Mention", run: () => mention(c, job, by, params) }] : []),
-    ...(node ? sessionItems(c, node).filter((i) => i.id !== "copy") : id ? [{ id: "details", title: "Details", run: () => showSessionDetails(c, id) }] : []),
+  return [...(open ? [{ id: "wake", title: "Wake", run: whileCurrent(c, stamp, "root", () => fire(() => wake(c, job, by, stamp.root))) }, { id: "mention", title: "Mention", run: whileCurrent(c, stamp, "root", () => mention(c, job, by, params)) }] : []),
+    ...(node ? sessionItems(c, node, stamp).filter((i) => i.id !== "copy") : id ? [{ id: "details", title: "Details", run: () => showSessionDetails(c, id) }] : []),
     { id: "copy", title: "Copy ID", run: () => fire(() => copy(c, id ?? by, by, true)) }]
 }
-export const showParticipantActions = (c: Console, job: string, by: string, view: JobView, params?: Record<string, unknown>, at?: MenuPoint) => showActions(c, "Participant Actions", participantItems(c, job, by, view, params), at)
+export const showParticipantActions = (c: Console, job: string, by: string, view: JobView, params?: Record<string, unknown>, at?: MenuPoint, stamp: Stamp = stampOf(c)) => showActions(c, "Participant Actions", participantItems(c, job, by, view, params, stamp), at)
+/** The host's list of participants stays open across a new root; the choice made in it then shows no actions for the old root's job. */
 export function chooseParticipant(c: Console, job: string, view: JobView, params?: Record<string, unknown>) {
-  fire(async () => { const by = await c.api.ui.dialog.select({ title: "Participants", options: view.participants.filter((p) => p.by !== USER).map((p) => ({ title: p.by, value: p.by })) }); if (by) showParticipantActions(c, job, by, view, params) })
+  const stamp = stampOf(c)
+  fire(async () => {
+    const by = await c.api.ui.dialog.select({ title: "Participants", options: view.participants.filter((p) => p.by !== USER).map((p) => ({ title: p.by, value: p.by })) })
+    if (!by) return
+    if (isStale(c, stamp, "root")) return toast(c, STALE, "info")
+    showParticipantActions(c, job, by, view, params, undefined, stamp)
+  })
 }
 export function openPlan(c: Console, job: string) {
   const root = c.config.iscRoot
@@ -136,11 +151,11 @@ export function openPlan(c: Console, job: string) {
  * Stop server: only for the positively classified owned test service this window uses, never a shared one. On
  * Windows, as before; on Linux only while this window is the one client attached to it (core/stop-gate.ts).
  */
-export function serverItems(c: Console): Item[] {
+export function serverItems(c: Console, stamp: Stamp = stampOf(c)): Item[] {
   const s = c.service()
   if (s.kind !== "owned" || c.stopUnknown.has(serviceKey(s)) || c.stopPending.has(serviceKey(s))) return []
-  if (process.platform !== "win32") { const g = c.stopGate(); if (!g || g.key !== serviceKey(s) || g.rev !== revOf(c.home()) || !g.gate.open) return [] }
-  return [{ id: "stop", title: "Stop server", run: () => fire(() => stopServer(c, s)) }]
+  if (process.platform !== "win32") { const g = c.stopGate(); if (!g || g.key !== serviceKey(s) || g.rev !== stamp.rev || !g.gate.open) return [] }
+  return [{ id: "stop", title: "Stop server", run: whileCurrent(c, stamp, "binding", () => fire(() => stopServer(c, s, stamp.rev))) }]
 }
 
 /** "10-30 19:20": when the gate's sample was taken; it is not refreshed by another client leaving, only by a new check. */
@@ -175,11 +190,13 @@ const sameAcceptance = (a: Acceptance, b: Acceptance) => (["dependencies", "acti
  * From each dispatch until Interlink answers that it stopped or that nothing happened, the stop is pending: no
  * second Stop server and no route are offered for that generation.
  */
-export async function stopServer(c: Console, target: OwnedService) {
+export async function stopServer(c: Console, target: OwnedService, rev: number | null) {
   const key = serviceKey(target), p = `:${target.port}`, note = (text: string) => c.note("selected-service", `${target.port} ${target.instance} ${target.generation} · ${text}`)
   if (c.stopping.has(key)) return toast(c, "Already in progress", "info")
   if (c.stopUnknown.has(key)) return toast(c, STOP_UNCONFIRMED, "warning")
-  const rev = revOf(c.home()), current = () => revOf(c.home()) === rev
+  // `rev`: the binding the item was shown under. Under another one nothing is asked or sent.
+  const current = () => revOf(c.home()) === rev
+  if (!current()) { note("not sent: this window's binding changed"); return toast(c, STOP_NOT_STOPPED) }
   c.stopping.add(key)
   let accepted = EMPTY_ACCEPTANCE(), dispatched = false
   const leave = (message: string, variant: "error" | "warning" | "success" = "error") => { c.setServiceOutcome(message === STOP_UNCONFIRMED ? `${message} · server ${p}` : null); toast(c, message, variant) }
@@ -218,8 +235,10 @@ export async function stopServer(c: Console, target: OwnedService) {
       note(`in use: ${JSON.stringify(result.accepted)}`)
       if (sameAcceptance(accepted, result.accepted) || round === 4) return leave(STOP_NOT_STOPPED)
       const body = stopConfirmTwo({ dependencies: result.accepted.dependencies.map(() => ({ kind: "managed-watch", sessionId: null })), active: result.accepted.active.map((sessionId) => ({ sessionId })), incomplete: result.accepted.incomplete })
-      // Windows only: the first confirmation's count already named these running sessions, so the next pass needs no second one. Linux
-      // always confirms the exact report before accepting it.
+      // Windows only, the existing behaviour: when the report lists nothing but running sessions the first confirmation counted
+      // (that dialog showed only their number), the accepting pass asks nothing more. Otherwise, and always on Linux, the second
+      // dialog summarizes the report (its counts and unknowns, not the sessions themselves) before any accepting request, which
+      // carries the report's exact items. An unchanged repeat refusal, or the last round, ends without another confirmation.
       const alreadyAgreed = process.platform === "win32" && round === 0 && result.accepted.active.length > 0 && counted && !result.accepted.dependencies.length && !result.accepted.incomplete.length && result.accepted.active.every((raw) => { try { const parts = decodeURIComponent(raw).split("\0"); return parts.length === 3 && parts[2] === "running" && counted.has(parts[1]) } catch { return false } })
       if (!alreadyAgreed && !await c.api.ui.dialog.confirm({ title: `Stop server ${p}?`, message: stopMessage(body) })) return
       accepted = result.accepted // Exact strings, never counts, and only for this captured generation.
@@ -234,11 +253,12 @@ export async function stopServer(c: Console, target: OwnedService) {
 /** The interrupt's words, including its generic after-active text; no claim that new work caused it. */
 export const interruptNotice = (outcome: keyof typeof INTERRUPT_TOAST, route: string | null = null) => INTERRUPT_TOAST[outcome === "refused" && route === "not-loaded" ? "not-running" : outcome]
 /** Authority: the user, on the server this window is connected to. Never manufacture a model-tool caller session. */
-export async function interruptSession(c: Console, session: string, captured: WindowBinding, node?: Partial<Pick<NativeNode, "session" | "children">>) {
+export async function interruptSession(c: Console, session: string, captured: WindowBinding, node: Partial<Pick<NativeNode, "session" | "children">> | undefined, rev: number | null) {
   const key = `${captured.file}:${captured.nativeID}:${session}`
   if (c.interrupting.has(key)) return toast(c, "Already in progress", "info")
+  // `rev`: the binding the item was shown under; under another one nothing is sent.
+  if (revOf(c.home()) !== rev) { c.note(session, "not sent: this window's binding changed"); const t = interruptNotice("refused"); return toast(c, t.message, t.variant) }
   c.interrupting.add(key)
-  const rev = revOf(c.home())
   try {
     if (node?.children?.length && !await c.api.ui.dialog.confirm(interruptConfirm(node.session?.agent ?? null))) return
     let fresh: WindowBinding

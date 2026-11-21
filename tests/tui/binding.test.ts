@@ -107,7 +107,7 @@ describe("the home's ISC settings", () => {
   test("a redirected file, or one whose real path is another home's, is not read", () => {
     const planted = JSON.stringify({ root: resolve("/other/isc"), console: { interlinkV2: resolve("/other/driver.ts") } })
     const redirected = readHomeSettings(home, fake({ [f]: planted }, { moved: { [f]: join("/other", "config", "opencode", "isc.jsonc") } }))
-    expect(redirected.root).toBeNull(); expect(redirected.client).toEqual({ kind: "absent" }); expect(redirected.rootMissing).toContain("is redirected")
+    expect(redirected.root).toBeNull(); expect(redirected.client).toMatchObject({ kind: "unknown" }); expect(redirected.rootMissing).toContain("is redirected")
     const outside = readHomeSettings(home, { ...fake({ [f]: planted }), real: (p) => p === f ? f : p === home ? resolve("/elsewhere") : null })
     expect(outside.root).toBeNull(); expect(outside.rootMissing).toContain("is not inside the home")
   })
@@ -123,6 +123,22 @@ describe("the home's ISC settings", () => {
     ]
     for (const [value, reason] of cases) { const s = read({ console: value }); expect(s.client).toEqual({ kind: "invalid", reason }); expect(s.problems).toEqual([reason]); expect(s.root).toBe(resolve("/isc")) }
     expect(read({ console: [] })).toMatchObject({ client: { kind: "invalid", reason: `'console' in ${f} is not an object` }, problems: [`'console' in ${f} is not an object`] })
+  })
+  test("only a settings file that does not exist is absent; one that exists but cannot be read leaves the selection unknown, never absent", () => {
+    expect(readHomeSettings(home, fake({ "/h/state/x": "" })).client).toEqual({ kind: "absent" }) // no file at all
+    const unknown = (files: Files) => readHomeSettings(home, files).client.kind
+    expect(unknown(fake({ [f]: "{" }))).toBe("unknown") // malformed JSONC
+    expect(unknown(fake({ [f]: "[]" }))).toBe("unknown") // not an object
+    expect(unknown(fake({ [f]: "{}" }, { moved: { [f]: "/elsewhere/isc.jsonc" } }))).toBe("unknown") // redirected
+    expect(unknown({ ...fake({ [f]: "{}" }), kind: (p) => resolve(p) === resolve(f) ? "unreadable" : null })).toBe("unknown") // cannot be examined
+    expect(unknown({ ...fake({ [f]: "{}" }), read: () => null })).toBe("unknown") // exists, cannot be read
+    expect(unknown(fake({ [f]: "{}" }))).toBe("absent") // control: readable, with no client named
+  })
+  test("realFiles: only a path that does not exist is missing", () => {
+    const d = dir("kinds"), file = write(join(d, "f.txt"), "x")
+    expect(realFiles.kind(join(d, "none.txt"))).toBeNull(); expect(realFiles.kind(join(file, "below"))).toBeNull() // ENOENT, ENOTDIR
+    expect(realFiles.kind(file)).toBe("file"); expect(realFiles.kind(d)).toBe("other")
+    expect(regularFile(file, { ...realFiles, kind: () => "unreadable" })).toBe(`${file} could not be examined`)
   })
 })
 
@@ -144,6 +160,7 @@ describe("the Interlink client", () => {
     const bundle = bundledClient(checkout().main, realFiles)
     expect(selectClient(settings({ kind: "absent" }), bundle, realFiles)).toBe(bundle)
     expect(selectClient(settings({ kind: "invalid", reason: "R" }), bundle, realFiles)).toEqual({ missing: "Interlink's client setting is invalid: R" })
+    expect(selectClient(settings({ kind: "unknown", reason: "U" }), bundle, realFiles)).toEqual({ missing: "Interlink's client setting could not be read: U" })
   })
   test("a named client needs its bunfig.toml beside it unless it is the explicitly selected legacy client", () => {
     const d = dir("client"), drv = write(join(d, "oc-interlink-v2.ts"), ""), bundle = bundledClient(checkout().main, realFiles)
@@ -164,7 +181,7 @@ describe("the Interlink client", () => {
 })
 
 describe("binding, in order", () => {
-  const api = (pid: number) => ({ client: { server: { info: async () => ({ pid }) } } }) as any
+  const api = (pid: number, ids?: string[]) => ({ client: { server: { info: async () => ({ pid, ...(ids ? { experimental: { eventStreamClients: ids.length, eventStreamIDs: ids } } : {}) }) } } }) as any
   const PLAIN = ["bun", "index.ts"], ATTACHED = (url = URL_A) => ["bun", "index.ts", "--server", url]
   /** A home with its registration, settings and, when asked, a checkout whose bundled client is the fake Interlink. */
   function home(opts: { pid?: number; url?: string; settings?: object; viewer?: boolean; answer?: object; bundle?: boolean; registration?: string } = {}) {
@@ -182,12 +199,47 @@ describe("binding, in order", () => {
     return { h, base, file, env, main, settingsFile: resolve(join(h, "config", "opencode", "isc.jsonc")) }
   }
   type Home = ReturnType<typeof home>
-  const bind = (x: Home, files: Files, argv: string[], pid = 4242) => bindHome(api(pid), undefined, { files, env: x.env, argv, main: x.main })
+  const bind = (x: Home, files: Files, argv: string[], pid = 4242, stream?: { own: () => string | undefined; ids?: string[] }) =>
+    bindHome(api(pid, stream?.ids), undefined, { files, env: x.env, argv, main: x.main, ...(stream ? { ownID: stream.own } : {}) })
   /** Zero settings reads and no binding: what every unproved case must give. */
-  const refusedUnread = async (x: Home, argv: string[], expected: string, pid = 4242) => {
-    const { f, reads } = spied(), r = await bind(x, f, argv, pid)
+  const refusedUnread = async (x: Home, argv: string[], expected: string, pid = 4242, stream?: { own: () => string | undefined; ids?: string[] }) => {
+    const { f, reads } = spied(), r = await bind(x, f, argv, pid, stream)
     expect("refused" in r && r.refused).toContain(expected); expect(reads).not.toContain(x.settingsFile)
   }
+  const EVS_A = `evs_${"a".repeat(32)}`, EVS_A2 = `evs_${"b".repeat(32)}`, EVS_B = `evs_${"c".repeat(32)}`
+  test("the plugin's client must reach the service this window's stream is on: same service binds; one that lists another service's streams refuses and asks to reopen; zero settings reads", async () => {
+    const settings = { root: resolve(tmp, "isc-root") }
+    // The same service after a reconnect (same endpoint): its list holds this window's stream.
+    expect(await bind(home({ settings }), realFiles, PLAIN, 4242, { own: () => EVS_A, ids: [EVS_B, EVS_A] })).toMatchObject({ registration: { pid: 4242 } })
+    expect(await bind(home({ settings }), realFiles, ATTACHED(), 4242, { own: () => EVS_A, ids: [EVS_A] })).toMatchObject({ endpoint: ATTACH() }) // attach-only
+    // A managed reconnect moved the window elsewhere: the plugin's client still reads the old address, whose list does not hold this stream.
+    await refusedUnread(home({ settings }), PLAIN, "this window reconnected to a different service than the one its console can reach; reopen this window", 4242, { own: () => EVS_A, ids: [EVS_B] })
+    await refusedUnread(home({ settings }), PLAIN, "this window reconnected to a different service", 4242, { own: () => EVS_A, ids: [] })
+    // A private server (no service configured): it lists this stream, but no registration names it.
+    await refusedUnread(home({ settings }), PLAIN, "names another service", 9999, { own: () => EVS_A, ids: [EVS_A] })
+    // Not connected right now, or the connection changed while it was read: refused, and bound again on the next connection.
+    await refusedUnread(home({ settings }), PLAIN, "this window's event stream is not connected right now", 4242, { own: () => undefined, ids: [EVS_A] })
+    let n = 0; await refusedUnread(home({ settings }), PLAIN, "this window's connection changed while it was being checked", 4242, { own: () => n++ ? EVS_A2 : EVS_A, ids: [EVS_A, EVS_A2] })
+    // An older host: no own-ID read, or no stream list, and only the PID proves the service.
+    expect(await bind(home({ settings }), realFiles, PLAIN, 4242, undefined)).toMatchObject({ registration: { pid: 4242 } })
+    expect(await bind(home({ settings }), realFiles, PLAIN, 4242, { own: () => EVS_A })).toMatchObject({ registration: { pid: 4242 } })
+  })
+  test("an unreadable settings file with a viable bundle present: no client, its reason shown, and no control child can start; a missing file selects the bundle", async () => {
+    const launchable = async (x: Home, files: Files) => {
+      const b = await bind(x, files, PLAIN) as HomeBinding, config = configOf({ ...b, rev: 1 }, { bun: process.execPath, iscCli: "I" }); let spawned = 0
+      const r = await run({ tool: "interlink-v2", op: "interrupt", serviceFile: b.registration.file, session: "ses_a" }, config, { spawner: (() => { spawned++; throw new Error("no") }) as any })
+      return { b, spawned, error: r.error }
+    }
+    const absent = home({ bundle: true }); expect((await bind(absent, realFiles, PLAIN) as HomeBinding).client).toMatchObject({ origin: "bundled" })
+    const malformed = home({ bundle: true }); write(malformed.settingsFile, "{ \"root\": ")
+    const same = (x: Home) => (p: string) => resolve(p) === x.settingsFile
+    const redirected = home({ bundle: true, settings: { root: resolve(tmp, "r") } }), denied = home({ bundle: true, settings: { root: resolve(tmp, "r") } }), unread = home({ bundle: true, settings: { root: resolve(tmp, "r") } })
+    for (const [x, files] of [[malformed, realFiles], [redirected, { ...realFiles, real: (p: string) => same(redirected)(p) ? resolve(tmp, "elsewhere.jsonc") : realFiles.real(p) }],
+      [denied, { ...realFiles, kind: (p: string) => same(denied)(p) ? "unreadable" as const : realFiles.kind(p) }], [unread, { ...realFiles, read: (p: string) => same(unread)(p) ? null : realFiles.read(p) }]] as [Home, Files][]) {
+      const { b, spawned, error } = await launchable(x, files)
+      expect(b.client).toBeNull(); expect(b.clientMissing).toStartWith("Interlink's client setting could not be read: "); expect(spawned).toBe(0); expect(error).toStartWith("refused:")
+    }
+  }, 60_000)
   test("this window's own state, default mode: the registration, then the home's settings, then the client; configOf gives the root and config home", async () => {
     const x = home({ settings: { root: resolve(tmp, "isc-root") } }), { f, reads } = spied()
     const b = await bind(x, f, PLAIN) as HomeBinding
@@ -254,5 +306,10 @@ describe("binding, in order", () => {
     register(x.base, 4242, "native_new"); await expect(freshBinding(c(4242))).rejects.toThrow("this window's server is no longer the service it was bound to")
     await expect(freshBinding(c(4242, null))).rejects.toThrow("this window is not bound to its service's home yet")
     await expect(freshBinding(c(4242, { refused: "why" }))).rejects.toThrow("why")
+    // Where the host reports the window's own stream: the plugin's client must list it, as at binding.
+    register(x.base, 4242, "native_a")
+    const streamed = (ids: string[]) => ({ api: api(4242, ids), home: () => b, ownStreamID: () => EVS_A })
+    expect(await freshBinding(streamed([EVS_A]))).toMatchObject({ pid: 4242 })
+    await expect(freshBinding(streamed([EVS_B]))).rejects.toThrow("this window reconnected to a different service")
   })
 })

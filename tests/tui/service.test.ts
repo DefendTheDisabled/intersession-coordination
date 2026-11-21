@@ -23,6 +23,14 @@ describe("the decoder's classes", () => {
     expect(retirement({ ...result({}), ok: false, code: null, error: "spawn failed: ENOENT" }, target).kind).toBe("not-started")
     expect(retirement({ ...result({}), ok: false, code: null, error: "refused: this window's binding changed, so nothing was sent" }, target).kind).toBe("not-started")
   })
+  test("a named refusal is pre-intent only as the bare { error } document: the same text and exit code with any receipt field is unknown", () => {
+    const named = "generation/version/retirement state changed", bare = result({ error: named }, false)
+    expect(retirement(bare, target)).toEqual({ kind: "not-started", reason: named })
+    for (const extra of [{ stoppingKept: true }, { stoppingKept: false }, { stoppingKept: "false" }, { stoppingKept: null }, { ptyShutdownUnconfirmed: true }, { ...base }]) {
+      const r = retirement(result({ error: named, ...extra }, false), target)
+      expect(r.kind, JSON.stringify(extra)).toBe("unknown") // the opposite outcome, for the same text and exit code
+    }
+  })
   test("a verified success only when retired, released, with no stoppingKept and a true-or-false terminal flag", () => {
     expect(retirement(result(stopped), target)).toEqual({ kind: "retired" })
     expect(retirement(result({ ...stopped, ptyShutdownUnconfirmed: true }), target)).toEqual({ kind: "retired" })

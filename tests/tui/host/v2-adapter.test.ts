@@ -152,7 +152,8 @@ hostTest("native fuzzy ranking at scale: more than ten matches across both categ
   const { nativeSelect } = compile(oracleCode, ["nativeSelect"], { ...solid, fuzzysort: coreFuzzysort,
     pipe: (x: any, ...fs: any[]) => fs.reduce((v, f) => f(v), x), filter: (fn: any) => (xs: any[]) => xs.filter(fn),
     groupBy: (fn: any) => (xs: any[]) => Object.groupBy(xs, fn), entries: () => Object.entries, flatMap: (fn: any) => (xs: any[]) => xs.flatMap(fn) })
-  const options: { title: string; category?: string; searchText?: string; disabled?: boolean }[] = [
+  const options: { title: string; category?: string; searchText?: string; disabled?: boolean; value?: string }[] = [
+    { title: "tie/job", category: "Active", value: "first" }, { title: "tie/job", category: "Active", value: "second" }, // an exact tie, told apart by value
     ...Array.from({ length: 14 }, (_, i) => ({ title: `team-${String.fromCharCode(97 + i)}/job-${i}`, category: "Active" })),
     ...Array.from({ length: 12 }, (_, i) => ({ title: `old-${String.fromCharCode(97 + i)}/job-run-${i}`, category: "Archived" })),
     { title: "j-x-o-x-b far apart", category: "Active" }, { title: "JOB IN CAPITALS", category: "Archived" }, { title: "Jöb with a diaeresis", category: "Active" },
@@ -162,17 +163,21 @@ hostTest("native fuzzy ranking at scale: more than ten matches across both categ
   const code = between(readFileSync(join(import.meta.dir, "../../../src/tui/core/filter.ts"), "utf8"), "export function selectOptions")
   const check = (text: string) => {
     const f = compile(text, ["selectOptions"], { fuzzysort }).selectOptions
-    for (const query of ["job", "JOB", "jb", "bj", "jxoxb", "jöb", "öb", "日本", "仕事", "hidden", "keyword", "category", "no", "zzz", ""]) expect(f(options, query)).toEqual(expected(query))
+    for (const query of ["job", "JOB", "jb", "bj", "jxoxb", "jöb", "öb", "日本", "仕事", "hidden", "keyword", "category", "no", "zzz", "tie/job", ""]) expect(f(options, query)).toEqual(expected(query))
     const all = f(options, "job"); expect(all.length).toBeGreaterThan(10) // no cap at ten
     expect(new Set(all.map((r: any) => r.category)).size).toBeGreaterThanOrEqual(2); expect(all.map((r: any) => r.title)).not.toContain("job disabled")
     expect(f(options, "jxoxb").map((r: any) => r.title)).toContain("j-x-o-x-b far apart") // a weak, spread match is kept
     expect(f(options, "hidden").map((r: any) => r.title)).toEqual(["only searchText"]); expect(f(options, "zzz")).toEqual([]) // missing keys: positive and negative
-    // Pinned independently of the oracle: the same job under both categories, Active first.
+    // Pinned independently of the oracle: the unique exact title ranks first; an exact tie comes back in the order
+    // fuzzysort gives it, later option first, which is also Core's order (the oracle above runs the same query).
     expect(f(options, "team-a/job-0").map((r: any) => r.title).slice(0, 1)).toEqual(["team-a/job-0"])
+    expect(f(options, "tie/job").filter((r: any) => r.title === "tie/job").map((r: any) => r.value)).toEqual(["second", "first"])
+    expect(expected("tie/job").filter((r: any) => r.title === "tie/job").map((r: any) => r.value)).toEqual(["second", "first"])
   }
   check(code)
-  expect(() => check(mutant(code, "keys: [\"title\", \"category\", \"searchText\"],", "keys: [\"title\", \"category\", \"searchText\"], limit: 10,"))).toThrow()
-  expect(() => check(mutant(code, "keys: [\"title\", \"category\", \"searchText\"],", "keys: [\"title\", \"category\", \"searchText\"], threshold: 0.5,"))).toThrow()
+  const failsAnAssertion = /expect\(|toEqual|toBe|toContain|toBeGreaterThan/
+  expect(() => check(mutant(code, "keys: [\"title\", \"category\", \"searchText\"],", "keys: [\"title\", \"category\", \"searchText\"], limit: 10,"))).toThrow(failsAnAssertion)
+  expect(() => check(mutant(code, "keys: [\"title\", \"category\", \"searchText\"],", "keys: [\"title\", \"category\", \"searchText\"], threshold: 0.5,"))).toThrow(failsAnAssertion)
   // Not a mutant here: dropping the needle's toLowerCase changes nothing, as fuzzysort ignores case itself.
 })
 
@@ -243,7 +248,8 @@ hostTest("v2 reconciled-route family: unchanged data identity remounts job AND a
 function consoleOf(text: string, over: Record<string, any> = {}) {
   const calls: any[] = [], closed: any[] = [], fresh: any[] = []
   const deps = { ...solid, Flights, join, RootWatch: class { close() { closed.push("watch") } }, run: async (r: any, config: any, o: any) => { calls.push({ r, config, o }); return { ok: true } },
-    readJobs: async () => ok({ root: "x", jobs: [] }), ownIscCli: () => "C:/pkg/src/cli/isc.ts", bunOk: () => true, clientStrip: () => ({}), savedStrips: () => [],
+    readJobs: over.readJobs ?? (async () => ok({ root: "x", jobs: [] })), ownIscCli: () => "C:/pkg/src/cli/isc.ts", bunOk: () => true, clientStrip: () => ({}), savedStrips: () => [],
+    atRoot: compile(between(source("shared.tsx"), "export const atRoot", "const refusedRun"), ["atRoot"]).atRoot,
     refusedRun: (error: string) => ({ ok: false, code: null, stdout: "", stderr: "", timedOut: false, aborted: false, error, elapsedMs: 0 }),
     configOf: (home: any, base: any) => ({ ...base, ...(home && !("refused" in home) ? { iscRoot: "C:/fixture/isc", iscConfigHome: "C:/fixture/home/config" } : { iscRootMissing: "not bound" }) }),
     keySet: () => new Set<string>(), revOf: (h: any) => h?.rev ?? null,
@@ -300,7 +306,69 @@ hostTest("a new ISC root drops the old root's drafts, page positions and job lis
     dispose()
   }
   await check(code)
-  await expect(check(mutant(code, "resetRoot: () => { c.drafts.clear(); ", "resetRoot: () => { "))).rejects.toThrow()
+  await expect(check(mutant(code, "resetRoot: () => { c.closeMenu(); c.drafts.clear(); ", "resetRoot: () => { c.closeMenu(); "))).rejects.toThrow()
+})
+
+hostTest("a read of the old ISC root is neither joined nor shown once the root changes; the runner refuses a request from another root, before it starts and after a post's proof; four mutations killed", async () => {
+  const code = consoleCode(), home = (rev: number) => ({ key: "k", rev, registration: {}, settings: {}, client: null, clientMissing: "x", launcher: "none" })
+  const check = async (text: string) => {
+    const held: ((v: any) => void)[] = []
+    const x = consoleOf(text, { readJobs: () => new Promise((resolve) => { held.push(resolve) }) }); x.c.setHome(home(1))
+    const a = x.c.refreshJobs(); x.c.resetRoot(); const b = x.c.refreshJobs()
+    expect(held.length).toBe(2) // the new root's read is its own, not the old root's joined
+    held[0]!(ok({ root: "A", jobs: [] })); await a; expect(x.c.jobs()).toBeUndefined() // the old root's answer, after the change: not shown
+    held[1]!(ok({ root: "B", jobs: [] })); await b; expect(x.c.goodJobs()?.value.root).toBe("B")
+    const before = x.calls.length
+    expect((await x.c.runner({ tool: "isc", op: "status" }, undefined, undefined, { root: 0 })).error).toBe("refused: this window's ISC root changed, so nothing was sent")
+    expect(x.calls.length).toBe(before)
+    await x.c.runner({ tool: "isc", op: "status" }, undefined, undefined, { root: 1 }); expect(x.calls.length).toBe(before + 1) // control: the current root runs
+    x.dispose()
+    // A new root while a post's proof is taken, as for a deferred send or an old participant menu's Wake: nothing is sent.
+    let moved: any; const y = consoleOf(text, { duringProof: () => moved.c.resetRoot() }); moved = y; y.c.setHome(home(1))
+    expect((await y.c.runner({ tool: "isc", op: "write", job: "p/j", body: "plain" }, undefined, undefined, { root: 0 })).error).toBe("refused: this window's ISC root changed, so nothing was sent")
+    expect(y.calls).toEqual([]); y.dispose()
+  }
+  await check(code)
+  for (const [from, to] of [["flights.run(`isc:status:${root}`", "flights.run(`isc:status`"], ["&& rootKey() === root) { setJobs(r)", ") { setJobs(r)"],
+    ["expect?.root !== undefined && expect.root !== rootKey() ?", "false ?"], ["if (rootKey() !== root) return refusedRun(", "if (false) return refusedRun("]] as const)
+    await expect(check(mutant(code, from, to))).rejects.toThrow(/expect\(|toBe|toEqual|Undefined/)
+})
+
+hostTest("archived jobs are read for one root: a held read of the old root is not shown after a new root, and the new root is read instead; mutation killed", async () => {
+  const code = between(source("jobs.tsx"), "export function useJobs", "export function JobsDialog")
+  const check = async (text: string) => {
+    const held: ((v: any) => void)[] = [], [rootKey, setRootKey] = solid.createSignal(0), [good] = solid.createSignal(ok({ root: "x", jobs: [] }))
+    const c: any = { flights: new Flights(), runner() {}, rootKey, goodJobs: good, jobs: good, refreshJobs: async () => {} }
+    const make = compile(text, ["useJobs"], { ...solid, Coalesce, SETTLE_MS: 0, onRootChange() {}, fire: (fn: any) => void fn(), atRoot: (x: any) => x.runner,
+      readArchived: () => new Promise((resolve) => { held.push(resolve) }) })
+    const r = root(() => make.useJobs(c)); await tick()
+    expect(held.length).toBe(1)
+    setRootKey(1); held[0]!(ok({ jobs: [{ id: "old/root" }] })); await tick()
+    expect(r.out.archived()).toBeUndefined(); expect(held.length).toBe(2) // the old root's answer is dropped; the new root is read
+    held[1]!(ok({ jobs: [{ id: "new/root" }] })); await tick(); expect(r.out.archived()?.value.jobs[0].id).toBe("new/root")
+    r.dispose()
+  }
+  await check(code)
+  await expect(check(mutant(code, "if (untrack(c.rootKey) !== root) { arch.trigger(); return }", ""))).rejects.toThrow(/expect\(|toBe/)
+})
+
+hostTest("the message box's deferred send posts only to the root it was mounted under, naming it; torn down or under a new root it sends nothing; two mutations killed", async () => {
+  const slice = between(source("job.tsx"), "  // The box posts to the root it was mounted under.", "  createEffect(() => { const d = tick();")
+  const check = async (text: string) => {
+    const posted: any[] = [], cleanups: (() => void)[] = []
+    const make = compile(`function box(c, props, input) { const auto = () => undefined, sync = () => {}, drafts = new Map(), mentions = () => [], addressing = () => ({ to: [], wake: [] }), api = {}
+      const draft = () => { let d = drafts.get(props.job); if (!d) drafts.set(props.job, d = { text: "", mentions: [], sending: false }); return d }
+      ${text}; return send }`, ["box"], { untrack: (f: any) => f(), onCleanup: (f: any) => cleanups.push(f), POST, showToast() {}, fire: (fn: any) => void fn(),
+      postAsUser: async (...args: any[]) => { posted.push(args); return { kind: "sent" } }, oneToast: () => undefined, postToasts: () => [] })
+    let root = 0; const c = { rootKey: () => root, runner: {} }
+    const send = make.box(c, { job: "p/j" }, { plainText: "hello" })
+    send(); await tick(); expect(posted.length).toBe(1); expect(posted[0][4]).toMatchObject({ expect: { root: 0 } })
+    root = 1; send(); await tick(); expect(posted.length).toBe(1) // a new root before the deferred send ran: nothing
+    root = 0; cleanups.forEach((f) => f()); send(); await tick(); expect(posted.length).toBe(1) // torn down: nothing
+  }
+  await check(slice)
+  for (const [from, to] of [["if (disposed || untrack(c.rootKey) !== root || !input", "if (!input"], ["{ wake, expect: { root },", "{ wake,"]] as const)
+    await expect(check(mutant(slice, from, to))).rejects.toThrow(/expect\(|toBe|toMatchObject/)
 })
 
 hostTest("every post proves the binding first; only a wake passes its service file and server PID together; a failed proof or a rebind during it sends nothing; other requests prove nothing; a caller naming another binding is refused; five mutations killed", async () => {
@@ -331,7 +399,7 @@ hostTest("every post proves the binding first; only a wake passes its service fi
   }
   await check(code)
   for (const [from, to] of [['if (request.op === "write") {', "if (false) {"], ["if (who.length) wake = { serviceFile: b.file, hostPid: b.pid }", "wake = { serviceFile: b.file, hostPid: b.pid }"],
-    ["wake = { serviceFile: b.file, hostPid: b.pid }", "wake = { serviceFile: b.file, hostPid: process.pid }"], ["if (expect && expect.rev !== rev) return refusedRun(", "if (false) return refusedRun("],
+    ["wake = { serviceFile: b.file, hostPid: b.pid }", "wake = { serviceFile: b.file, hostPid: process.pid }"], ['expect && "rev" in expect && expect.rev !== revOf(home()) ?', "false ?"],
     ["if (revOf(home()) !== rev) return refusedRun(", "if (false) return refusedRun("]] as const)
     await expect(check(mutant(code, from, to))).rejects.toThrow()
 })
@@ -374,8 +442,8 @@ hostTest("v2 watch family: job reads follow local events; archived views do not 
   const check = async (text: string) => {
     for (const archive of [false, true]) {
       let reads = 0, notify: ((event: { file: string }) => void) | undefined
-      const make = compile(text, ["useJobView"], { ...solid, Coalesce, CHECK_MS: 100_000, sinceRead: () => async () => {}, join, jobDir: () => "C:/fixture", jobMarkOf: async () => ({}), readView: async () => { reads++; return ok({ events: [], job: job() }) }, onRootChange: (_: any, _j: any, fn: (event: { file: string }) => void) => { notify = fn }, fire: (fn: any) => void fn() })
-      const r = root(() => make.useJobView({ flights: new Flights(), runner() {} }, "p/j", archive)); await tick(); expect(reads).toBe(1)
+      const make = compile(text, ["useJobView"], { ...solid, Coalesce, CHECK_MS: 100_000, sinceRead: () => async () => {}, join, jobDir: () => "C:/fixture", jobMarkOf: async () => ({}), readView: async () => { reads++; return ok({ events: [], job: job() }) }, onRootChange: (_: any, _j: any, fn: (event: { file: string }) => void) => { notify = fn }, fire: (fn: any) => void fn(), atRoot: (c: any) => c.runner })
+      const r = root(() => make.useJobView({ flights: new Flights(), runner() {}, rootKey: () => 0 }, "p/j", archive)); await tick(); expect(reads).toBe(1)
       if (archive) expect(notify).toBeUndefined()
       else { notify!({ file: "events" }); await tick(); expect(reads).toBe(2) }
       r.dispose()
@@ -403,7 +471,7 @@ hostTest("v2 composer family: native IDs, confirmed post clears; a newer draft a
   const check = async (text: string) => {
     const a = api(), [changed, bump] = solid.createSignal(0), mounts: Array<() => void> = []
     let sent: any, finish!: (value: any) => void
-    const c: any = { api: a, drafts: new Map(), draftsChanged: changed, touchDrafts: () => bump((n: number) => n + 1) }
+    const c: any = { api: a, drafts: new Map(), draftsChanged: changed, touchDrafts: () => bump((n: number) => n + 1), rootKey: () => 0 }
     const make = compile(text, ["MessageBox"], { ...solid, onMount: (f: () => void) => mounts.push(f), colors: () => theme(), useTerminalDimensions: () => () => ({ width: 120, height: 40 }), offsets: () => mention,
       mentionStyle: () => ({ getStyleId: () => 1 }), POST, fire: (f: any) => void f(), postAsUser: (...args: any[]) => { sent = args; return new Promise((r) => { finish = r }) }, oneToast: () => null, postToasts: () => [], showToast() {} })
     const r = root(() => make.MessageBox({ c, job: "p/j", view: () => ({ participants: [] }) })), box = r.out
@@ -453,7 +521,7 @@ hostTest("v2 cursor-menu family: Portal uses terminal origin, safe first selecti
 hostTest("v2 page family: job scroll/draft state is window-memory, native navigation commands keep configured IDs; mutation killed", () => {
   const code = between(source("job.tsx"), "function JobPage", "  // Non-author") + "return {win,setWin,shownAll,first,latest,attach:(r)=>scroll=r}; }"
   const check = (text: string) => {
-    const a = api(), c: any = { api: a, positions: new Map([["p/j:false", { win: { kind: "range", start: 0, end: 2 }, top: 7, shownAll: new Set([1]), seenSeq: 2 }]]) }
+    const a = api(), c: any = { api: a, rootKey: () => 0, positions: new Map([["p/j:false", { win: { kind: "range", start: 0, end: 2 }, top: 7, shownAll: new Set([1]), seenSeq: 2 }]]) }
     const make = compile(text, ["JobPage"], { ...solid, ...model, colors: () => ({}), baseMode: () => true, navigate() {}, ROUTES, keyText: () => "ctrl+p" })
     const r = root(() => make.JobPage({ c, job: "p/j", archive: false, loaded: () => undefined, failed: () => undefined })), v = r.out
     expect(v.win()).toEqual({ kind: "range", start: 0, end: 2 }); expect(v.shownAll().has(1)).toBe(true)

@@ -3,7 +3,7 @@
 import { SyntaxStyle, type BoxRenderable, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { join } from "node:path"
-import { createComputed, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
+import { createComputed, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { CHECK_MS, Coalesce, jobMarkOf, sinceRead, type JobMark } from "../core/flight.ts"
 import { postAsUser, readView, type JobView } from "../core/isc.ts"
 import { matchMentions, type Mention } from "../core/mention.ts"
@@ -15,7 +15,7 @@ import { baseMode } from "./host.ts"
 import { jobCrumbs, upToJobs } from "./jobs.tsx"
 import { claimRight, onRightClick, showCursorMenu } from "./context-menu.tsx"
 import { chooseParticipant, openPlan, showParticipantActions } from "./actions.tsx"
-import { clicked, colors, EMPTY_BORDER, fire, JobId, jobDir, keyText, Lines, nativeScroll, navigate, onRootChange, Page, PLACE, RE_JOB, ROUTES, showToast, SPLIT_BORDER, type Console, type Draft, type HeaderSpec } from "./shared.tsx"
+import { atRoot, clicked, colors, EMPTY_BORDER, fire, JobId, jobDir, keyText, Lines, nativeScroll, navigate, onRootChange, Page, PLACE, RE_JOB, ROUTES, showToast, SPLIT_BORDER, type Console, type Draft, type HeaderSpec } from "./shared.tsx"
 
 export function JobRoute(props: { c: Console; params?: Record<string, unknown> }) {
   // ff09 reconciles data in place on same-name navigation. Key by the values we read, not the data object.
@@ -46,11 +46,13 @@ export function useJobView(c: Console, job: string, archive: boolean) {
   const life = new AbortController(), [loaded, setLoaded] = createSignal<Extract<Read<JobView>, { ok: true }>>()
   const [failed, setFailed] = createSignal<Extract<Read<JobView>, { ok: false }>>()
   let known = new Map<number, IscEvent>(), retry: ReturnType<typeof setTimeout> | undefined, seen: JobMark | undefined
+  // This view reads the root it was mounted under (the page remounts on a new one); a reply from another root is never shown.
+  const root = untrack(c.rootKey)
   const markNow = () => jobMarkOf(join(jobDir(c, job), "events.jsonl"), join(jobDir(c, job), "plan.md"))
   const reread = new Coalesce(async () => {
     if (!archive) seen = await markNow()
-    const r = await c.flights.run(`isc:view:${job}:${archive}`, (s) => readView(c.runner, job, archive, s), life.signal)
-    if (!r) return
+    const r = await c.flights.run(`isc:view:${root}:${job}:${archive}`, (s) => readView(atRoot(c, root), job, archive, s), life.signal)
+    if (!r || untrack(c.rootKey) !== root) return
     if (!r.ok) { setFailed(r); retry ??= setTimeout(() => { retry = undefined; reread.trigger() }, 10_000); return }
     r.value.events = r.value.events.map((e) => known.get(e.seq) ?? e)
     known = new Map(r.value.events.map((e) => [e.seq, e]))
@@ -73,7 +75,7 @@ type Loaded = () => Extract<Read<JobView>, { ok: true }> | undefined
 type Failed = () => Extract<Read<JobView>, { ok: false }> | undefined
 function JobPage(props: { c: Console; job: string; archive: boolean; params?: Record<string, unknown>; loaded: Loaded; failed: Failed }) {
   const { c } = props, { api } = c, theme = () => colors(api), { loaded, failed } = props
-  const positionKey = `${props.job}:${props.archive}`, saved = c.positions.get(positionKey)
+  const positionKey = `${props.job}:${props.archive}`, saved = c.positions.get(positionKey), root = untrack(c.rootKey)
   const [win, setWin] = createSignal<ChannelWindow>(saved?.win ?? LATEST_WINDOW)
   const [shownAll, setShownAll] = createSignal(saved?.shownAll ?? new Set<number>()), [newBelow, setNewBelow] = createSignal(0)
   let scroll: ScrollBoxRenderable | undefined, seenSeq = saved?.seenSeq ?? 0, shifting = false, disposed = false
@@ -176,7 +178,8 @@ function JobPage(props: { c: Console; job: string; archive: boolean; params?: Re
     restored = true
     afterLayout(() => !!scroll && scroll.scrollHeight > 0, () => { if (scroll) scroll.scrollTop = saved.top })
   })
-  onCleanup(() => { disposed = true; nav++; c.positions.set(positionKey, { win: win(), top: scroll?.scrollTop ?? saved?.top ?? 0, shownAll: shownAll(), seenSeq }) })
+  // Kept for this root only: a page torn down by a new root does not put its old position back.
+  onCleanup(() => { disposed = true; nav++; if (untrack(c.rootKey) === root) c.positions.set(positionKey, { win: win(), top: scroll?.scrollTop ?? saved?.top ?? 0, shownAll: shownAll(), seenSeq }) })
   // Non-author right clicks retain the accepted local page navigation menu.
   const menu = onRightClick(c, (at) => showCursorMenu(c, at, [{ id: "plan", title: "Plan" }, { id: "participants", title: "Participants" }], (id) => navigate(api, id === "plan" ? ROUTES.plan : ROUTES.participants, props.params)))
   const Head = (p: { h: ReturnType<typeof messageHeader>; author: boolean; by?: string }) => <box flexDirection="row" flexWrap="wrap" columnGap={1} flexShrink={0}>
@@ -253,8 +256,13 @@ function MessageBox(props: { c: Console; job: string; view: () => JobView }) {
   }
   const restore = (d: Draft) => { if (!input) return; input.extmarks.clear(); input.setText(d.text); for (const m of d.mentions) input.extmarks.create({ start: m.start, end: m.end, virtual: true, styleId: styleId(), typeId: mentionType }); sync() }
   const clear = () => { if (input) { input.extmarks.clear(); input.clear(); sync() } }
+  // The box posts to the root it was mounted under. Enter's send is deferred, so it may run after this box was torn
+  // down for a new root: then it sends nothing, and the runner refuses the old root's post too.
+  const root = untrack(c.rootKey)
+  let disposed = false
+  onCleanup(() => { disposed = true })
   const send = () => {
-    if (!input || auto()?.visible()) return
+    if (disposed || untrack(c.rootKey) !== root || !input || auto()?.visible()) return
     sync(); const d = draft(), body = input.plainText
     if (!body.trim() || d.sending) return
     const { to, wake } = addressing(body, mentions())
@@ -262,7 +270,7 @@ function MessageBox(props: { c: Console; job: string; view: () => JobView }) {
     const token = {}; d.sending = token
     const release = () => { if (d.sending === token) d.sending = false }
     fire(async () => {
-      const r = await postAsUser(c.runner, props.job, body, to, { wake,
+      const r = await postAsUser(c.runner, props.job, body, to, { wake, expect: { root },
         onSent: () => { release(); if (d.text === body) { d.text = ""; d.mentions = []; d.clearIfShowing = body; c.touchDrafts() } },
       }); release(); const t = oneToast(postToasts(r)); if (t) showToast(api, t)
     })

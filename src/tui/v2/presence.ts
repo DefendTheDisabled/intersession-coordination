@@ -65,8 +65,9 @@ export function usePresence(c: Console, inspect?: string) {
  * (Re)binds the window's home (v2/binding.ts). Each bind that completes while it is still the latest one started
  * becomes the current binding with a new revision; an older one finishing later is discarded.
  *
- * What a new revision keeps: the ISC root, for the same registration. A root is read when its registration is
- * first bound and changes only with a new registration, never by editing `isc.jsonc` while the service runs.
+ * What a new revision keeps: the ISC root, for the same registration, including across refused binds in between. A
+ * root is read when its registration is first bound and changes only with a new registration, never by editing
+ * `isc.jsonc` while the service runs.
  * What it does not: the console settings (launcher and Interlink client), which are adopted from each bind,
  * including a reconnect to the same registration, and the service classification and every Stop server sample,
  * which belong to one binding and are read again. A stop whose outcome is unknown stays unknown for its generation.
@@ -75,22 +76,26 @@ export function usePresence(c: Console, inspect?: string) {
 export async function rebind(c: Console, signal?: AbortSignal, options: { refresh?: boolean } = {}): Promise<void> {
   const seq = ++c.bindSeq
   let next: Awaited<ReturnType<typeof bindHome>>
-  try { next = await bindHome(c.api, signal) } catch (e) { if (signal?.aborted) return; next = { refused: `this window's server could not be read (${e instanceof Error ? e.message : String(e)})` } }
+  try { next = await bindHome(c.api, signal, { ownID: c.ownStreamID }) } catch (e) { if (signal?.aborted) return; next = { refused: `this window's server could not be read (${e instanceof Error ? e.message : String(e)})` } }
   if (seq !== c.bindSeq) return // a later bind has started: this result is superseded
-  const old = c.home(), oldBound = old && !("refused" in old) ? old : null
-  const sameRegistration = !!oldBound && !("refused" in next) && oldBound.key === next.key
+  // The root last bound (c.activation) outlives a refused bind: a transient refusal neither drops the old root's
+  // pages and drafts nor lets the same registration come back with a root edited in the meantime.
+  const act = c.activation, sameRegistration = !!act && !("refused" in next) && act.key === next.key
   const published: Bound = "refused" in next ? { ...next, rev: seq }
-    : { ...next, rev: seq, ...(sameRegistration ? { settings: { ...next.settings, root: oldBound!.settings.root, rootMissing: oldBound!.settings.rootMissing } } : {}) }
-  const root = (h: Bound | null) => h && !("refused" in h) ? h.settings.root : null, oldRoot = root(old), newRoot = root(published)
+    : { ...next, rev: seq, ...(sameRegistration ? { settings: { ...next.settings, root: act!.root, rootMissing: act!.rootMissing } } : {}) }
   c.setStopGate(null); c.setBinding(null); c.setService({ kind: "unknown", reason: "not read" }); c.setServiceOutcome(null)
   c.setHome(published)
-  if (oldRoot !== newRoot && !(oldRoot && newRoot && samePath(oldRoot, newRoot))) {
-    if (old) c.resetRoot()
+  // A refused bind triggers no read, so a refusal cannot start a loop.
+  if ("refused" in published) return
+  c.activation = { key: published.key, root: published.settings.root, rootMissing: published.settings.rootMissing }
+  const oldRoot = act?.root ?? null, newRoot = published.settings.root
+  if (!act || (oldRoot !== newRoot && !(oldRoot && newRoot && samePath(oldRoot, newRoot)))) {
+    if (act) c.resetRoot()
     c.watch.setRoot(newRoot)
     void c.refreshJobs().catch(() => {})
   }
-  // A refused bind triggers no read, so a refusal cannot start a loop; the classification's own first bind passes refresh: false, as it reads next anyway.
-  if (options.refresh !== false && !("refused" in published)) c.refreshService?.()
+  // The classification's own first bind passes refresh: false, as it reads next anyway.
+  if (options.refresh !== false) c.refreshService?.()
 }
 
 /**
