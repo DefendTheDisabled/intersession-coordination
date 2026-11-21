@@ -1,6 +1,7 @@
 /** Deterministic replay, observer schedules, wait recovery and exclusion. */
 import { afterEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -498,4 +499,57 @@ test("Q-R3 randomized exclusion: two waiters and a holder never yield two starte
       expect(after.claims.filter((c) => c.start).length).toBeLessThanOrEqual(1);
     }
   }
+});
+
+// An orphaned wait (starter.ts) records the due observations, reports what it found, and never takes a turn.
+const GONE = "the process that started it (PID 4242) exited";
+const starter = (dir: string, when: "locked" | (() => boolean)) => () =>
+  (when === "locked" ? existsSync(join(dir, ".lock")) : when()) ? GONE : null;
+
+test("starter gone after the poll but before the locked start: no start, the lapse is still recorded", async () => {
+  // Gone only while the append lock is held, so only the under-lock check before `start` can see it.
+  const dir = await fixture(claim(), claim(B));
+  const f = clock(T + LAPSE_MS + 1_000);
+  await expect(waitForTurn(dir, who(B), 20, quiet, f.runtime, undefined, undefined, starter(dir, "locked")))
+    .rejects.toMatchObject({ code: "LOCKED", message: `wait ended without a grant: ${GONE}; claim j#7 was the unstarted holder and this wait did not start it: run isc wait again from a live shell, or release it` });
+  const s = await fromDisk(dir);
+  expect(s.events.some((e) => e.kind === "release" && e.claim === 6 && e.reason === LAPSE_REASON)).toBe(true);
+  expect(s.events.some((e) => e.kind === "start")).toBe(false);
+  expect(ownClaim(s, "ses_b")?.record.seq).toBe(7);
+});
+
+test("starter and recorded host lost together: the host-exit release is still recorded and reported", async () => {
+  const dir = await fixture(claim(), { kind: "start", claim: 6 }, claim(B, { host_pid: 99 }));
+  const f = clock(T, { 99: "alive" }); let gone = false;
+  f.runtime.sleep = async (ms) => { f.advance(ms); f.statuses[99] = "gone"; gone = true; };
+  await expect(waitForTurn(dir, who(B), 30, quiet, f.runtime, undefined, undefined, starter(dir, () => gone)))
+    .rejects.toMatchObject({ code: "NOT_FOUND", message: expect.stringContaining("claim j#8 released by B@demo:ses_b: host process 99 exited") });
+  const s = await fromDisk(dir);
+  expect(s.events.filter((e) => e.kind === "release" && e.claim === 8)).toHaveLength(1);
+  expect(s.events.some((e) => e.kind === "start" && e.claim === 8)).toBe(false);
+});
+
+test("starter gone after another wait took the turn: the earlier start is reported, none is added", async () => {
+  const dir = await fixture(claim(), claim(B));
+  const f = clock(); let gone = false;
+  f.runtime.sleep = async (ms) => {
+    f.advance(ms); gone = true;
+    await withJobLock(dir, quiet, async (job) => {
+      await appendQueue(job, A, "release", { claim: 6 }, f.runtime.now);
+      await job.append((seq) => ({ seq, kind: "start", ts: nowTs(new Date(f.runtime.now())), by: B, claim: 7 }));
+    });
+  };
+  const grant = await waitForTurn(dir, who(B), 30, quiet, f.runtime, undefined, undefined, starter(dir, () => gone));
+  expect(grant).toMatchObject({ claim: 7, result: "granted", alreadyStarted: true });
+  expect((await fromDisk(dir)).events.filter((e) => e.kind === "start")).toHaveLength(1);
+});
+
+test("starter gone with nothing else changed: ends LOCKED, naming only what it checked", async () => {
+  const dir = await fixture(claim(), { kind: "start", claim: 6 }, claim(B));
+  const f = clock(); let gone = false;
+  f.runtime.sleep = async (ms) => { f.advance(ms); gone = true; };
+  await expect(waitForTurn(dir, who(B), 30, quiet, f.runtime, undefined, undefined, starter(dir, () => gone)))
+    .rejects.toMatchObject({ code: "LOCKED", message: `wait ended without a grant: ${GONE}; claim j#8 was open and not started when checked: run isc wait again from a live shell, or release it` });
+  const s = await fromDisk(dir);
+  expect(s.events.some((e) => e.claim === 8 && (e.kind === "start" || e.kind === "release"))).toBe(false);
 });

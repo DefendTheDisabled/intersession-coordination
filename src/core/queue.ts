@@ -213,14 +213,14 @@ const transientRead = (e: unknown) => ["EACCES", "EPERM", "EBUSY", "EAGAIN", "EI
 export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeoutMs: number, warn: Warn, runtime: QueueRuntime = SYSTEM, check?: () => Promise<unknown>, effects?: QueueReach, starterGone?: StarterGone) {
   const eventsPath = join(jobDir, "events.jsonl");
   const ref = (seq: number) => `${basename(jobDir)}#${seq}`;
-  // A wait whose starter has exited must not take a turn nobody can use; its claim stays queued.
-  const orphaned = (claim: number | undefined) => {
-    const gone = starterGone?.();
-    if (gone) throw fail("LOCKED", `wait ended without a grant: ${gone}; claim ${ref(claim!)} stays queued: run isc wait again from a live shell, or release it`, { claim: claim ?? null, job: jobDir });
-  };
+  // A wait whose starter has exited takes no turn, since nobody is left to use it (starter.ts). It still
+  // runs its locked step first, so due observations are recorded and a release or an earlier start is
+  // reported as it is; the ending names only what this invocation established.
+  let target: number | undefined;
+  const ended = (gone: string, detail: string) =>
+    fail("LOCKED", `wait ended without a grant: ${gone}; ${detail}`, { claim: target ?? null, job: jobDir });
   const deadline = runtime.monotonic() + timeoutMs;
   let state: JobState | undefined;
-  let target: number | undefined;
   let registered = false;
   let refreshed = -Infinity;
   let metadata = { size: -1, mtimeMs: -1 };
@@ -252,7 +252,9 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
     }
     const alreadyStarted = c.start !== null;
     if (!c.start && job.state.claims[0]?.record.seq === c.record.seq) {
-      orphaned(c.record.seq); // the last check before the turn is taken, under the lock
+      // The last sample before the turn is taken. It is not atomic with the append below.
+      const gone = starterGone?.();
+      if (gone) throw ended(gone, `claim ${ref(c.record.seq)} was the unstarted holder and this wait did not start it: run isc wait again from a live shell, or release it`);
       // Active author + own open unstarted holder were checked above, under this
       // lock. Keep acceptance confirmation separate from that admission guard.
       const [appended] = await job.append((seq) => ({ seq, kind: "start", ts: nowTs(new Date(runtime.now())), by: me.by, claim: c.record.seq }));
@@ -290,7 +292,14 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
       catch (e) { if (!ordinaryContention(e)) throw e; }
     }
     await runtime.sleep(Math.min(runtime.pollMs, Math.max(0, deadline - runtime.monotonic())));
-    orphaned(target);
+    const gone = starterGone?.();
+    if (gone) {
+      let checked = false;
+      try { grant = await step(); if (grant) return grant; checked = true; }
+      catch (e) { if (!ordinaryContention(e)) throw e; }
+      throw ended(gone, checked ? `claim ${ref(target!)} was open and not started when checked: run isc wait again from a live shell, or release it`
+        : "its claim was not checked, because the append lock was busy: run isc queue, then wait again from a live shell or release it");
+    }
     try {
       const next = await stat(eventsPath);
       if (next.size !== metadata.size || next.mtimeMs !== metadata.mtimeMs) state = replay(await readFile(eventsPath));
