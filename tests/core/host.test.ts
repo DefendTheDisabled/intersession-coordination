@@ -68,11 +68,12 @@ test("agent shell (PID and Core's file): the host-named file whose PID matches; 
   const before = s.requests.length;
   const wrong = await createHost({ ISC_HOST_PID: "4243", OPENCODE_SERVICE_FILE: file }).chain("ses_b", call());
   expect(wrong.reason).toBe(`the service registration at ${file} is not this shell's service (PID 4243); it may have restarted`);
-  for (const named of [undefined, "", "relative/service.json"]) {
+  for (const [named, reason] of [[undefined, "this shell's service did not say where it registers"], ["", "this shell's service did not say where it registers"],
+    ["relative/service.json", "OPENCODE_SERVICE_FILE must be an absolute path"]] as const) {
     const c = counting();
     // A Core-supplied name is the only PID route: the declared state home is never substituted.
     const r = await createHost({ ISC_HOST_PID: "4242", XDG_STATE_HOME: dirname(dirname(file)), ...(named === undefined ? {} : { OPENCODE_SERVICE_FILE: named }) }, { files: c.files }).chain("ses_b", call());
-    expect(r.reason).toBe("this shell's service did not say where it registers"); expect(c.reads()).toBe(0);
+    expect(r.reason).toBe(reason); expect(c.reads()).toBe(0);
   }
   for (const pid of ["0", "-3", "1.5", "abc", " 42", "99999999999999999999"]) {
     const c = counting(), r = await createHost({ ISC_HOST_PID: pid, OPENCODE_SERVICE_FILE: file }, { files: c.files }).chain("ses_b", call());

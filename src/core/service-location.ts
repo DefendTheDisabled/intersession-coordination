@@ -9,10 +9,12 @@
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
-/** With a PID: the registration file the shell's own service names, or null when it names none. */
+/** With a PID: the registration file the shell's own service names, or null when it names none; a relative name refuses. */
 export function shellRegistration(env: NodeJS.ProcessEnv): string | null {
   const file = env.OPENCODE_SERVICE_FILE;
-  return file && isAbsolute(file) ? file : null;
+  if (!file) return null;
+  if (!isAbsolute(file)) throw new Error("OPENCODE_SERVICE_FILE must be an absolute path");
+  return file;
 }
 
 /** Without a PID: the source channel's registration in the caller's declared state home (the host's default when unset). */
