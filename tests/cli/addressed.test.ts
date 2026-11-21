@@ -14,11 +14,9 @@ beforeEach(async () => {
   await mkdir(dir, { recursive: true }); await mkdir(join(xdg, "opencode"), { recursive: true });
   await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "fixture-owner-b" }));
   await writeFile(join(dir, "events.jsonl"), encode(base)); await writeFile(join(dir, "plan.md"), "");
-  await writeFile(join(xdg, "memory-reach.ts"), "throw new Error('in-memory fake was not installed');\n");
-  await config();
+  await writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ root, archive: { enabled: false } }));
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
-const config = (api = "v1") => writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ root, interlink: { module: join(xdg, "memory-reach.ts"), api }, archive: { enabled: false } }));
 async function run(args: string[], script: object = {}, env: Record<string, string | undefined> = {}) {
   const child = spawn(process.execPath, ["--no-env-file", "run", join(import.meta.dir, "../helpers/reach-cli.ts"), ...args], {
     cwd: root, windowsHide: true, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP,
@@ -81,7 +79,7 @@ test("committed write stays visible if a wake throws or the invoking shell kills
   expect(replay(await readFile(join(dir, "events.jsonl"))).messages).toHaveLength(2);
 });
 
-test("resolved sender v1/v2/explicit feeds row 5; plain write/list/read never call the module", async () => {
+test("resolved sender from either session variable or explicit feeds row 5; plain write/list/read never construct a host", async () => {
   const docs = { ses_a: chain(node("ses_a", "ses_b"), node("ses_b", "ses_root"), node("ses_root")), ses_b: chain(node("ses_b", "ses_root"), node("ses_root")) };
   for (const env of [{ ISC_SESSION: "ses_a" }, { OPENCODE_SESSION_ID: "ses_a" }, { ISC_SESSION: "ses_wrong", OPENCODE_SESSION_ID: "ses_wrong" }]) {
     const args = write("--to", "ses_b", "--wake");
@@ -92,21 +90,17 @@ test("resolved sender v1/v2/explicit feeds row 5; plain write/list/read never ca
     expect(result.calls.some((c) => c.kind === "deliver")).toBe(false);
   }
   for (const args of [write(), write("--to", "ses_b"), ["list", "--job", "demo/j", "--uuid", A], ["read", "--job", "demo/j", "--uuid", A, "--no-advance"]]) {
-    const r = await run(args); expect(r.code).toBe(0); expect(r.calls.filter((c) => c.kind !== "import")).toEqual([]);
+    const r = await run(args); expect(r.code).toBe(0); expect(r.calls).toEqual([]);
   }
 });
 
-test("join and hold register once only in a v1 agent shell; failures leave the command successful", async () => {
+test("join and hold in an agent shell make no service call: registration is retired", async () => {
   for (const command of ["join", "hold"]) {
     const args = [command, "--job", "demo/j", "--uuid", A, ...(command === "hold" ? ["--class", "memory", "--eta", "1", "fixture"] : [])];
-    const result = await run(args, { refusedRoot: true }, { ISC_SESSION: "ses_a", ISC_HOST_PID: "42" });
-    expect(result.code).toBe(0); expect(result.calls.filter((c) => c.kind === "register")).toHaveLength(1);
-    expect(result.stderr).toContain("root not registered: fixture root refusal");
+    const result = await run(args, {}, { ISC_SESSION: "ses_a", ISC_HOST_PID: "42" });
+    expect(result.code).toBe(0); expect(result.calls.filter((c) => c.kind !== "host")).toEqual([]);
+    expect(result.stderr).not.toContain("regist");
     if (command === "hold") await run(["release", "--job", "demo/j", "--uuid", A]);
-    const terminal = await run(args, {}, { ISC_HOST_PID: "" }); expect(terminal.calls.some((c) => c.kind === "register")).toBe(false);
-    if (command === "hold") await run(["release", "--job", "demo/j", "--uuid", A]);
-    await config("v2"); const v2 = await run(args, {}, { ISC_SESSION: "ses_a", ISC_HOST_PID: "42" });
-    expect(v2.calls.some((c) => c.kind === "register")).toBe(false); await config();
   }
 });
 
@@ -131,7 +125,11 @@ test("to shape validity is intrinsic and malformed values never become accepted 
 test("configuration keys validate closed shape and idle-release defaults off", () => {
   expect(mergeConfig({}, () => {}).values.queue.idleRelease).toBe(false);
   for (const v of [true, false]) expect(mergeConfig({ queue: { idleRelease: v } }, () => {}).values.queue.idleRelease).toBe(v);
-  const abs = join(tmpdir(), "a.ts"); // absolute on every OS, so only the api is invalid in the last two cases
-  for (const interlink of [null, {}, { module: "relative", api: "v1" }, { module: abs, api: 1 }, { module: abs, api: "v3" }]) expect(() => mergeConfig({ interlink }, () => {})).toThrow();
+  // The retired external-module setting is an ordinary unknown key: warned, ignored, never a switch.
+  for (const interlink of [null, {}, { module: join(tmpdir(), "a.ts"), api: "v2" }]) {
+    const warnings: string[] = [], merged = mergeConfig({ interlink, queue: { idleRelease: true } }, (m) => warnings.push(m));
+    expect(warnings).toEqual(["isc: ignoring unknown configuration key 'interlink'"]);
+    expect("interlink" in merged.values).toBe(false); expect(merged.values.queue.idleRelease).toBe(true);
+  }
   expect(() => mergeConfig({ queue: { idleRelease: "true" } }, () => {})).toThrow();
 });

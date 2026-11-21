@@ -149,7 +149,7 @@ export class QueueReach {
   private budgetLeft = 20_000;
   private due = -Infinity;
   private observed?: number;
-  private candidate?: { claim: number; by: string; idle: number; answered: number };
+  private candidate?: { claim: number; by: string; idle: number; answered: number; incarnation?: string };
   idleReport = "insufficient observation window";
   idleStatus(state: JobState) { return state.claims[0]?.record.seq === this.observed ? this.idleReport : "insufficient observation window for the current holder"; }
   constructor(private reach: Reach, readonly idleRelease: boolean, private warn: Warn, private runtime: QueueRuntime = SYSTEM) {}
@@ -182,13 +182,15 @@ export class QueueReach {
     this.due = answered + 60_000;
     const positive = chain.complete && s?.state === "idle" && s.busyUnder === 0 && typeof s.idleSince === "number";
     if (!positive) {
-      this.idleReport = chain.complete && s && s.state !== "unknown" && s.busyUnder !== null ? "not idle" : `unknown (Interlink: ${chain.reason ?? "state or work under holder unknown"})`;
+      this.idleReport = chain.complete && s && s.state !== "unknown" && s.busyUnder !== null ? "not idle" : `unknown (service: ${chain.reason ?? "state or work under holder unknown"})`;
       this.candidate = undefined; return;
     }
     const prior = this.candidate;
-    const next = { claim: holder.record.seq, by: holder.record.by, idle: s.idleSince!, answered };
+    const next = { claim: holder.record.seq, by: holder.record.by, idle: s.idleSince!, answered, incarnation: chain.incarnation };
     this.candidate = next;
-    const pair = prior && prior.claim === next.claim && prior.by === next.by && prior.idle === next.idle && answered - prior.answered >= 60_000;
+    // Both observations must come from one service incarnation; a restart starts a fresh pair.
+    const pair = prior && prior.claim === next.claim && prior.by === next.by && prior.idle === next.idle
+      && prior.incarnation === next.incarnation && answered - prior.answered >= 60_000;
     this.idleReport = `idle since ${nowTs(new Date(next.idle))}${pair ? "" : "; insufficient observation window"}`;
     if (pair && this.runtime.now() - next.idle >= 15 * 60_000) return next;
   }

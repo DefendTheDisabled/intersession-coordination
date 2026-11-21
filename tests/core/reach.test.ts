@@ -1,41 +1,44 @@
-/** Pure in-memory isc-reach/1 module; no Interlink installation or host is loaded. */
+/** Routing and containment against an in-memory host; no service, registration or file is touched. */
 import { expect, test } from "bun:test";
-import { join } from "node:path";
-import { Reach, type Chain, type ReachSession, routePointers } from "../../src/core/reach.js";
+import { createHost } from "../../src/core/host.js";
+import { Reach, type Chain, routePointers } from "../../src/core/reach.js";
 import { fake, chain, node, message, A, B, C, T } from "../helpers/reach-fixtures.js";
 const pointer = { kind: "message" as const, job: "demo/j", message };
 const to = (by = B, active = true) => [{ by, active }];
 const route = (f: ReturnType<typeof fake>, by = B, active = true, sender: string | null = "ses_a") => routePointers(f.reach, to(by, active), sender, pointer);
 
-test("no key imports nothing; wrong contract, missing function, throwing and stalled import are not configured", async () => {
-  let imports = 0;
-  const absent = new Reach(undefined, {}, async () => { imports++; throw Error("must not load"); });
-  expect((await absent.chain("ses_b")).reason).toContain("not configured"); expect(imports).toBe(0);
-  for (const load of [async () => ({ ...fake().module, contract: "old" }), async () => ({ ...fake().module, deliver: undefined }),
-    async () => { throw Error("missing"); }, async () => new Promise(() => {})]) {
-    const r = new Reach({ module: "C:/fake/module.ts", api: "v1" }, {}, load, { import: 8, chain: 8, deliver: 8, register: 8 });
-    expect((await r.chain("ses_b")).reason).toContain("not configured");
-  }
+test("constructing Reach and its built-in host performs no I/O; only a call reads the registration", async () => {
+  let io = 0;
+  const count = async (): Promise<never> => { io++; throw Object.assign(new Error("absent"), { code: "ENOENT" }); };
+  const host = createHost({ XDG_STATE_HOME: "C:/fake-state" }, { files: { readFile: count, realpath: count }, fetcher: count });
+  const reach = new Reach(host);
+  expect(io).toBe(0);
+  expect((await reach.chain("ses_b")).reason).toContain("no service registration at");
+  expect(io).toBe(1); // one canonical-path check of the one selected file, then refusal; no request
 });
 
 test("every mandatory chain and node field rejects missing and confusable mistyped values", async () => {
-  const original = chain(node("ses_b", "ses_root", { state: "running", activity: { tools: [{ name: "shell", sinceMs: T, basis: "step" }], task: { child: "ses_a", background: false } } }), node("ses_root"));
+  const original = chain(node("ses_b", "ses_root", { state: "running", activity: { tools: [{ name: "shell", sinceMs: T, basis: "call" }] } }), node("ses_root"));
   const paths = ["complete", "sessions", ...["session", "parent", "isRoot", "state", "idleSince", "busyUnder", "activity"].map((k) => `sessions.0.${k}`),
-    "sessions.0.activity.tools", "sessions.0.activity.tools.0.name", "sessions.0.activity.tools.0.sinceMs", "sessions.0.activity.tools.0.basis", "sessions.0.activity.task.child", "sessions.0.activity.task.background"];
+    "sessions.0.activity.tools", "sessions.0.activity.tools.0.name", "sessions.0.activity.tools.0.sinceMs", "sessions.0.activity.tools.0.basis"];
   for (const path of paths) for (const wrong of [undefined, {}, NaN]) {
     const doc: any = structuredClone(original), parts = path.split("."), key = parts.pop()!;
     let parent = doc; for (const p of parts) parent = parent[p];
     if (wrong === undefined) delete parent[key]; else parent[key] = wrong;
-    const f = fake({}, "v1", { chain: async () => doc });
+    const f = fake({}, { chain: async () => doc });
     expect((await f.reach.chain("ses_b")).complete, `${path} ${String(wrong)}`).toBe(false);
   }
   expect((await fake({ ses_b: original }).reach.chain("ses_b")).complete).toBe(true);
+  // The retired v1 forms no longer validate: a step basis, and a nonstring incarnation.
+  const step = structuredClone(original) as any; step.sessions[0].activity.tools[0].basis = "step";
+  expect((await fake({}, { chain: async () => step }).reach.chain("ses_b")).complete).toBe(false);
+  expect((await fake({}, { chain: async () => ({ ...original, incarnation: 7 }) as any }).reach.chain("ses_b")).complete).toBe(false);
 });
 
 test("empty incomplete chain preserves row 1's reason; other empty results stay malformed", async () => {
   for (const reason of ["lookup failed before the asked session: no registered reader", ""]) {
     const failure = { complete: false, reason, sessions: [] };
-    const f = fake({}, "v1", { chain: async () => failure });
+    const f = fake({}, { chain: async () => failure });
     expect(await f.reach.chain("ses_b")).toBe(failure);
     expect(await route(f)).toEqual([`${B}: not delivered: ${reason}; if this blocks you, prompt it another way, or tell the user (--tag USER)`]);
     expect(f.deliveries()).toHaveLength(0);
@@ -46,7 +49,7 @@ test("empty incomplete chain preserves row 1's reason; other empty results stay 
     ...[undefined, null, 0, false, {}, []].map((reason) => ({ ...valid, reason })),
     ...[undefined, null, {}, ""].map((sessions) => ({ ...valid, sessions }))];
   for (const doc of malformed) {
-    const f = fake({}, "v1", { chain: async () => doc as any });
+    const f = fake({}, { chain: async () => doc as any });
     expect(await f.reach.chain("ses_b")).toEqual({ complete: false, reason: "malformed chain", sessions: [] });
   }
 });
@@ -54,10 +57,10 @@ test("empty incomplete chain preserves row 1's reason; other empty results stay 
 test("caller deadline contains ignored abort, throws and prepared-ID uncertainty; only one call stays unsettled", async () => {
   const good = fake(); expect((await good.reach.deliver("ses_b", "one line", "turn")).result).toBe("delivered");
   for (const prepared of [false, true]) {
-    const f = fake({}, "v1", { deliver: async (_s, _t, _m, prepare) => { if (prepared) prepare("msg_accepted"); return await new Promise(() => {}); } }, 8);
+    const f = fake({}, { deliver: async (_s, _t, _m, prepare) => { if (prepared) prepare("msg_accepted"); return await new Promise(() => {}); } }, 8);
     const started = performance.now();
     const result = await Promise.race([f.reach.deliver("ses_b", "one line", "turn"), Bun.sleep(200).then(() => {
-      throw new Error("ISC's own boundary did not settle a module call that ignores abort");
+      throw new Error("ISC's own boundary did not settle a host call that ignores abort");
     })]);
     expect(performance.now() - started).toBeLessThan(200);
     expect(result.result).toBe(prepared ? "unknown" : "failed");
@@ -65,19 +68,19 @@ test("caller deadline contains ignored abort, throws and prepared-ID uncertainty
     expect((await f.reach.chain("ses_b")).reason).toContain("still unsettled");
   }
   for (const prepared of [false, true]) for (const malformed of [true, false]) {
-    const f = fake({}, "v1", { deliver: async (_s, _t, _m, prepare) => { if (prepared) prepare("msg_test"); if (!malformed) throw Error("injected"); return { result: "delivered" } as any; } });
+    const f = fake({}, { deliver: async (_s, _t, _m, prepare) => { if (prepared) prepare("msg_test"); if (!malformed) throw Error("injected"); return { result: "delivered" } as any; } });
     expect((await f.reach.deliver("ses_b", "line", "store")).result).toBe(prepared ? "unknown" : "failed");
   }
-  const throwing = fake({}, "v1", { chain: async () => { throw Error("injected chain"); } });
+  const throwing = fake({}, { chain: async () => { throw Error("injected chain"); } });
   expect((await throwing.reach.chain("ses_b")).reason).toContain("injected chain");
-  const late = fake({}, "v1", { chain: async () => await new Promise((r) => setTimeout(() => r(chain(node("ses_b"))), 20)) }, 8);
+  const late = fake({}, { chain: async () => await new Promise((r) => setTimeout(() => r(chain(node("ses_b"))), 20)) }, 8);
   expect((await late.reach.chain("ses_b")).complete).toBe(false);
   await Bun.sleep(25); expect((await late.reach.deliver("ses_b", "line", "turn")).result).toBe("delivered");
 });
 
 test("well-formed refused and failed results after preparation retain uncertainty and the prepared ID", async () => {
   for (const result of ["refused", "failed"] as const) for (const prepared of [false, true]) for (const withId of [false, true]) {
-    const f = fake({}, "v1", { deliver: async (_s, _t, _m, onPrepared) => {
+    const f = fake({}, { deliver: async (_s, _t, _m, onPrepared) => {
       if (prepared) onPrepared("msg_prepared");
       return { result, detail: "x", ...(withId && prepared ? { messageId: "msg_prepared" } : {}) };
     } });
@@ -90,7 +93,7 @@ test("well-formed refused and failed results after preparation retain uncertaint
     [[""], undefined], [["msg_1", "msg_2"], "msg_1"], [["", "msg_1", "msg_2"], "msg_1"],
   ];
   for (const [ids, first] of sequences) for (const result of ["refused", "failed"] as const) {
-    const f = fake({}, "v1", { deliver: async (_s, _t, _m, onPrepared) => {
+    const f = fake({}, { deliver: async (_s, _t, _m, onPrepared) => {
       for (const id of ids) onPrepared(id); return { result, detail: "x" };
     } });
     const answer = await f.reach.deliver("ses_b", "line", "store");
@@ -100,19 +103,19 @@ test("well-formed refused and failed results after preparation retain uncertaint
 });
 
 test("delivered with a valid detail but no prepared callback is failed", async () => {
-  const f = fake({}, "v1", { deliver: async () => ({ result: "delivered", detail: "x" }) });
+  const f = fake({}, { deliver: async () => ({ result: "delivered", detail: "x" }) });
   expect(await f.reach.deliver("ses_b", "line", "store")).toEqual({ result: "failed", detail: "malformed deliver result" });
 });
 
 test("running member is not delivered; departed member stores, but completeness precedes that row", async () => {
-  const running = node("ses_b", "ses_root", { state: "running", activity: { tools: [{ name: "shell", sinceMs: T, basis: "step" }] } });
+  const running = node("ses_b", "ses_root", { state: "running", activity: { tools: [{ name: "shell", sinceMs: T, basis: "call" }] } });
   const f = fake({ ses_b: chain(running, node("ses_root")) });
-  expect((await route(f)).join(" ")).toContain("step began"); expect(f.deliveries()).toHaveLength(0);
+  expect((await route(f)).join(" ")).toContain("running shell since"); expect(f.deliveries()).toHaveLength(0);
   expect((await route(f, B, false)).join(" ")).toContain("pointer stored with");
   expect(f.deliveries().at(-1)).toMatchObject({ session: "ses_b", mode: "store" });
   expect(f.deliveries().at(-1)!.line).toContain("not from your director");
   expect(f.deliveries().at(-1)!.line).toEndWith("end with your full task result as usual.");
-  f.module.chain = async () => ({ complete: false, sessions: [running] });
+  f.host.chain = async () => ({ complete: false, sessions: [running] });
   const count = f.deliveries().length; await route(f, B, false); expect(f.deliveries()).toHaveLength(count);
 });
 
@@ -147,20 +150,16 @@ test("routing rows 5 and 6: caller, grandparent, yield, sender-in-way, unknown a
   expect((await route(missing, B, true, null)).join(" ")).toContain("sender session unknown"); expect(missing.deliveries()).toHaveLength(0);
 });
 
-test("Task activity is conditional for foreground and supplemental calls; async dispatch never claims a return barrier", async () => {
-  for (const background of [false, true]) {
-    const f = fake({ ses_b: chain(node("ses_b", null, { state: "running", activity: { tools: [{ name: "Task", sinceMs: T, basis: "step" }], task: { child: "ses_a", background } } })) });
-    const report = (await route(f)).join(" ");
-    expect(report).toContain(background ? "dispatching an async Task" : "if it is waiting for your result");
-    if (background) expect(report).not.toContain("only after you return");
-  }
-  const v2 = fake({ ses_a: chain(node("ses_a", "ses_b"), node("ses_b")), ses_b: chain(node("ses_b", null, { state: "running" })) }, "v2");
-  expect((await route(v2)).join(" ")).toContain("if it is waiting on your Task");
+test("a running addressee among the sender's callers sees the pointer only after the sender returns", async () => {
+  const caller = fake({ ses_a: chain(node("ses_a", "ses_b"), node("ses_b")), ses_b: chain(node("ses_b", null, { state: "running" })) });
+  expect((await route(caller)).join(" ")).toContain("if it is waiting on your Task");
+  const other = fake({ ses_b: chain(node("ses_b", null, { state: "running" })) });
+  expect((await route(other)).join(" ")).not.toContain("only after you return");
 });
 
-test("v2 running subtree count includes self; only descendants imply a held step", async () => {
+test("running subtree count includes self; only descendants imply a held step", async () => {
   for (const busyUnder of [0, 1, 2, null]) for (const activity of [null, { tools: [] }]) {
-    const f = fake({ ses_b: chain(node("ses_b", null, { state: "running", busyUnder, idleSince: null, activity })) }, "v2");
+    const f = fake({ ses_b: chain(node("ses_b", null, { state: "running", busyUnder, idleSince: null, activity })) });
     const report = (await route(f)).join(" ");
     expect(report.includes("may be waiting on its subagents")).toBe(busyUnder === 2);
     expect(report.includes("reads it at its next step")).toBe(busyUnder !== 2);
@@ -202,49 +201,43 @@ test("one target per write; 16 maximum-component addressees coalesce with normal
   }
 });
 
-test("registration is one guarded v1 call; own/root results and failures only warn", async () => {
-  const f = fake(); expect(await f.reach.register("ses_a")).toEqual([]); expect(f.calls.filter((x) => x.kind === "register")).toHaveLength(1);
-  f.module.register = async () => ({ own: { registered: true }, root: { sessionId: "ses_root", registered: false, reason: "different owner" } });
-  expect(await f.reach.register("ses_a")).toEqual(["root not registered: different owner"]);
-  f.module.register = async () => ({ own: { registered: false, reason: "unknown" }, root: { sessionId: "ses_a", registered: false } });
-  expect(await f.reach.register("ses_a")).toHaveLength(1);
-  f.module.register = async () => { throw Error("injected"); }; expect((await f.reach.register("ses_a"))[0]).toContain("registration failed");
-  for (const env of [{ ISC_SESSION: "ses_a", ISC_HOST_PID: "" }, { ISC_HOST_PID: "42" }]) {
-    const r = new Reach({ module: "C:/never.ts", api: "v1" }, env, async () => { throw Error("must not load"); });
-    expect(await r.register("ses_a")).toEqual([]);
+test("every host call gets an abort signal and an absolute deadline inside its own budget", async () => {
+  const f = fake({}, {}, 25), before = Date.now();
+  await f.reach.chain("ses_b"); await f.reach.deliver("ses_b", "one line", "turn");
+  expect(f.calls).toHaveLength(2);
+  for (const c of f.calls) {
+    expect(c.options.signal).toBeInstanceOf(AbortSignal);
+    expect(c.options.deadline).toBeGreaterThanOrEqual(before); expect(c.options.deadline).toBeLessThanOrEqual(Date.now() + 25);
   }
-  expect(await fake({}, "v2").reach.register("ses_a")).toEqual([]);
+  const outer = Date.now() + 5; await f.reach.chain("ses_b", outer);
+  expect(f.calls.at(-1)!.options.deadline).toBeLessThanOrEqual(outer); // the caller's deadline wins when sooner
 });
 
-test("registration suppresses only the explicit root-caller no-op, never an own-ID fallback", async () => {
-  for (const own of [false, true]) for (const registered of [false, true])
-    for (const reason of ["caller is a root", "root walk is incomplete", undefined, "self", "caller is a root "]) {
-      const f = fake({}, "v1", { register: async () => ({
-        own: { registered: own, ...(own ? {} : { reason: "own refused" }) },
-        root: { sessionId: "ses_a", registered, ...(reason === undefined ? {} : { reason }) },
-      }) });
-      const root = !registered && reason !== "caller is a root" ? `root not registered: ${reason ?? "reason not supplied"}` : undefined;
-      expect(await f.reach.register("ses_a")).toEqual(own ? root ? [root] : [] : [`own session not registered: own refused${root ? `; ${root}` : ""}`]);
-    }
-});
-
-test("v2 names its service file on every call, even outside a running turn; absence fails", async () => {
-  const f = fake({}, "v2"); await f.reach.chain("ses_b"); await f.reach.deliver("ses_b", "one line", "turn");
-  expect(f.calls.every((c) => c.options.serviceFile === join("C:/fake-state", "opencode", "service-local.json"))).toBe(true);
-  const absent = new Reach({ module: "C:/never.ts", api: "v2" }, {}, async () => { throw Error("must not load"); });
-  expect((await absent.deliver("ses_b", "line", "turn")).detail).toContain("XDG_STATE_HOME");
+test("routes read from one incarnation carry it to delivery; mixed incarnations never combine into one post", async () => {
+  const at = (key: string, ...sessions: ReturnType<typeof node>[]): Chain => ({ ...chain(...sessions), incarnation: key });
+  const same = fake({ ses_b: at("one", node("ses_b")), ses_c: at("one", node("ses_c", "ses_b"), node("ses_b")) });
+  await routePointers(same.reach, [{ by: B, active: true }, { by: C, active: true }], "ses_a", pointer);
+  expect(same.deliveries()).toHaveLength(1); expect(same.deliveries()[0]!.options.incarnation).toBe("one");
+  const mixed = fake({ ses_b: at("one", node("ses_b")), ses_c: at("two", node("ses_c", "ses_b"), node("ses_b")) });
+  const reports = await routePointers(mixed.reach, [{ by: B, active: true }, { by: C, active: true }], "ses_a", pointer);
+  expect(mixed.deliveries()).toHaveLength(0);
+  expect(reports).toEqual([B, C].map((by) => `${by}: not delivered: service changed since the route was read; nothing was sent; if this blocks you, prompt it another way, or tell the user (--tag USER)`));
+  // An idle subagent's target also depends on the sender's chain: its incarnation must agree too.
+  const sender = fake({ ses_b: at("one", node("ses_b", "ses_root"), node("ses_root")), ses_a: at("two", node("ses_a")) });
+  expect((await route(sender)).join(" ")).toContain("service changed since the route was read"); expect(sender.deliveries()).toHaveLength(0);
+  const agreed = fake({ ses_b: at("one", node("ses_b", "ses_root"), node("ses_root")), ses_a: at("one", node("ses_a")) });
+  await route(agreed); expect(agreed.deliveries()[0]).toMatchObject({ session: "ses_root", mode: "turn" });
+  expect(agreed.deliveries()[0]!.options.incarnation).toBe("one");
+  // A running addressee's stored pointer does not depend on the sender's chain.
+  const running = fake({ ses_b: at("one", node("ses_b", null, { state: "running", idleSince: null, busyUnder: 1 })), ses_a: at("two", node("ses_a")) });
+  await route(running, B, false); expect(running.deliveries()[0]!.options.incarnation).toBe("one");
 });
 
 test("a malformed prepared callback still makes admission uncertain, never safely failed", async () => {
   for (const id of ["", null]) {
-    const f = fake({}, "v1", { deliver: async (_s, _t, _m, prepared) => { prepared(id as any); throw Error("post may have happened"); } });
+    const f = fake({}, { deliver: async (_s, _t, _m, prepared) => { prepared(id as any); throw Error("post may have happened"); } });
     expect((await f.reach.deliver("ses_b", "line", "store")).result).toBe("unknown");
   }
-});
-
-test("combined registration failure emits one warning, not one per failed branch", async () => {
-  const f = fake({}, "v1", { register: async () => ({ own: { registered: false, reason: "own refused" }, root: { sessionId: "ses_root", registered: false, reason: "root refused" } }) });
-  expect(await f.reach.register("ses_a")).toHaveLength(1);
 });
 
 test("coalesced root-direct and child pointers name only the root's subagent; a running root caller reports activity", async () => {
@@ -268,13 +261,8 @@ test("far caller pointers retain the caller's own child, and failed routes inclu
   const f = fake({ ses_b: chain(node("ses_b", "ses_p1"), node("ses_p1", "ses_p2"), node("ses_p2", "ses_p3"), node("ses_p3", "ses_root"), node("ses_root")) });
   await route(f); const line = f.deliveries()[0]!.line!;
   expect(line).toContain("under your subagent agent-ses_p3"); expect(line).toContain("…");
-  const failure = fake({}, "v1", { chain: async () => ({ complete: false, reason: "unknown owner", sessions: [] }) });
+  const failure = fake({}, { chain: async () => ({ complete: false, reason: "unknown owner", sessions: [] }) });
   expect((await route(failure)).join(" ")).toContain("if this blocks you, prompt it another way, or tell the user (--tag USER)");
-});
-
-test("registration never publishes a different session's home", async () => {
-  const f = fake(); expect((await f.reach.register("ses_b"))[0]).toContain("differs from shell session");
-  expect(f.calls).toHaveLength(0);
 });
 
 test("maximum multi-level stored forms fit with 16 coalesced addressees and astral caller labels", async () => {
@@ -328,9 +316,9 @@ test("golden message and queue forms preserve read commands, task-result instruc
 });
 
 test("uncertain admission is not called undelivered, and a coalesced root's activity appears once", async () => {
-  const f = fake({}, "v1", { deliver: async (_s, _t, _m, prepared) => { prepared("msg_test"); return { result: "unknown", messageId: "msg_test", detail: "not confirmed" }; } });
+  const f = fake({}, { deliver: async (_s, _t, _m, prepared) => { prepared("msg_test"); return { result: "unknown", messageId: "msg_test", detail: "not confirmed" }; } });
   expect((await route(f)).join(" ")).toBe(`${B}: admission unknown (message msg_test): do not resend; not confirmed; if this blocks you, tell the user (--tag USER)`);
-  const root = node("ses_b", null, { state: "running", activity: { tools: [{ name: "shell", sinceMs: T, basis: "step" }] } });
+  const root = node("ses_b", null, { state: "running", activity: { tools: [{ name: "shell", sinceMs: T, basis: "call" }] } });
   const g = fake({ ses_b: chain(root), ses_c: chain(node("ses_c", "ses_b"), root) });
   const reports = await routePointers(g.reach, [{ by: B, active: false }, { by: C, active: true }], "ses_a", pointer);
   expect(reports.find((s) => s.startsWith(`${B}:`))?.match(/running shell since/g)).toHaveLength(1);
@@ -344,8 +332,8 @@ test("every pointer form forwards its exact notice-row label through deliver opt
     { docs: { ses_b: chain(node("ses_b", "ses_parent"), { ...parent, state: "running", idleSince: null, busyUnder: 1 }, root) }, active: true, target: "ses_parent", mode: "store" },
     { docs: { ses_b: chain(node("ses_b", "ses_parent"), parent, root) }, active: true, target: "ses_root", mode: "turn" },
   ];
-  for (const api of ["v1", "v2"] as const) for (const kind of ["message", "turn", "idle"] as const) for (const form of forms) {
-    const f = fake(form.docs, api), job = kind === "message" ? "demo/j" : "global/host-queue-1";
+  for (const kind of ["message", "turn", "idle"] as const) for (const form of forms) {
+    const f = fake(form.docs), job = kind === "message" ? "demo/j" : "global/host-queue-1";
     await routePointers(f.reach, to(B, form.active), "ses_a", { kind, job, message, claim: 57, deadline: T, idleSince: T });
     expect(f.deliveries()).toHaveLength(1);
     const delivery = f.deliveries()[0]!;
@@ -353,21 +341,17 @@ test("every pointer form forwards its exact notice-row label through deliver opt
     expect(delivery.options.description).toBe(kind === "message"
       ? "ISC notice · NEED from A@demo · demo/j#16 · Please decide"
       : `ISC machine queue · ${kind === "turn" ? "your turn" : "check hold"} · global/host-queue-1#57`);
-    expect(delivery.options.api).toBe(api); expect(delivery.options.signal).toBeInstanceOf(AbortSignal);
-    expect(delivery.options.serviceFile).toBe(api === "v2" ? join("C:/fake-state", "opencode", "service-local.json") : undefined);
-    await f.reach.register("ses_a");
+    expect(delivery.options.signal).toBeInstanceOf(AbortSignal);
     expect(f.calls.filter((c) => c.kind !== "deliver").every((c) => !("description" in c.options))).toBe(true);
   }
-  for (const api of ["v1", "v2"] as const) {
-    const f = fake({}, api);
-    expect((await f.reach.deliver("ses_b", "legacy one line", "turn")).result).toBe("delivered");
-    expect("description" in f.deliveries()[0]!.options).toBe(false);
-  }
+  const f = fake();
+  expect((await f.reach.deliver("ses_b", "legacy one line", "turn")).result).toBe("delivered");
+  expect("description" in f.deliveries()[0]!.options).toBe(false);
 });
 
 test("notice-row labels normalize free text, retain the pointer's component caps and use the body fallback", async () => {
   const describe = async (m: typeof message) => {
-    const f = fake({}, "v2"); await routePointers(f.reach, to(), "ses_a", { ...pointer, message: m });
+    const f = fake(); await routePointers(f.reach, to(), "ses_a", { ...pointer, message: m });
     expect(f.deliveries()).toHaveLength(1); return f.deliveries()[0]!.options.description;
   };
   expect(await describe({ ...message, by: " A\t@de\u2029mo:ses_a", tag: " NEED\u0001\r\n\u2028 ", subject: " Hello\u2028 there\r\n \u0000 " }))
@@ -381,8 +365,8 @@ test("notice-row labels normalize free text, retain the pointer's component caps
 });
 
 test("notice-row labels fit 160 code points at maximum components without splitting an astral character", async () => {
-  for (const api of ["v1", "v2"] as const) for (const kind of ["message", "turn", "idle"] as const) {
-    const f = fake({}, api), job = kind === "message" ? `${"p".repeat(128)}/${"j".repeat(64)}` : `global/host-queue-${Number.MAX_SAFE_INTEGER}`;
+  for (const kind of ["message", "turn", "idle"] as const) {
+    const f = fake(), job = kind === "message" ? `${"p".repeat(128)}/${"j".repeat(64)}` : `global/host-queue-${Number.MAX_SAFE_INTEGER}`;
     const m = { ...message, seq: Number.MAX_SAFE_INTEGER, by: `${"a".repeat(64)}@${"p".repeat(128)}:ses_a`, tag: "X".repeat(32), subject: "😀".repeat(60) };
     await routePointers(f.reach, to(), "ses_a", { kind, job, message: m, claim: Number.MAX_SAFE_INTEGER, deadline: T, idleSince: T });
     expect(f.deliveries()).toHaveLength(1);
@@ -397,18 +381,18 @@ test("notice-row labels fit 160 code points at maximum components without splitt
   }
   const job = `${"p".repeat(20)}/${"j".repeat(64)}`, prefix = `ISC notice · NEED from A@demo · ${job}#16 · `;
   for (const size of [160, 161]) {
-    const f = fake({}, "v2"), subject = "z".repeat(size - [...prefix].length);
+    const f = fake(), subject = "z".repeat(size - [...prefix].length);
     await routePointers(f.reach, to(), "ses_a", { ...pointer, job, message: { ...message, subject } });
     expect(f.deliveries()[0]!.options.description).toBe(size === 160 ? `${prefix}${subject}` : `${prefix}${subject.slice(0, -2)}…`);
     expect([...f.deliveries()[0]!.options.description!]).toHaveLength(160);
   }
-  const whole = fake({}, "v2"), subject = "😀".repeat(60);
+  const whole = fake(), subject = "😀".repeat(60);
   await routePointers(whole.reach, to(), "ses_a", { ...pointer, message: { ...message, subject } });
   const allowed = whole.deliveries()[0]!.options.description!;
   expect(allowed).toBe(`ISC notice · NEED from A@demo · demo/j#16 · ${subject}`);
   expect([...allowed].length).toBeLessThan(160); expect(allowed.length).toBeGreaterThan(160);
   const padding = 158 - [...prefix].length; expect(padding).toBeGreaterThan(0); expect(padding).toBeLessThan(55);
-  const f = fake({}, "v2");
+  const f = fake();
   await routePointers(f.reach, to(), "ses_a", { ...pointer, job, message: { ...message, subject: `${"x".repeat(padding)}😀tail` } });
   expect(f.deliveries()[0]!.options.description).toBe(`${prefix}${"x".repeat(padding)}😀…`);
   expect([...f.deliveries()[0]!.options.description!]).toHaveLength(160);

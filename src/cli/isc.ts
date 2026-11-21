@@ -383,7 +383,6 @@ async function cmdJoin(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promis
     emit(`groups: ${now.groups.join(", ")}`);
     emit(`cursor: ${now.cursor}, unread: ${unreadFor(job.state, now).length}`);
   });
-  for (const line of await new Reach(cfg.interlink).register(session)) warn(`isc: ${line}`);
 }
 
 /** Receipt text read at the moment of posting, including by agents whose loaded skill is older (SPEC §6.3.3). It names no
@@ -442,7 +441,7 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   let outcomes: string[] = [];
   if (has(p, "--wake")) {
     process.stdout.write(out.splice(0).join("")); // The committed write survives a later shell timeout.
-    try { outcomes = await routePointers(new Reach(cfg.interlink), selected, written.sender, { kind: "message", job: addr.canonical, message: written.message }); }
+    try { outcomes = await routePointers(new Reach(), selected, written.sender, { kind: "message", job: addr.canonical, message: written.message }); }
     // The catch spans the whole routing call, so an earlier delivery cannot be excluded.
     catch (e) { outcomes = selected.map((x) => `${x.by}: wake failed: ${String(e)}; it may have arrived, so do not resend${user ? "" : "; if this blocks you, tell the user (--tag USER)"}`); }
   }
@@ -1129,7 +1128,7 @@ async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
     addr = await resolver.job(current.dir);
   }
   const followsFamily = addr.project === "global" && QUEUE_ID.test(addr.id);
-  const reach = new Reach(cfg.interlink), effects = new QueueReach(reach, cfg.queue.idleRelease, warn);
+  const effects = new QueueReach(new Reach(), cfg.queue.idleRelease, warn);
   let result: Record<string, unknown> | null;
   for (;;) {
     p.flags.set("--job", addr.dir);
@@ -1170,7 +1169,6 @@ async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
     if (!followsFamily || p.command !== "hold") throw fail(p.command === "hold" ? "VALIDATION" : "NOT_FOUND", `machine queue job is closed: ${addr.canonical}`);
     addr = await resolver.job((await nextQueue(root, create)).dir);
   }
-  if (p.command === "hold") for (const line of await reach.register(sessionOf(identity.supplied!))) warn(`isc: ${line}`);
   const ref = (seq: number) => `${addr.id}#${seq}`;
   if (typeof result.claim === "number") result.claimRef = ref(result.claim);
   for (const c of (result.claims ?? []) as { claim: number; claimRef?: string }[]) c.claimRef = ref(c.claim);

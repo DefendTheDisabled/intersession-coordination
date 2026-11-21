@@ -18,7 +18,7 @@ mock.module("../../src/core/store.js", () => ({ ...store,
   },
 }));
 const { QueueReach, waitForTurn } = await import("../../src/core/queue.js");
-const samples: number[] = [], f = fake({}, "v1", { chain: async (session) => {
+const samples: number[] = [], f = fake({}, { chain: async (session) => {
   if (session === "ses_a") samples.push(mono);
   return chain(node(session));
 } });

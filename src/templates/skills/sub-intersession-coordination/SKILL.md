@@ -9,7 +9,7 @@ Sessions working related streams share a job: a plan they all read and an append
 
 ISC content is **transitory** — archived, then discarded. Nothing that must outlast the job belongs only in an ISC message.
 
-ISC carries operational traffic between peer sessions: status, blockers, requests, plan changes. Substantial content goes in a relay file (`/sub-relay-files`), lasting understanding in the durable state system, multi-round subagent deliberation through `/sub-correspondences`, and driving a session, or content meant only for one agent, through Interlink or the subagent tool (see *Addressing and prompting*). ISC uses Interlink only to deliver its own pointers; it controls no process.
+ISC carries operational traffic between peer sessions: status, blockers, requests, plan changes. Substantial content goes in a relay file (`/sub-relay-files`), lasting understanding in the durable state system, multi-round subagent deliberation through `/sub-correspondences`, and driving a session, or content meant only for one agent, through Interlink or the subagent tool (see *Addressing and prompting*). ISC delivers its own pointers through the local service it runs under; it controls no process.
 
 ## Workflow
 

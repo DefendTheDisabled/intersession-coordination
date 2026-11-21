@@ -36,10 +36,25 @@ test("idle release pair passes a leftover-load warning and routes from a root ho
   expect(lines.join(" ")).toContain("woke root ses_a");
 });
 
+test("an idle pair needs both samples from one service incarnation; a restart starts a fresh pair and releases nothing itself", async () => {
+  for (const [keys, released] of [[["one", "one", "one"], true], [["one", "two", "one"], false], [["one", undefined, "one"], false]] as const) {
+    const dir = await fixture(...rows()), c = clock(); let reads = 0;
+    const f = fake({}, { chain: async (session) => {
+      if (session !== "ses_a") return chain(node(session));
+      const key = keys[Math.min(reads++, keys.length - 1)];
+      return { ...chain(node(session)), ...(key === undefined ? {} : { incarnation: key }) };
+    } });
+    const result = await waitForTurn(dir, { supplied: B }, 150_000, () => {}, c.r, undefined, new QueueReach(f.reach, true, () => {}, c.r)).catch((e) => e);
+    expect(releases(await from(dir)), JSON.stringify(keys)).toHaveLength(released ? 1 : 0);
+    if (released) expect(result.warning?.release.reason).toBe(idleReleaseReason("ses_a", nowTs(new Date(T - 20 * 60_000))));
+    else expect(result.code).toBe("LOCKED");
+  }
+});
+
 test("idle negatives reset consecutive samples: busy-under, unknown, null, running and changed idle time", async () => {
   for (const change of [{ busyUnder: 1 }, { state: "unknown" as const }, { busyUnder: null }, { state: "running" as const }, { idleSince: T - 19 * 60_000 }]) {
     const dir = await fixture(...rows()), c = clock(); let reads = 0;
-    const f = fake({}, "v2", { chain: async (session) => {
+    const f = fake({}, { chain: async (session) => {
       if (session !== "ses_a") return chain(node(session));
       reads++; return chain(node(session, null, reads === 2 ? change : {}));
     } });
@@ -69,7 +84,7 @@ test("switch off never queries; one-minute waits cannot accumulate a candidate a
 
 test("query cadence is 60 seconds after completed answers and never in the last 30 seconds", async () => {
   const dir = await fixture(...rows()), c = clock(), starts: number[] = [], ends: number[] = [];
-  const f = fake({}, "v1", { chain: async (session) => {
+  const f = fake({}, { chain: async (session) => {
     if (session !== "ses_a") return chain(node(session));
     starts.push(c.r.monotonic()); c.advance(starts.length === 1 ? 7000 : 3000); ends.push(c.r.monotonic());
     return chain(node(session, null, { state: "running" }));
@@ -97,7 +112,7 @@ test("locked idle recheck rejects randomized stale release/reclaim schedules wit
     const dir = await fixture(...rows()), c = clock(); let reads = 0;
     seed = (seed * 1664525 + 1013904223) >>> 0;
     const reclaim = (seed & 1) === 1;
-    const f = fake({}, "v1", { chain: async (session) => {
+    const f = fake({}, { chain: async (session) => {
       if (session === "ses_a" && ++reads === 2) await withJobLock(dir, () => {}, async (job) => {
         await appendQueue(job, A, "release", { claim: 6 }, c.r.now);
         if (reclaim) await appendQueue(job, A, "claim", { class: "memory", eta: 1, note: "new work" }, c.r.now);
@@ -131,13 +146,13 @@ test("at final deadline another claimant's turn consumes no pointer budget; own 
     expect(c.r.monotonic()).toBe(600_000);
     if (middle) { expect(result.code).toBe("LOCKED"); expect(warnings.join(" ")).toContain("budget exhausted"); }
     else expect(result.result).toBe("granted");
-    expect(f.imports()).toBe(0);
+    expect(f.calls).toHaveLength(0);
   }
 });
 
 test("stalled queue chain/delivery obeys command budget and preserves committed release", async () => {
   for (const kind of ["chain", "deliver"] as const) {
-    const dir = await fixture(claim(), { kind: "release", claim: 6 }, claim(B)), f = fake({}, "v1", {
+    const dir = await fixture(claim(), { kind: "release", claim: 6 }, claim(B)), f = fake({}, {
       [kind]: async () => await new Promise(() => {}),
     }), c = clock(), reports: string[] = [];
     const effects = new QueueReach(f.reach, false, (s) => reports.push(s), c.r), start = performance.now();
@@ -167,14 +182,14 @@ test("insufficient-window reporting follows actual observations, not process upt
 test("empty incomplete chain reason survives idle timeout and turn diagnostics", async () => {
   const reason = "lookup failed before the asked session: no registered reader";
   const failure = { complete: false, reason, sessions: [] };
-  const dir = await fixture(...rows()), c = clock(), f = fake({}, "v1", { chain: async () => failure });
+  const dir = await fixture(...rows()), c = clock(), f = fake({}, { chain: async () => failure });
   const error = await waitForTurn(dir, { supplied: B }, 60_000, () => {}, c.r, undefined,
     new QueueReach(f.reach, true, () => {}, c.r)).catch((e) => e);
-  expect(error.code).toBe("LOCKED"); expect(error.message).toContain(`holder idle: unknown (Interlink: ${reason})`);
+  expect(error.code).toBe("LOCKED"); expect(error.message).toContain(`holder idle: unknown (service: ${reason})`);
   expect(error.message).not.toContain("malformed chain"); expect(releases(await from(dir))).toHaveLength(0);
   expect(f.deliveries()).toHaveLength(0);
   const turn = await fixture(claim(), { kind: "release", claim: 6 }, claim(B)), lines: string[] = [];
-  const g = fake({}, "v1", { chain: async () => failure });
+  const g = fake({}, { chain: async () => failure });
   await new QueueReach(g.reach, false, (s) => lines.push(s), c.r).turn(turn, 6, 8, A);
   expect(lines).toEqual([`ISC machine queue: ${B}: not delivered: ${reason}; if this blocks you, tell the user (--tag USER)`]);
   expect(g.deliveries()).toHaveLength(0);

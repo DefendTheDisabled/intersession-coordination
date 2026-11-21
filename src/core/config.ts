@@ -13,14 +13,12 @@ import { fail } from "./errors.js";
 export interface NoticeConfig { enabled: boolean; maxItems: number; maxSubjectChars: number }
 export interface MessageConfig { maxBodyChars: number; maxSubjectChars: number }
 export interface ArchiveConfig { enabled: boolean; minDormantDays: number }
-export interface InterlinkConfig { module: string; api: "v1" | "v2" }
 
 export interface IscConfig {
   root: string;
   notice: NoticeConfig;
   message: MessageConfig;
   archive: ArchiveConfig;
-  interlink?: InterlinkConfig;
   queue: { idleRelease: boolean };
 }
 
@@ -135,13 +133,6 @@ export function mergeConfig(parsed: unknown, warn: (m: string) => void): LoadedC
 
   for (const key of Object.keys(parsed)) {
     if (key === "root") continue;
-    if (key === "interlink") {
-      const v = parsed[key];
-      if (!isPlainObject(v) || typeof v.module !== "string" || !isAbsolute(v.module) || !["v1", "v2"].includes(String(v.api)))
-        throw fail("VALIDATION", "config 'interlink' requires an absolute module path and api v1 or v2");
-      for (const leaf of Object.keys(v)) if (!["module", "api"].includes(leaf)) warn(`isc: ignoring unknown configuration key 'interlink.${leaf}'`);
-      values.interlink = { module: v.module, api: v.api as "v1" | "v2" }; continue;
-    }
     const group = SPEC[key];
     if (!group) { warn(`isc: ignoring unknown configuration key '${key}'`); continue; }
     const supplied = parsed[key];
@@ -209,7 +200,6 @@ export function renderConfigFile(root: string): string {
 
   // Idle releases stay off until all queue writers are upgraded and activation is authorized
   "queue": { "idleRelease": false }
-  // Optional once installed: "interlink": { "module": "<absolute path to isc-reach.ts>", "api": "v2" }
 }
 `;
 }

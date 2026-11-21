@@ -13,8 +13,7 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "uw-")); dir = join(root, "demo", "j"); xdg = join(root, "xdg");
   await mkdir(dir, { recursive: true }); await mkdir(join(xdg, "opencode"), { recursive: true });
   await writeFile(join(dir, "events.jsonl"), encode(base)); await writeFile(join(dir, "plan.md"), "");
-  await writeFile(join(xdg, "memory-reach.ts"), "throw Error('memory fake was not installed');\n");
-  await writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ root, interlink: { module: join(xdg, "memory-reach.ts"), api: "v1" } }));
+  await writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ root }));
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 async function cli(args: string[], script: object = {}, killOnChain = false) {
