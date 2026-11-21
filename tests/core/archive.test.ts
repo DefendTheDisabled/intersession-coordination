@@ -502,6 +502,41 @@ describe("restore staging (CP-int-015 Part R)", () => {
     expect(caught).toBe(true); // the interruption actually landed during extraction
   }, 60_000);
 
+  test("a reader polling during a successful restore sees no job, then the whole job, never part of it", async () => {
+    const root = await newRoot();
+    const log = terminalLog(5);
+    const dir = await makeJob(root, log);
+    const { randomBytes } = await import("node:crypto");
+    const payload = 4 << 20;
+    for (let i = 0; i < 6; i++) await writeFile(join(dir, `payload-${i}.bin`), randomBytes(payload)); // incompressible
+    const expected = (await readdir(dir)).sort();
+    await archiveJob(dir, 1, noop);
+    const archiveDir = join(root, "proj", "_archive");
+    const staging = /^\.job-a\.isc-tmp-restore-/;
+    let done = false;
+    const restored = restoreJob(dir, noop).finally(() => { done = true; });
+    let overlapped = 0; // samples taken while extraction was under way
+    const partial: string[] = [];
+    while (!done) {
+      const inProgress = (await readdir(archiveDir)).some((n) => staging.test(n));
+      if (await exists(dir)) {
+        const names = (await readdir(dir)).sort();
+        if (JSON.stringify(names) !== JSON.stringify(expected)) partial.push(`names ${names.join(",")}`);
+        else {
+          for (const n of names.filter((x) => x.endsWith(".bin")))
+            if ((await stat(join(dir, n))).size !== payload) partial.push(`short ${n}`);
+          if ((await readFile(join(dir, "events.jsonl"), "utf8")) !== log) partial.push("events.jsonl differs");
+        }
+      } else if (inProgress) overlapped++;
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    expect(await restored).toBe(dir);
+    expect(partial).toEqual([]);
+    expect(overlapped).toBeGreaterThan(0); // the reader really ran during extraction
+    expect((await readdir(dir)).sort()).toEqual(expected);
+    expect((await checkLiveJob(dir)).ok).toBe(true);
+  }, 60_000);
+
   test("a directory rename refuses a nonempty destination, which the loser of a concurrent restore relies on", async () => {
     const root = await newRoot();
     const { rename } = await import("node:fs/promises");
