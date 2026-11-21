@@ -283,7 +283,14 @@ before using it:
 | The window's endpoint | How OpenCode reached its server: the one `--server <url>` an attach-only window was started with, or, in a default-mode window, the registration in its own state folder, which it connects through | A local loopback HTTP address. A remote `--server`, two of them, or `--standalone` binds the window to no home |
 | The window's service | The registration, `<state>/opencode/service-local.json`, that names that endpoint and the PID the window's server reports. `<state>` is tried in order: `XDG_STATE_HOME` (or `~/.local/state`); the `state` folder beside `XDG_CONFIG_HOME`; Interlink's viewer hint, `OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME`, in a viewer window it opened. A default-mode window takes only the first | A regular file, not redirected, naming the window's endpoint and the server's PID. The same PID at another endpoint is another service. The viewer hint counts only in an attach-only window, and only once Interlink, with the client bundled with this window's acf-opencode, classifies that home as a test service it owns, describing that same registration (its file, native ID and endpoint), and the registration is unchanged afterwards; until then nothing in that home is read |
 | ISC's root and the console settings | `<home>/config/opencode/isc.jsonc`, where `<home>` holds that registration's `state` folder | A regular file inside that home by its real path. Missing, or without `root`: the console says `ISC has no root in <file>` and posts nothing |
-| Interlink's client | `console.interlinkV2`, else, when that setting is absent, the client bundled with the acf-opencode checkout the window runs from | A regular file with its `bunfig.toml` beside it. For a test service Interlink owns, a `console.interlinkV2` client must be the one that created it. An invalid client setting never falls back to the bundled client. Without a client, Interrupt session and Stop server are hidden and Details says why |
+| Interlink's client | `console.interlinkV2`, else, when that setting is absent, the client bundled with the acf-opencode checkout the window runs from | A regular file with its `bunfig.toml` beside it. For a test service Interlink owns, a `console.interlinkV2` client must be the one that created it. Only a missing `isc.jsonc`, or one without `console.interlinkV2`, counts as absent. An invalid setting, or an `isc.jsonc` that exists but cannot be read (no permission, a parse error, a redirect, not an object), never falls back to the bundled client. Without a client, Interrupt session and Stop server are hidden and Details says why; Open sessions still lists the sessions |
+
+The console reads the window's server through the client acf-opencode gave it when it loaded. Where
+acf-opencode reports the window's own event-stream ID and the server lists its streams, that ID
+must be among them. Stream IDs are random, so after a reconnect that moved the window to a service
+at another address, the old address's list does not hold it. The console is then bound to no home
+and says `this window reconnected to a different service than the one its console can reach; reopen
+this window`. A reconnect to the same service binds again as before.
 
 Each effect, posts included, takes a fresh proof first: the registration still records the
 window's server and endpoint. A replacement service with another PID fails it; a successor with the
@@ -292,10 +299,12 @@ machine, as it does for OpenCode itself.
 
 The console reads its binding at start and again whenever the window reconnects. Each reading that
 completes is a new binding: work started under an earlier one sends nothing more, and its results
-are discarded. A reconnect to the same registration keeps the ISC root it was bound with, so `root`
-takes effect only for a new service; the other console settings take effect at the next reconnect.
-When the root changes, the old root's drafts and job pages are dropped. A home keeps its `config`
-and `state` folders side by side.
+are discarded. A reconnect to the same registration keeps the ISC root it was bound with, even if a
+reading in between was refused, so `root` takes effect only for a new service; the other console
+settings take effect at the next reconnect. When the root changes, the old root's drafts and job
+pages are dropped, and reads begun under the old root are not shown. A menu or dialog left open
+across a new root or binding does nothing when chosen but say `This menu is out of date; open it
+again`. A home keeps its `config` and `state` folders side by side.
 
 ### Settings
 
@@ -347,8 +356,10 @@ a client that has gone away stays counted until the server notices; the 15-secon
 often it writes, not when a gone client is dropped. A sample is not refreshed when another client
 leaves, only by a new check, such as visiting Open sessions again; Details says when it was taken.
 Each dispatch, the first and each acceptance pass, takes a fresh sample; any other result sends
-nothing and says `Not stopped`. When Interlink reports work in use, the console always asks again,
-listing that work, before a pass that accepts it.
+nothing and says `Not stopped`. When Interlink reports work in use, the console always asks again
+before a pass that accepts it, summarizing the report: how many sessions and other items are in use,
+and what could not be checked. The accepting request carries exactly the reported items. If the same
+report comes back unchanged, or after the last round, the console stops there without asking again.
 
 Otherwise Details gives the reason and, for an Interlink-owned test service, the commands to stop
 it from a terminal once every client is closed, with a read-only check to run if the result is
@@ -357,8 +368,9 @@ is sent until Interlink answers, neither Stop server nor the commands are offere
 whose outcome is unknown, the console offers neither again for that service: only the check, and
 the advice to ask the agent that owns the test service.
 
-On Windows the steps are as before: when Interlink's report lists only sessions the first
-confirmation already counted as running, the console does not ask again.
+On Windows the steps are as before: when Interlink's report lists only running sessions the first
+confirmation already counted, the console does not ask again. That first confirmation shows only
+how many sessions are running, not which; a report naming any other session is confirmed again.
 
 Only two answers from Interlink mean what they say: stopped, and the in-use refusal that changed
 nothing. Any other answer, including one that is malformed or carries Interlink's sign that the
