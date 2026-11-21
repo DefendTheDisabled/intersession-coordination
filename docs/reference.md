@@ -287,15 +287,16 @@ before using it:
 
 The console reads the window's server through the client acf-opencode gives its plugins, taking it
 afresh at each call and keeping no copy, so a client that follows a reconnect is used as it is then.
-Where acf-opencode reports the window's own event-stream ID, the server's list of its streams must
-hold that ID. Stream IDs are random, so after a reconnect that moved the window to a service at
+Where acf-opencode exposes the accessor for the window's own event-stream ID, the server's list of
+its streams must hold that ID; a window that has the accessor but is not connected at that moment
+is not bound until it is. Stream IDs are random, so after a reconnect that moved the window to a service at
 another address, a client still reading the old address gets a list that does not hold it. The
 console is then bound to no home and says `this window reconnected to a different service than the
 one its console can reach; reopen this window`. A reconnect to the same service binds again as
 before. The ID and the list come together in acf-opencode, so a missing or malformed list proves
-nothing and the window is bound to no home either. Only an older acf-opencode, which reports no
-own ID, is bound on the server's PID and the registration checks alone; it never offers Stop server
-on Linux.
+nothing and the window is bound to no home either. Only an older acf-opencode, which does not
+expose the own-ID accessor, is bound on the server's PID and the registration checks alone; it
+never offers Stop server on Linux.
 
 Each effect, posts included, takes a fresh proof first: the registration still records the
 window's server and endpoint. A replacement service with another PID fails it; a successor with the

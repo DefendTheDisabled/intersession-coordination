@@ -57,7 +57,10 @@ export type Console = {
   binding: () => WindowBinding | null; setBinding: (b: WindowBinding | null) => void; interrupting: Set<string>; refreshPresence?: () => void
   /** Linux Stop server's gate for the current owned service (core/stop-gate.ts): its service key, binding revision and when it was sampled; reset on every rebind. */
   stopGate: () => StopGate | null; setStopGate: (g: StopGate | null) => void
-  /** This window's own event-stream subscription ID, where the host reports it; undefined on an older host. */
+  /**
+   * The accessor for this window's own event-stream subscription ID, where the host exposes one; an older host has no
+   * accessor. It returns undefined while the window is not connected, which is not the same as having no accessor.
+   */
   ownStreamID?: () => string | undefined
   /** OpenTUI's clipboard, created with the window part and disposed with it. */
   clipboard?: TextClipboard
