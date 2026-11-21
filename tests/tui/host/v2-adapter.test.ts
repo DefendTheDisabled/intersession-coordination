@@ -309,6 +309,41 @@ hostTest("a new ISC root drops the old root's drafts, page positions and job lis
   await expect(check(mutant(code, "resetRoot: () => { c.closeMenu(); c.drafts.clear(); ", "resetRoot: () => { c.closeMenu(); "))).rejects.toThrow()
 })
 
+hostTest("the first root a console binds bumps the key pages read on, and drops nothing; mutation killed", async () => {
+  const code = consoleCode()
+  const check = async (text: string) => {
+    const { c, dispose } = consoleOf(text)
+    c.drafts.set("p/j", { text: "typed before the bind", mentions: [], sending: false }); c.positions.set("p/j:false", {} as any); await c.refreshJobs()
+    const key = c.rootKey(), jobs = c.jobs()
+    c.startRoot()
+    expect(c.rootKey()).toBe(key + 1); expect(c.drafts.size).toBe(1); expect(c.positions.size).toBe(1); expect(c.jobs()).toBe(jobs)
+    dispose()
+  }
+  await check(code)
+  await expect(check(mutant(code, "startRoot: () => setRootKey((n) => n + 1),", "startRoot: () => {},"))).rejects.toThrow(/expect\(|toBe/)
+})
+
+hostTest("Open sessions reads the machine queue again when the root key moves, as after a first bind; a read made before is not shown; mutation killed", async () => {
+  const slice = between(source("open.tsx"), "  const [queue, setQueue] = createSignal<Read<Queue>>()", "  onCleanup(() => life.abort())")
+  const check = async (text: string) => {
+    const reads: { root: number; resolve: (v: any) => void }[] = [], [rootKey, setRootKey] = solid.createSignal(0)
+    const c: any = { flights: new Flights(), rootKey, openTop: 0 }
+    const make = compile(`function page(c) { let scroll;\n${text}\n return { queue, goodQueue } }`, ["page"], { ...solid, fire: (fn: any) => void fn(),
+      atRoot: (_c: any, root: number) => root, readQueue: (root: number) => new Promise((resolve) => { reads.push({ root, resolve }) }) })
+    const r = root(() => make.page(c)); await tick()
+    expect(reads.map((x) => x.root)).toEqual([0]) // mounted before any root was bound
+    reads[0]!.resolve({ ok: false, error: "this window is not bound to its service's home yet" }); await tick()
+    expect(r.out.queue()?.ok).toBe(false)
+    setRootKey(1); await tick() // the first bind
+    expect(r.out.queue()).toBeUndefined(); expect(reads.map((x) => x.root)).toEqual([0, 1])
+    reads[1]!.resolve({ ok: true, value: { claims: [] }, at: new Date(0) }); await tick()
+    expect(r.out.queue()?.ok).toBe(true); expect(r.out.goodQueue()?.ok).toBe(true)
+    r.dispose()
+  }
+  await check(slice)
+  await expect(check(mutant(slice, "createEffect(on(c.rootKey, () => { setQueue(undefined); setGoodQueue(undefined); fire(refreshQueue) }, { defer: true }))", ""))).rejects.toThrow(/expect\(|toBe|toEqual/)
+})
+
 hostTest("a read of the old ISC root is neither joined nor shown once the root changes; the runner refuses a request from another root, before it starts and after a post's proof; four mutations killed", async () => {
   const code = consoleCode(), home = (rev: number) => ({ key: "k", rev, registration: {}, settings: {}, client: null, clientMissing: "x", launcher: "none" })
   const check = async (text: string) => {

@@ -91,6 +91,7 @@ export async function rebind(c: Console, signal?: AbortSignal, options: { refres
   const oldRoot = act?.root ?? null, newRoot = published.settings.root
   if (!act || (oldRoot !== newRoot && !(oldRoot && newRoot && samePath(oldRoot, newRoot)))) {
     if (act) c.resetRoot()
+    else c.startRoot() // a page mounted before this first bind (as after a reconnect) read with no root: it reads again
     c.watch.setRoot(newRoot)
     void c.refreshJobs().catch(() => {})
   }

@@ -43,8 +43,11 @@ export type Console = {
   bindSeq: number
   /** The registration last bound and the root read for it; kept through refused binds (presence.ts rebind). */
   activation: { key: string; root: string | null; rootMissing: string | null } | null
-  /** Bumped when the bound ISC root changes: pages that show the old root's jobs remount on it. */
-  rootKey: () => number; resetRoot: () => void
+  /**
+   * Bumped when the bound ISC root changes: pages that show the old root's jobs remount on it. The first root a console
+   * binds bumps it too (startRoot), so a page read before any root was bound, which could only fail, is made again.
+   */
+  rootKey: () => number; resetRoot: () => void; startRoot: () => void
   /** Reruns the service classification for the current binding, where Open sessions or Details is mounted. */
   refreshService?: () => void
   service: () => SelectedService; setService: (s: SelectedService) => void
@@ -128,6 +131,8 @@ export function createConsole(api: Context): Console {
     // Another root's jobs, drafts and page positions are not this one's: dropped, the console's own cursor menu closed,
     // and the job pages remount on the new root. Host dialogs stay open; what they would run checks the root first.
     resetRoot: () => { c.closeMenu(); c.drafts.clear(); c.positions.clear(); setJobs(undefined); setGoodJobs(undefined); bump((n) => n + 1); setRootKey((n) => n + 1) },
+    // Nothing was read from a root before the first one: nothing to drop, only the pages' reads to make again.
+    startRoot: () => setRootKey((n) => n + 1),
     service, setService, stopping: new Set(), stopPending: keySet(), stopUnknown: keySet(), binding, setBinding, interrupting: new Set(), serviceOutcome, setServiceOutcome,
     stopGate, setStopGate,
     launcher: () => { const h = home(); return !h ? "this window is not bound to its service's home yet" : "refused" in h ? h.refused : h.launcher }, opening: new Set(),

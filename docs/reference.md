@@ -307,7 +307,9 @@ completes is a new binding: work started under an earlier one sends nothing more
 are discarded. A reconnect to the same registration keeps the ISC root it was bound with, even if a
 reading in between was refused, so `root` takes effect only for a new service; the other console
 settings take effect at the next reconnect. When the root changes, the old root's drafts and job
-pages are dropped, and reads begun under the old root are not shown. A menu or dialog left open
+pages are dropped, and reads begun under the old root are not shown. A page shown before the
+console's first binding, as when acf-opencode starts its plugins again after a reconnect, reads
+again once that binding completes. A menu or dialog left open
 across a new root or binding does nothing when chosen but say `This menu is out of date; open it
 again`. A home keeps its `config` and `state` folders side by side.
 

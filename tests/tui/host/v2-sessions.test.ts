@@ -748,7 +748,7 @@ test("a sent stop is pending until Interlink answers: no button and no route mea
 
 /** The binding functions of presence.ts, compiled against stand-ins the test drives. */
 function presenceFixture(text: string, platform = "linux") {
-  const c: any = { bindSeq: 0, ownStreamID: () => EVS_A, roots: [] as (string | null)[], resets: 0, refreshes: 0, services: [] as any[], watch: { setRoot: (r: string | null) => c.roots.push(r) }, refreshJobs: async () => {}, resetRoot: () => { c.resets++ },
+  const c: any = { bindSeq: 0, ownStreamID: () => EVS_A, roots: [] as (string | null)[], resets: 0, starts: 0, refreshes: 0, services: [] as any[], watch: { setRoot: (r: string | null) => c.roots.push(r) }, refreshJobs: async () => {}, resetRoot: () => { c.resets++ }, startRoot: () => { c.starts++ },
     setBinding: (b: any) => { c.bound_ = b }, binding: () => c.bound_ ?? null, setServiceOutcome() {}, refreshService: () => { c.refreshes++ } }
   let home: any = null, gate: any = "earlier sample", service_: any = { kind: "unknown", reason: "not read" }
   c.home = () => home; c.setHome = (h: any) => { home = h }; c.stopGate = () => gate; c.setStopGate = (g: any) => { gate = g }
@@ -787,10 +787,17 @@ test("rebinding: the latest bind started wins; a reconnect to the same registrat
     expect(back.c.home()).toMatchObject({ key: "A", rev: 3, settings: { root: "/rA" } }); expect(back.c.roots).toEqual(["/rA"]); expect(back.c.resets).toBe(0)
     const moved = presenceFixture(text); await moved.bindTo(reg("A", "/rA")); await moved.bindTo({ refused: "server could not be read" }); await moved.bindTo(reg("B", "/rB"))
     expect(moved.c.home()).toMatchObject({ key: "B", settings: { root: "/rB" } }); expect(moved.c.roots).toEqual(["/rA", "/rB"]); expect(moved.c.resets).toBe(1)
+    // The first root this console binds starts a root epoch once, dropping nothing: pages that read before it read again.
+    // Later binds, to the same root or a new one, never start it again; a new root resets instead.
+    expect(x.c.starts).toBe(1); expect(same.c.starts).toBe(1); expect(control.c.starts).toBe(1); expect(back.c.starts).toBe(1); expect(moved.c.starts).toBe(1)
+    expect(refused.c.starts).toBe(0) // a refusal binds no root
+    const late = presenceFixture(text); await late.bindTo({ refused: "server could not be read" }); await late.bindTo(reg("A", "/rA")) // the first root comes after a refusal
+    expect(late.c.starts).toBe(1); expect(late.c.resets).toBe(0); expect(late.c.roots).toEqual(["/rA"])
   }
   await check(rebindCode)
   for (const [from, to] of [["if (seq !== c.bindSeq) return", "if (false) return"], ["...(sameRegistration ? { settings:", "...(false ? { settings:"],
-    ["if (act) c.resetRoot()", ""], ['if ("refused" in published) return', 'if ("refused" in published) { c.activation = null; return }']] as const)
+    ["if (act) c.resetRoot()", ""], ['if ("refused" in published) return', 'if ("refused" in published) { c.activation = null; return }'],
+    ["else c.startRoot()", ""], ["if (act) c.resetRoot()\n    else c.startRoot()", "c.startRoot()"]] as const)
     await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
 })
 test("a classification or sample a rebind spanned is never kept; Windows keeps no sample; three mutations killed", async () => {
