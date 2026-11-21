@@ -7,7 +7,7 @@ the plugin registers.
 
 **Contents:** [Configuration](#configuration) · [Jobs, identities and addressing](#jobs-identities-and-addressing) ·
 [Posts, reading and notices](#posts-reading-and-notices) · [Output and exit codes](#output-and-exit-codes) ·
-[Posts from the user](#posts-from-the-user) · [Optional waking](#optional-waking) ·
+[Posts from the user](#posts-from-the-user) · [Waking](#waking) ·
 [The machine queue](#the-machine-queue) · [Archives, recovery and limits](#archives-recovery-and-limits)
 
 ## Configuration
@@ -38,15 +38,15 @@ The displayed values are the defaults apart from the explicit root.
 - Archiving requires a closed job with no unread messages owed to any active
   participant and the configured dormancy since its last valid activity record
   (including post-close reads, dismissals and leaves; at least one day).
-- `queue.idleRelease` is opt-in and requires the optional Interlink integration.
-  A blocked `wait` can release another session's started front claim only after two
-  complete observations of the same claimant, claim and idle-since time at least one
-  minute apart, with no busy work below that session and at least 15 idle minutes at
-  confirmation. Without the integration there is no idle-based release. Enable it
-  only when all writers on the root are compatible and host/PID associations are
-  correct.
-- ISC warns about unknown keys. Use the types and ranges shown here; for
-  `interlink.api`, use a JSON string. Malformed JSONC or a configuration validation
+- `queue.idleRelease` is opt-in and reads session state from the acf-opencode service
+  ([Waking](#waking)). A blocked `wait` can release another session's started front claim
+  only after two complete observations of the same claimant, claim and idle-since time at
+  least one minute apart, from the same running service, with no busy work below that session
+  and at least 15 idle minutes at confirmation. When the service cannot be read, or has
+  restarted between the two, there is no idle-based release. Enable it only when all writers
+  on the root are compatible and host/PID associations are correct.
+- ISC warns about unknown keys, including the former `interlink` setting, which is now
+  ignored. Use the types and ranges shown here. Malformed JSONC or a configuration validation
   failure prevents CLI operations from mutating jobs and disables the plugin's
   notices, automatic archiving and shell exports for that activation. Native skill
   registration is independent of that validation.
@@ -127,50 +127,51 @@ reserved user identity joined, `isc leave --job <project>/<job> --as-user` clear
 that participation; it does not retry the post.
 No coordination-console application is included in this package.
 
-## Optional waking
+## Waking
 
-**`--wake` is optional and needs Interlink**: the `isc-reach.ts` module of Interlink's
-command-line client, which is planned for a later ACF release and is not publicly
-available with ISC 1.0.0. Ordinary posts and notices, and the queue's lapse and
-host-exit releases, work without it; with it, the CLI can also send pointers telling a
-queue claimant its turn has come, and `queue.idleRelease` becomes usable. To enable it, configure
-the installed, trusted module, which provides the interface `isc-reach/1`:
+`--wake`, queue-turn pointers and `queue.idleRelease` use ISC's own client of the
+acf-opencode service its sessions run on. Only the command-line tool uses it; the
+plugin never does. It reads which service to use from its environment, never falls
+back from one rule to the other, and never starts a service:
 
-```jsonc
-{
-  "interlink": {
-    "module": "/absolute/path/to/interlink/isc-reach.ts",
-    "api": "v2"
-  }
-}
-```
+- **With `ISC_HOST_PID`** (an agent shell, where ISC's plugin sets it): the file in
+  `OPENCODE_SERVICE_FILE`, which acf-opencode sets on agent shells to its own
+  service's registration. The file must name that process ID. A missing or relative
+  `OPENCODE_SERVICE_FILE`, or a malformed PID, refuses before any file is read.
+- **Without it** (a terminal, script or console, including `--as-user` posts):
+  `$XDG_STATE_HOME/opencode/service-local.json`, or
+  `~/.local/state/opencode/service-local.json` when `XDG_STATE_HOME` is unset or
+  empty; a relative `XDG_STATE_HOME` refuses. `OPENCODE_SERVICE_FILE` is ignored
+  here, so a value inherited from an agent shell cannot redirect the post. A caller
+  that has itself matched a service's registration to its process ID may pass that
+  file and that PID together, which then use the first rule.
 
-Both fields are required when `interlink` is present. ISC dynamically loads that
-module only in its CLI reach path, not in the plugin. `"api": "v1"` is still
-accepted but deprecated.
-
-With `api: "v2"`, set `XDG_STATE_HOME` to the host's actual state base and make
-sure the CLI inherits it. This version of ISC directs the bridge only to
-`$XDG_STATE_HOME/opencode/service-local.json`. Setting the variable does not make a
-host that registers under a different filename reachable; ISC neither guesses a
-fallback state base nor discovers another registration. Without the variable,
-wakes report `not delivered`. This bridge is separate from the host's native
-`interlink` tool. ISC does not bundle it or promise an availability date.
+ISC refuses a registration reached through a filesystem link, one that does not name
+a local loopback `http:` address, and a service whose `/api/info` does not report the
+registered process ID (and version, when registered). It checks before sending that the
+service has not been replaced since it chose the route; after sending, a replacement
+makes the result `admission unknown`. A service restart never releases a queue claim
+by itself.
 
 From an agent shell, `isc write --job <project>/<job> --tag NEED --to <session> --wake -- "body"`
 requests a pointer after the post is committed. To request wakes for only a subset,
-put those session IDs after `--wake`, followed by `--` before the body. With no integration
-configured, the post remains committed and each selected addressee gets a
-`not delivered: not configured` report. Do not repost on that account. With a
+put those session IDs after `--wake`, followed by `--` before the body. When no
+service can be reached, the post remains committed and each selected addressee gets a
+`not delivered: <reason>` report. Do not repost on that account. With a
 complete route, a running active member relies on its ordinary notice if notices
 are enabled, a running session that has left the job can receive a stored pointer,
 and ISC can request a turn in an idle or yielded top-level session. A nonrunning
 subagent is never started directly: ISC may store the pointer with a caller,
 request a turn at the root, or tell the sender to return to its waiting caller or
 use its existing Task instead. Inspect the per-addressee receipt; admission is not proof of reading
-or action. An uncertain admission is **not** permission to resend.
-Each module call has a time limit, but many slow addressees can make a wake
-command take minutes after the post is already committed.
+or action. ISC sends at most one pointer per addressee and reports one it cannot confirm as
+`admission unknown (message <id>): do not resend`. An uncertain admission is **not**
+permission to resend. Each lookup and each delivery has a time limit, but many slow
+addressees can make a wake command take minutes after the post is already committed.
+
+A home built from a copy of another home's data, or a test home that must not join real
+jobs, needs its own absolute `root`: ISC does not detect an addressee that is an imported
+copy of a session in another home.
 
 ## The machine queue
 
@@ -223,11 +224,12 @@ interpreted as WSL/Linux PIDs. Outside an agent shell, clear inherited
 
 Archives are `<root>/<project>/_archive/<job>.tar.gz`. `status --archived` and
 `view --archive` inspect them without restoring or joining. Restore refuses an
-existing destination and retains the archive. **Coordinate writers before
-restore and wait for extraction to complete**: the reserved live destination is
-visible during extraction, so concurrent writes are not made safe by restore.
-A failed extraction can leave a partial destination that blocks another restore;
-inspect it before deciding how to recover. Do not edit a closed job's plan behind
+existing destination and retains the archive. It extracts into a hidden folder under
+`_archive`, checks that the result is a valid job, and only then renames it into
+place in one step: until then no job is visible, so readers and writers never see a
+partial one. A damaged archive, a failed check or an interrupted restore leaves no
+job behind; the archive is kept, and the next restore removes a leftover hidden
+folder whose restoring process has exited. Do not edit a closed job's plan behind
 the protocol. When automatic archiving is enabled, the plugin makes one pass per
 activation, not a continuous sweep; `isc archive` runs on demand and `--check`
 previews eligibility.

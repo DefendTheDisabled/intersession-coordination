@@ -17,9 +17,8 @@ tool that agents run from their shells (`isc` below is shorthand; see [Using ISC
   works, so no agent has to remember to check. A notice does not wake an idle session.
 - **Addressing and waking.** `isc write --to` names the members a post is for, without making it
   private; their notices give it priority within the job, marking it `→you` if shown. `--wake`
-  optionally asks for them, or some of them, to be prompted; it needs a module of Interlink's
-  command-line client, which acf-opencode does not include and which is not yet published (below).
-  Without `--wake`, a post prompts no one.
+  optionally asks for them, or some of them, to be prompted. ISC sends that prompt itself, through
+  the acf-opencode service its sessions run on (below). Without `--wake`, a post prompts no one.
 - **The machine queue.** A first-in, first-out queue, kept in the current `global/host-queue-<n>`
   job, for work that needs the machine to itself: GPU runs, timing measurements, load-sensitive
   tests and heavy runs that would collide when memory is tight. An agent places a *claim* with
@@ -37,12 +36,11 @@ Basic ISC needs no other part of the
 [Agentic Collaboration Framework (ACF)](https://github.com/DefendTheDisabled/agentic-collaboration-framework),
 the framework for long, complex work by teams of AI agents that acf-opencode was made for
 ([why ACF exists](https://github.com/DefendTheDisabled/agentic-collaboration-framework#why-acf-exists)).
-Three optional features need a module of Interlink's command-line client (Interlink is ACF's
-messaging between sessions): [waking](#addressing-and-waking), prompting a machine-queue claimant
-when its turn comes, and [idle release](docs/reference.md#configuration) of machine claims.
-acf-opencode does not include that client, and acf-opencode's built-in Interlink tool cannot stand
-in for it ([Optional waking](#optional-waking)). The client is not yet published; it is planned for
-a later ACF release. ISC was built for ACF's own work, where several sessions often run at once in different
+For [waking](#addressing-and-waking), prompting a machine-queue claimant when its turn comes, and
+the optional [idle release](docs/reference.md#configuration) of machine claims, ISC's command-line
+tool talks to the acf-opencode service its sessions run on, over that service's local HTTP
+interface: it reads session state and asks the service to admit a one-line pointer
+([Waking](#waking)). It never starts, stops or restarts a service. ISC was built for ACF's own work, where several sessions often run at once in different
 projects and worktrees; ACF's projects have used it nearly every day since early October 2026
 ([Evidence](#evidence)).
 
@@ -112,7 +110,9 @@ no active member has an unread post in it and the job has been inactive for ten 
 Archiving compresses a finished job so that it is no longer scanned for notices or listed among
 live jobs. `isc archive` archives eligible jobs on demand; if automatic archiving is enabled, the
 plugin also archives them, checking once each time acf-opencode starts the plugin. Any job other
-than the machine queue's can be reopened later, restored from its archive first if needed.
+than the machine queue's can be reopened later, restored from its archive first if needed. A
+restore unpacks and checks the job out of sight and then makes it visible in one step, so a reader
+never sees part of a job, and a failed or interrupted restore leaves no partial job behind.
 
 ### Unread notices
 
@@ -167,13 +167,9 @@ does not prompt anyone; an idle session sees the post when it next runs.
 
 `--wake` asks for the `--to` addressees, or a subset listed after `--wake`, to be prompted after
 the post is written. The `isc` command runs as a separate program in a shell, not as one of the
-agent's tools, so it cannot use acf-opencode's built-in Interlink tool; `--wake` works through a
-module of Interlink's command-line client instead. That client exists in ACF's own use but is
-planned for a later ACF release and is not publicly available with ISC 1.0.0
-([Optional waking](#optional-waking)). Without it, the post is still written but no prompt is
-sent; an agent that needs a reply prompts the recipient another way before waiting, for example
-with the built-in Interlink tool where it is enabled. With the module, ISC can ask acf-opencode to
-start a turn in an idle top-level session, beginning with a one-line pointer to the post. For an
+agent's tools; it reaches the acf-opencode service that runs that shell through the service's
+local HTTP interface ([Waking](#waking)). ISC can ask that service to start a turn in an idle
+top-level session, beginning with a one-line pointer to the post. For an
 active member whose session is running, ISC sends no separate pointer; it relies on the member's
 ordinary notice. ISC never starts a subagent directly: for a subagent that is not running, it may
 give the pointer to a session higher in the chain that started it, as far up as the top-level
@@ -270,8 +266,9 @@ the user tell all the sessions in a job something at once, rather than each in t
   attributes a post; it does not authenticate the poster. ISC is not a multi-user or adversarial
   messaging service.
 - **No control over hosts or workloads.** ISC never starts or stops acf-opencode's service or
-  another agent's work; prompting an idle session through Interlink is the only way it starts a
-  turn. Releasing a queue claim does not stop the work it covered.
+  another agent's work; asking the service to prompt an idle session is the only way it starts a
+  turn, and an uncertain prompt is never resent. Releasing a queue claim does not stop the work it
+  covered.
 - **Mechanisms added on evidence.** An earlier design produced about 154 KB of specification,
   including a coordinating agent, for a requirement stated in about twenty lines. It was rejected
   in full, and ISC began with what that requirement needed: the shared plan, the log, notices,
@@ -314,7 +311,7 @@ install qualification below.
   with this release's source run on **Windows 10 Pro 22H2 (build 19045.7807)** and
   **Ubuntu 24.04.4 LTS under WSL2** (Linux `6.18.33.2-microsoft-standard-WSL2`, ext4),
   using native **Bun 1.4.2** on each. This does not qualify arbitrary OpenCode releases.
-- **Bun 1.4.2**, the version ISC is tested with, to run the TypeScript source directly.
+- **Bun 1.4.4**, the version ISC is tested with, to run the TypeScript source directly.
   There is no build step.
 - **Git** for repository-based root/project discovery and job-local recovery
   snapshots. Explicit roots and fully qualified job addresses can work without
@@ -344,8 +341,7 @@ bun install --frozen-lockfile
 ```
 
 The last command is needed only to run ISC's checks: the plugin and CLI themselves
-import only package-local code and runtime built-ins. The optional wake integration
-is separate.
+import only package-local code and runtime built-ins.
 
 1. **Preseed `isc.jsonc` with an explicit absolute shared root** before enabling the plugin.
    ISC reads `$XDG_CONFIG_HOME/opencode/isc.jsonc`, or `~/.config/opencode/isc.jsonc` when
@@ -386,6 +382,8 @@ is separate.
    the third the host process its machine claims belong to; inherited from a launcher, they would
    misattribute posts and claims. Confirm that the native skill appears in the
    host's skill list.
+5. If this home was built from a copy of another home's data, or must not join another home's
+   jobs, give it its own absolute `root` in step 1 ([Waking](#waking)).
 
 On valid configuration, the plugin supplies these values to the shells that agents
 run commands in, through acf-opencode's shell hook:
@@ -394,10 +392,11 @@ run commands in, through acf-opencode's shell hook:
 |---|---|
 | `ISC_ROOT` | The configured shared job root. |
 | `ISC_CLI` | The absolute path to this installation's `src/cli/isc.ts`. |
-| `ISC_HOST_PID` | The hosting process ID, recorded with machine claims so that a later `hold` or `wait` can release a claim whose host is known to have exited. |
+| `ISC_HOST_PID` | The hosting process ID, recorded with machine claims so that a later `hold` or `wait` can release a claim whose host is known to have exited, and checked against the service registration before ISC sends a pointer ([Waking](#waking)). |
 
 In those shells it also removes `ISC_SESSION`, an older identity variable, if it was
-inherited. The host's agent shell tool supplies `OPENCODE_SESSION_ID` separately.
+inherited. The host's agent shell tool supplies `OPENCODE_SESSION_ID` separately, and
+`OPENCODE_SERVICE_FILE`, the path of its own service's registration file.
 Ordinary terminals/PTYs do not pass through this hook and should not be assumed to
 have these exports or a session identity. The plugin registers no tools and starts
 no separate service.
@@ -444,38 +443,39 @@ Every command has `--help`. Agents learn the commands from the
 [reference](docs/reference.md) covers configuration, identities and addressing,
 output and exit codes, the machine queue, archives and recovery.
 
-### Optional waking
+### Waking
 
-**`--wake` is optional and needs Interlink**: specifically `isc-reach.ts`, a module of
-Interlink's command-line client, not acf-opencode's built-in Interlink tool. acf-opencode does not
-include the client, and it is not yet published; it is planned for a later ACF release. Ordinary
-posts and notices work without the module, as do the queue's ten-minute lapse and the
-release of claims whose recorded host process has exited. With the module configured,
-the CLI can also send `--wake` pointers and pointers telling a queue claimant its turn
-has come, and the opt-in idle release of machine claims becomes available
+`--wake`, the pointer that tells a queue claimant its turn has come, and the opt-in idle release
+of machine claims need nothing installed beyond ISC and acf-opencode. ISC's command-line tool
+reads session state from the acf-opencode service its sessions run on and asks that service to
+admit a one-line pointer, over the service's local HTTP interface. It finds the service this way:
+
+- **In an agent shell**, acf-opencode sets `OPENCODE_SERVICE_FILE` to the registration file of the
+  service running the shell, and ISC's plugin sets `ISC_HOST_PID` to that service's process ID.
+  ISC uses the file only if it names that process ID; otherwise it refuses, for example after the
+  service has restarted.
+- **In a terminal or script without `ISC_HOST_PID`**, such as a user's `--as-user` post, ISC uses
+  `service-local.json` in the acf-opencode state folder that the caller's environment names:
+  `$XDG_STATE_HOME/opencode/`, or `~/.local/state/opencode/` when `XDG_STATE_HOME` is unset or
+  empty. That is the file a source-run acf-opencode service writes. Clear an inherited
+  `ISC_HOST_PID` first, as for `hold` ([reference](docs/reference.md#the-machine-queue)).
+
+Before sending anything, ISC checks that the registration names a local loopback address and that
+the service answers with the registered process ID. It never starts a service. With no registered
+service, or one that does not answer, the post is still written and each selected addressee's line
+says `not delivered` with the reason: only the prompt was not sent. Do not treat that as a failed
+post and repost it. A line beginning `admission unknown (message <id>): do not resend` means the
+pointer may have arrived; ISC does not resend it, and neither should the sender.
+
+Ordinary posts and notices, the queue's ten-minute lapse and the release of claims whose recorded
+host process has exited do not use the service. Idle release is off by default
 (`queue.idleRelease`: a blocked `isc wait` can release another session's started front claim
 after confirming at least 15 minutes of idleness with no busy work below that session; see the
-[reference](docs/reference.md#configuration)). The module is
-planned for a later ACF release and is not publicly available with ISC 1.0.0; ISC does
-not bundle it or promise an availability date. Once it is installed, and acf-opencode
-records its running service in the file the module reads (see the
-[reference](docs/reference.md#optional-waking)), name the module in `isc.jsonc`. ISC
-calls the module through the interface `isc-reach/1`, version 1 of that interface; the
-separate `"api": "v2"` setting tells ISC which host the module serves, acf-opencode,
-which is based on OpenCode 2 (`"v1"` served ACF's earlier OpenCode 1 build):
+[reference](docs/reference.md#configuration)).
 
-```jsonc
-{
-  "interlink": {
-    "module": "/absolute/path/to/interlink/isc-reach.ts",
-    "api": "v2"
-  }
-}
-```
-
-With no integration configured, the post is still written and the command reports
-`not delivered: not configured` for each selected addressee: only the prompt was not
-sent. Do not treat that as a failed post and repost it.
+A home built from a copy of another home's data, or a test home that must not join real jobs,
+needs its own absolute `root` in its `isc.jsonc` before it starts: ISC does not check whether an
+addressee's session is an imported copy of a session in another home.
 
 ## Stability
 
@@ -483,11 +483,11 @@ From 1.0.0, the CLI and the on-disk job and queue formats are stable; skill text
 change in minor releases. For the CLI, the promise covers its commands, flags, exit codes,
 error symbols and the `--json` output the [published schema](schemas/cli-output.schema.json)
 describes, not the wording of its human-readable receipts and messages. The `isc.jsonc`
-configuration keys, the format of job archives, the `isc-reach/1` interface behind `--wake`
-and the shell variables the plugin exports (`ISC_ROOT`, `ISC_CLI`, `ISC_HOST_PID`) are not yet
-covered by that promise and may change in a minor release; the `ISC_SESSION` variable and
-`"api": "v1"` in the `interlink` setting, kept from ISC's support for ACF's earlier OpenCode 1
-build, are deprecated.
+configuration keys, the format of job archives, how the command-line tool finds the service
+([Waking](#waking)) and the shell variables the plugin exports (`ISC_ROOT`, `ISC_CLI`,
+`ISC_HOST_PID`) are not yet covered by that promise and may change in a minor release. The
+`ISC_SESSION` variable, kept from ISC's support for ACF's earlier OpenCode 1 build, is
+deprecated; the former `interlink` setting is ignored with a warning.
 
 ## Development
 
