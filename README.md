@@ -553,7 +553,8 @@ SDK package. Those types and unit tests are not a substitute for qualification
 against the exact acf-opencode release named above.
 
 The console's host-coupled tests and typecheck need an acf-opencode source checkout with its
-packages installed. Name it in `ACF_SRC`; without it those tests are skipped:
+packages installed. Name it in `ACF_SRC`, by its absolute path; without it those tests are skipped.
+An `ACF_SRC` that does not name an installed checkout fails a test and the typecheck instead:
 
 ```sh
 ACF_SRC=/path/to/acf-opencode bun test

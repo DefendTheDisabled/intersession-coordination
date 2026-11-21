@@ -280,19 +280,29 @@ before using it:
 |---|---|---|
 | Bun | The window's own runtime | Its executable is named `bun` |
 | ISC's command-line tool | This package's own `src/cli/isc.ts` | The same package, so the same ISC version |
-| The window's service | The first registration, `<state>/opencode/service-local.json`, that records the PID the window's server reports. `<state>` is tried in order: `XDG_STATE_HOME` (or `~/.local/state`); the `state` folder beside `XDG_CONFIG_HOME`; Interlink's viewer hint, `OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME`, in a viewer window it opened | A regular file, not redirected, naming the server's PID. The viewer hint counts only once Interlink, with the client bundled with this window's acf-opencode, classifies that home as a test service it owns; until then nothing in that home is read |
+| The window's endpoint | How OpenCode reached its server: the one `--server <url>` an attach-only window was started with, or, in a default-mode window, the registration in its own state folder, which it connects through | A local loopback HTTP address. A remote `--server`, two of them, or `--standalone` binds the window to no home |
+| The window's service | The registration, `<state>/opencode/service-local.json`, that names that endpoint and the PID the window's server reports. `<state>` is tried in order: `XDG_STATE_HOME` (or `~/.local/state`); the `state` folder beside `XDG_CONFIG_HOME`; Interlink's viewer hint, `OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME`, in a viewer window it opened. A default-mode window takes only the first | A regular file, not redirected, naming the window's endpoint and the server's PID. The same PID at another endpoint is another service. The viewer hint counts only in an attach-only window, and only once Interlink, with the client bundled with this window's acf-opencode, classifies that home as a test service it owns, describing that same registration (its file, native ID and endpoint), and the registration is unchanged afterwards; until then nothing in that home is read |
 | ISC's root and the console settings | `<home>/config/opencode/isc.jsonc`, where `<home>` holds that registration's `state` folder | A regular file inside that home by its real path. Missing, or without `root`: the console says `ISC has no root in <file>` and posts nothing |
-| Interlink's client | `console.interlinkV2`, else the client bundled with the acf-opencode checkout the window runs from | A regular file with its `bunfig.toml` beside it. For a test service Interlink owns, a `console.interlinkV2` client must be the one that created it. Without a client, Interrupt session and Stop server are hidden and Details says why |
+| Interlink's client | `console.interlinkV2`, else, when that setting is absent, the client bundled with the acf-opencode checkout the window runs from | A regular file with its `bunfig.toml` beside it. For a test service Interlink owns, a `console.interlinkV2` client must be the one that created it. An invalid client setting never falls back to the bundled client. Without a client, Interrupt session and Stop server are hidden and Details says why |
 
-Each effect takes a fresh proof first: the registration still records the window's server. A
-replacement service with another PID fails it. The console reads its binding once at start and
-again whenever the window reconnects, so a home keeps its `config` and `state` folders side by
-side, and `root` is edited only while that service is stopped.
+Each effect, posts included, takes a fresh proof first: the registration still records the
+window's server and endpoint. A replacement service with another PID fails it; a successor with the
+same PID and registration is not distinguished. The endpoint's address means what it means on this
+machine, as it does for OpenCode itself.
+
+The console reads its binding at start and again whenever the window reconnects. Each reading that
+completes is a new binding: work started under an earlier one sends nothing more, and its results
+are discarded. A reconnect to the same registration keeps the ISC root it was bound with, so `root`
+takes effect only for a new service; the other console settings take effect at the next reconnect.
+When the root changes, the old root's drafts and job pages are dropped. A home keeps its `config`
+and `state` folders side by side.
 
 ### Settings
 
 The console's settings are the `console` key of that `isc.jsonc`. ISC's plugin and command-line
-tool accept the key and ignore it. Each invalid value hides only its own feature.
+tool accept the key and ignore it. Each invalid value hides only its own feature: an invalid
+`interlinkV2` or `interlinkV2Legacy`, or `interlinkV2Legacy` without `interlinkV2`, hides Interrupt
+session and Stop server, and Jobs and Open in new window keep working.
 
 ```jsonc
 {
@@ -324,21 +334,35 @@ console never guesses one. At the click, the service must still have the session
 | OpenCode's load line | The service's process tree | The same, from `/proc` |
 | Open in new window | Windows Terminal running the launcher value | No item; Details shows the launcher's command to run in another terminal |
 | Interrupt session | Interlink's client | The same |
-| Stop server | Interlink-owned test services | The same, shown only while this window is the one client attached (below) |
+| Stop server | Interlink-owned test services | The same, shown only while this window is the one client attached, with a second confirmation of the work in use (below) |
 
 ### Stop server on Linux
 
 Stop server is offered only in a window started attach-only (`--server <url>`) while that window's
 own event stream is the only one the service counts: acf-opencode's server info reports the count
 and the streams' IDs, and the window reads its own stream's ID from its connection. A sample is
-used only if the window's ID is the same before and after the server's answer. Each dispatch, the
-first and each acceptance pass, takes a fresh sample; any other result sends nothing and says
-`Not stopped`.
+used only if the window's ID is the same before and after the server's answer and the answer comes
+from the server that was classified. The count includes every subscription the server still holds:
+a client that has gone away stays counted until the server notices; the 15-second heartbeat is how
+often it writes, not when a gone client is dropped. A sample is not refreshed when another client
+leaves, only by a new check, such as visiting Open sessions again; Details says when it was taken.
+Each dispatch, the first and each acceptance pass, takes a fresh sample; any other result sends
+nothing and says `Not stopped`. When Interlink reports work in use, the console always asks again,
+listing that work, before a pass that accepts it.
 
 Otherwise Details gives the reason and, for an Interlink-owned test service, the commands to stop
 it from a terminal once every client is closed, with a read-only check to run if the result is
-unclear. After a stop whose outcome is unknown, the console offers neither again for that service:
-only the check, and the advice to ask the agent that owns the test service.
+unclear. Open sessions shows the same when the service has no session rows. From the moment a stop
+is sent until Interlink answers, neither Stop server nor the commands are offered. After a stop
+whose outcome is unknown, the console offers neither again for that service: only the check, and
+the advice to ask the agent that owns the test service.
+
+On Windows the steps are as before: when Interlink's report lists only sessions the first
+confirmation already counted as running, the console does not ask again.
+
+Only two answers from Interlink mean what they say: stopped, and the in-use refusal that changed
+nothing. Any other answer, including one that is malformed or carries Interlink's sign that the
+stop had effects, is reported as `Stop not confirmed`, with what Interlink said.
 
 Every Stop server confirmation, on both systems, ends with:
 
