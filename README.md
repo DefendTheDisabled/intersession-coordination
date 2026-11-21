@@ -112,7 +112,9 @@ live jobs. `isc archive` archives eligible jobs on demand; if automatic archivin
 plugin also archives them, checking once each time acf-opencode starts the plugin. Any job other
 than the machine queue's can be reopened later, restored from its archive first if needed. A
 restore unpacks and checks the job out of sight and then makes it visible in one step, so a reader
-never sees part of a job, and a failed or interrupted restore leaves no partial job behind.
+never sees part of a job, and a failed or interrupted restore leaves no partial job behind. An
+interrupted restore can leave its hidden staging folder under `_archive`; ISC ignores it and names it
+at the next restore, for you to remove ([reference](docs/reference.md#archives)).
 
 ### Unread notices
 
@@ -301,16 +303,19 @@ changed the design:
 
 Reports from people who try ISC in their own work are welcome; see [Contact](#contact).
 
-**Tests.** ISC's suite of 529 command-line and unit tests passes on Windows and on Linux (Ubuntu
-24.04 under WSL2, on ext4, with Linux Bun 1.4.2). Those checks are separate from the native-host
-install qualification below.
+**Tests.** ISC's command-line and unit tests run on Windows and on Linux (Ubuntu 24.04 under WSL2,
+on ext4) with Bun 1.4.4. An earlier 1.0.0 candidate, before the built-in waking client, passed
+529 tests on both with Bun 1.4.2; that result is historical. These checks are separate from the
+native-host install qualification below.
 
 ## Requirements and compatibility
 
-- **acf-opencode `v2.2.5-acf.1`**. The package-directory install route below passed
-  with this release's source run on **Windows 10 Pro 22H2 (build 19045.7807)** and
-  **Ubuntu 24.04.4 LTS under WSL2** (Linux `6.18.33.2-microsoft-standard-WSL2`, ext4),
-  using native **Bun 1.4.2** on each. This does not qualify arbitrary OpenCode releases.
+- **acf-opencode `v2.2.5-acf.1`**, whose agent shells carry `OPENCODE_SERVICE_FILE`. The
+  package-directory install route below passed for an earlier candidate on **Windows 10 Pro 22H2
+  (build 19045.7807)** and **Ubuntu 24.04.4 LTS under WSL2** (Linux
+  `6.18.33.2-microsoft-standard-WSL2`, ext4), using native **Bun 1.4.2** on each. That result
+  predates the built-in waking client and is historical until the route is requalified with
+  Bun 1.4.4. This does not qualify arbitrary OpenCode releases.
 - **Bun 1.4.4**, the version ISC is tested with, to run the TypeScript source directly.
   There is no build step.
 - **Git** for repository-based root/project discovery and job-local recovery
@@ -395,8 +400,9 @@ run commands in, through acf-opencode's shell hook:
 | `ISC_HOST_PID` | The hosting process ID, recorded with machine claims so that a later `hold` or `wait` can release a claim whose host is known to have exited, and checked against the service registration before ISC sends a pointer ([Waking](#waking)). |
 
 In those shells it also removes `ISC_SESSION`, an older identity variable, if it was
-inherited. The host's agent shell tool supplies `OPENCODE_SESSION_ID` separately, and
-`OPENCODE_SERVICE_FILE`, the path of its own service's registration file.
+inherited. The host's agent shell tool supplies `OPENCODE_SESSION_ID` separately, and the host
+sets `OPENCODE_SERVICE_FILE`, the path of its own service's registration file, on every shell
+command its service runs.
 Ordinary terminals/PTYs do not pass through this hook and should not be assumed to
 have these exports or a session identity. The plugin registers no tools and starts
 no separate service.
@@ -453,7 +459,9 @@ admit a one-line pointer, over the service's local HTTP interface. It finds the 
 - **In an agent shell**, acf-opencode sets `OPENCODE_SERVICE_FILE` to the registration file of the
   service running the shell, and ISC's plugin sets `ISC_HOST_PID` to that service's process ID.
   ISC uses the file only if it names that process ID; otherwise it refuses, for example after the
-  service has restarted.
+  service has restarted. acf-opencode sets the file on every shell command its service runs: agent
+  shells, a session's `!` shell and its HTTP shell route. Its persistent terminal panes carry
+  neither variable, so ISC treats them as a terminal, by the next rule.
 - **In a terminal or script without `ISC_HOST_PID`**, such as a user's `--as-user` post, ISC uses
   `service-local.json` in the acf-opencode state folder that the caller's environment names:
   `$XDG_STATE_HOME/opencode/`, or `~/.local/state/opencode/` when `XDG_STATE_HOME` is unset or

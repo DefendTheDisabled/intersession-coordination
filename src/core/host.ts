@@ -111,7 +111,9 @@ async function select(env: NodeJS.ProcessEnv, files: HostFiles, home: () => stri
   const raw = env.ISC_HOST_PID;
   if (raw !== undefined && raw !== "") {
     if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new Refusal("malformed ISC_HOST_PID");
-    const pid = Number(raw), file = shellRegistration(env);
+    const pid = Number(raw);
+    let file: string | null;
+    try { file = shellRegistration(env); } catch (e) { throw new Refusal(detail(e)); }
     if (!file) throw new Refusal("this shell's service did not say where it registers");
     await noRedirect(files, file);
     const reg = await files.readFile(file).then((text) => decodeRegistration(text, file), () => undefined);

@@ -138,6 +138,8 @@ back from one rule to the other, and never starts a service:
   `OPENCODE_SERVICE_FILE`, which acf-opencode sets on agent shells to its own
   service's registration. The file must name that process ID. A missing or relative
   `OPENCODE_SERVICE_FILE`, or a malformed PID, refuses before any file is read.
+  acf-opencode sets the file on agent shells, a session's `!` shell and its HTTP shell
+  route; its persistent terminal panes carry neither variable and take the next rule.
 - **Without it** (a terminal, script or console, including `--as-user` posts):
   `$XDG_STATE_HOME/opencode/service-local.json`, or
   `~/.local/state/opencode/service-local.json` when `XDG_STATE_HOME` is unset or
@@ -228,8 +230,17 @@ existing destination and retains the archive. It extracts into a hidden folder u
 `_archive`, checks that the result is a valid job, and only then renames it into
 place in one step: until then no job is visible, so readers and writers never see a
 partial one. A damaged archive, a failed check or an interrupted restore leaves no
-job behind; the archive is kept, and the next restore removes a leftover hidden
-folder whose restoring process has exited. Do not edit a closed job's plan behind
+job behind, and the archive is kept. Anything already at the job's path, a dangling
+link included, refuses the restore. An interrupted restore can leave its hidden
+staging folder, `_archive/.<job>.isc-tmp-restore-*`: ISC never reads it, it never
+blocks a later restore, and each restore of that job names it in a warning. ISC
+does not delete it, because a process number cannot show that the restore that made
+it, perhaps in another PID namespace on a shared root, has stopped writing; remove it
+by hand once no restore of the job is running. The single-step rename is about what
+readers can see, not durability against power loss. On Linux a rename can also
+replace an empty directory created at the job's path in the same instant, an accepted
+race. Restorers from ISC releases before staged restore still extract in place, so a
+root shared with them does not get this guarantee from their restores. Do not edit a closed job's plan behind
 the protocol. When automatic archiving is enabled, the plugin makes one pass per
 activation, not a continuous sweep; `isc archive` runs on demand and `--check`
 previews eligibility.
