@@ -22,3 +22,12 @@ test("native entry does not depend on a copied global skill or a runtime SDK pac
   const source = await readFile(join(ROOT, pkg.main), "utf8");
   expect(source).not.toContain("installer"); expect(source).not.toContain("@opencode");
 });
+
+test("the window part is the package's `./tui` export: it resolves by the package's own name, ships with its notices, and adds no dependency", async () => {
+  const pkg = JSON.parse(await readFile(join(ROOT, "package.json"), "utf8"));
+  expect(pkg.exports["./tui"]).toBe("./src/tui/v2/tui.tsx");
+  expect(Bun.resolveSync(`${pkg.name}/tui`, ROOT)).toBe(join(ROOT, "src", "tui", "v2", "tui.tsx"));
+  expect(Object.keys(pkg.exports).sort()).toEqual([".", "./tui"]); // the host also looks for ./server, which ISC does not have
+  expect(pkg.files).toEqual(["src", "schemas", "THIRD_PARTY_NOTICES"]);
+  expect(pkg.dependencies ?? {}).toEqual({}); expect(pkg.devDependencies.fuzzysort).toBeUndefined(); // vendored, never installed
+});

@@ -86,6 +86,14 @@ describe("defaults and merging (§9.1)", () => {
     expect(warnings).toHaveLength(2);
     expect(warnings.join(" ")).toContain("archive.maxJobs");
   });
+  test("the coordination console's own `console` key is accepted without a warning and changes nothing here", () => {
+    const warnings: string[] = [];
+    const withConsole = mergeConfig({ notice: { maxItems: 8 }, console: { launcher: ["x", "{folder}", "{session}"], interlinkV2: "/i/oc-interlink-v2.ts" } }, (m) => void warnings.push(m));
+    expect(warnings).toEqual([]);
+    expect(withConsole).toEqual(mergeConfig({ notice: { maxItems: 8 } }, noop));
+    mergeConfig({ consoles: {} }, (m) => void warnings.push(m)); // a near miss is still an unknown key
+    expect(warnings).toEqual(["isc: ignoring unknown configuration key 'consoles'"]);
+  });
 });
 
 describe("boundaries fail closed (§9.1, §9.2)", () => {
