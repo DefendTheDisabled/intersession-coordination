@@ -797,17 +797,21 @@ test("rebinding: the latest bind started wins; a reconnect to the same registrat
     expect(back.c.home()).toMatchObject({ key: "A", rev: 3, settings: { root: "/rA" } }); expect(back.c.roots).toEqual(["/rA"]); expect(back.c.resets).toBe(0)
     const moved = presenceFixture(text); await moved.bindTo(reg("A", "/rA")); await moved.bindTo({ refused: "server could not be read" }); await moved.bindTo(reg("B", "/rB"))
     expect(moved.c.home()).toMatchObject({ key: "B", settings: { root: "/rB" } }); expect(moved.c.roots).toEqual(["/rA", "/rB"]); expect(moved.c.resets).toBe(1)
-    // The first root this console binds starts a root epoch once, dropping nothing: pages that read before it read again.
-    // Later binds, to the same root or a new one, never start it again; a new root resets instead.
-    expect(x.c.starts).toBe(1); expect(same.c.starts).toBe(1); expect(control.c.starts).toBe(1); expect(back.c.starts).toBe(1); expect(moved.c.starts).toBe(1)
+    // The first root this console binds starts a root epoch, dropping nothing: pages that read before it read again.
+    // So does the same root bound again after a refusal (pages read with no root meanwhile). Binds with no refusal
+    // between never start one; a new root resets instead.
+    expect(x.c.starts).toBe(1); expect(same.c.starts).toBe(1); expect(control.c.starts).toBe(1); expect(moved.c.starts).toBe(1)
+    expect(back.c.starts).toBe(2) // A, refused, A again: once for the first root, once on recovering it
     expect(refused.c.starts).toBe(0) // a refusal binds no root
     const late = presenceFixture(text); await late.bindTo({ refused: "server could not be read" }); await late.bindTo(reg("A", "/rA")) // the first root comes after a refusal
     expect(late.c.starts).toBe(1); expect(late.c.resets).toBe(0); expect(late.c.roots).toEqual(["/rA"])
+    const twice = presenceFixture(text); await twice.bindTo(reg("A", "/rA")); await twice.bindTo({ refused: "server could not be read" }); await twice.bindTo({ refused: "still down" }); await twice.bindTo(reg("A", "/rA"))
+    expect(twice.c.starts).toBe(2); expect(twice.c.resets).toBe(0); expect(twice.c.roots).toEqual(["/rA"]) // two refusals in a row: one recovery
   }
   await check(rebindCode)
   for (const [from, to] of [["if (seq !== c.bindSeq) return", "if (false) return"], ["...(sameRegistration ? { settings:", "...(false ? { settings:"],
     ["if (act) c.resetRoot()", ""], ['if ("refused" in published) return', 'if ("refused" in published) { c.activation = null; return }'],
-    ["else c.startRoot()", ""], ["if (act) c.resetRoot()\n    else c.startRoot()", "c.startRoot()"]] as const)
+    ["else c.startRoot()", ""], ["if (act) c.resetRoot()\n    else c.startRoot()", "c.startRoot()"], ["} else if (recovering) {", "} else if (false) {"]] as const)
     await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
 })
 test("a classification or sample a rebind spanned is never kept; Windows keeps no sample; three mutations killed", async () => {

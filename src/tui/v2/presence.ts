@@ -81,6 +81,7 @@ export async function rebind(c: Console, signal?: AbortSignal, options: { refres
   // The root last bound (c.activation) outlives a refused bind: a transient refusal neither drops the old root's
   // pages and drafts nor lets the same registration come back with a root edited in the meantime.
   const act = c.activation, sameRegistration = !!act && !("refused" in next) && act.key === next.key
+  const previous = c.home(), recovering = !!previous && "refused" in previous
   const published: Bound = "refused" in next ? { ...next, rev: seq }
     : { ...next, rev: seq, ...(sameRegistration ? { settings: { ...next.settings, root: act!.root, rootMissing: act!.rootMissing } } : {}) }
   c.setStopGate(null); c.setBinding(null); c.setService({ kind: "unknown", reason: "not read" }); c.setServiceOutcome(null)
@@ -91,8 +92,13 @@ export async function rebind(c: Console, signal?: AbortSignal, options: { refres
   const oldRoot = act?.root ?? null, newRoot = published.settings.root
   if (!act || (oldRoot !== newRoot && !(oldRoot && newRoot && samePath(oldRoot, newRoot)))) {
     if (act) c.resetRoot()
-    else c.startRoot() // a page mounted before this first bind (as after a reconnect) read with no root: it reads again
+    else c.startRoot() // a page mounted before this first bind read with no root: it reads again
     c.watch.setRoot(newRoot)
+    void c.refreshJobs().catch(() => {})
+  } else if (recovering) {
+    // The same root after a refused bind, as while a service restarts: pages that read during the refusal had no root,
+    // so a new epoch, dropping nothing, makes them read again rather than wait for their next refresh.
+    c.startRoot()
     void c.refreshJobs().catch(() => {})
   }
   // The classification's own first bind passes refresh: false, as it reads next anyway.
