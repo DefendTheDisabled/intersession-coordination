@@ -134,7 +134,7 @@ async function deadPid(): Promise<number> {
  * member names §10.3 has to reject, and `tar -tzf` was verified not to normalize them
  * away, so the safety gate is tested against archives built byte-by-byte here.
  */
-function tarball(entries: { name: string; content?: string; dir?: true }[]): Buffer {
+function tarball(entries: { name: string; content?: string; dir?: true; hardlink?: string }[]): Buffer {
   const blocks: Buffer[] = [];
   for (const e of entries) {
     const data = Buffer.from(e.content ?? "", "utf8");
@@ -146,7 +146,8 @@ function tarball(entries: { name: string; content?: string; dir?: true }[]): Buf
     h.write((e.dir ? 0 : data.length).toString(8).padStart(11, "0") + "\0", 124);
     h.write("00000000000\0", 136);
     h.write("        ", 148);
-    h.write(e.dir ? "5" : "0", 156);
+    h.write(e.dir ? "5" : e.hardlink ? "1" : "0", 156);
+    if (e.hardlink) h.write(e.hardlink.slice(0, 100), 157, "utf8");
     h.write("ustar\0", 257);
     h.write("00", 263);
     let sum = 0;
@@ -407,6 +408,108 @@ describe("restore safety (§10.3, AC16)", () => {
     expect(lost).toHaveLength(1);
     expect(((lost[0] as PromiseRejectedResult).reason as IscError).code).toBe("VALIDATION");
     expect(await exists(join(dir, "events.jsonl"))).toBe(true);
+    expect(await readdir(join(root, "proj", "_archive"))).toEqual(["job-a.tar.gz"]); // neither temporary remains
+  });
+});
+
+// ===========================================================================
+// CP-int-015 Part R — restore stages out of sight and publishes in one rename
+// ===========================================================================
+
+describe("restore staging (CP-int-015 Part R)", () => {
+  const job = () => [
+    { name: "job-a/", dir: true as const },
+    { name: "job-a/events.jsonl", content: terminalLog(5) },
+    { name: "job-a/plan.md", content: "# plan\n" },
+  ];
+  const visible = async (root: string) => (await readdir(join(root, "proj"))).sort();
+
+  test("an archive that lists cleanly but fails to extract leaves no job and no temporary", async () => {
+    const root = await newRoot();
+    const dir = join(root, "proj", "job-a");
+    // An in-tree hard link to a member the archive lacks: listing and the link check pass, extraction fails.
+    await writeArchive(dir, tarball([...job(), { name: "job-a/notes.md", hardlink: "job-a/missing.md" }]));
+    const err = await restoreJob(dir, noop).catch((e) => e);
+    expect((err as IscError).code).toBe("INTERNAL");
+    expect((err as IscError).message).toMatch(/nothing was restored/);
+    expect(await exists(dir)).toBe(false);
+    expect(await visible(root)).toEqual(["_archive"]);
+    expect(await readdir(join(root, "proj", "_archive"))).toEqual(["job-a.tar.gz"]);
+  });
+
+  test("an archive that extracts but is not a valid job is refused before anything becomes visible", async () => {
+    const root = await newRoot();
+    const dir = join(root, "proj", "job-a");
+    await writeArchive(dir, tarball([{ name: "job-a/", dir: true }, { name: "job-a/plan.md", content: "# plan\n" }]));
+    const err = await restoreJob(dir, noop).catch((e) => e);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toMatch(/does not restore to a valid job: events\.jsonl is missing/);
+    expect(await exists(dir)).toBe(false);
+    expect(await readdir(join(root, "proj", "_archive"))).toEqual(["job-a.tar.gz"]);
+    // The archive is untouched, so a later restore of a repaired archive is not blocked.
+    await writeArchive(dir, tarball(job()));
+    expect(await restoreJob(dir, noop)).toBe(dir);
+  });
+
+  test("a crashed restore's leftover is invisible to job listing and cleared by the next restore; a live one is kept", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, terminalLog(5));
+    await archiveJob(dir, 1, noop);
+    const archiveDir = join(root, "proj", "_archive");
+    const dead = join(archiveDir, `.job-a.isc-tmp-restore-${await deadPid()}-0a1b2c`);
+    const live = join(archiveDir, `.job-a.isc-tmp-restore-${process.pid}-3d4e5f`);
+    for (const t of [dead, live]) {
+      await mkdir(join(t, "job-a"), { recursive: true });
+      await writeFile(join(t, "job-a", "events.jsonl"), terminalLog(5).slice(0, 40), "utf8"); // a partial log
+    }
+    const logs: string[] = [];
+    const { enumerateJobDirs } = await import("../../src/core/paths.js");
+    expect(await enumerateJobDirs(root, collect(logs))).toEqual([]);
+    expect(logs).toEqual([]);
+    expect(await restoreJob(dir, noop)).toBe(dir);
+    expect(await exists(dead)).toBe(false);
+    expect(await exists(live)).toBe(true); // its process is alive: never touched
+    expect((await checkLiveJob(dir)).ok).toBe(true);
+  });
+
+  test("a restore killed mid-extraction never leaves a visible partial job; the rerun completes", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, terminalLog(5));
+    const { randomBytes } = await import("node:crypto");
+    for (let i = 0; i < 6; i++) await writeFile(join(dir, `payload-${i}.bin`), randomBytes(4 << 20)); // incompressible
+    await archiveJob(dir, 1, noop);
+    const archiveDir = join(root, "proj", "_archive");
+    const child = spawn(process.execPath, ["-e",
+      `const { restoreJob } = await import(${JSON.stringify(join(import.meta.dir, "../../src/core/archive.ts"))}); await restoreJob(${JSON.stringify(dir)}, () => {});`],
+      { stdio: "ignore" });
+    const staging = new RegExp(`^\\.job-a\\.isc-tmp-restore-${child.pid}-`);
+    let caught = false;
+    for (const until = Date.now() + 20_000; Date.now() < until && !caught;) {
+      const temp = (await readdir(archiveDir)).find((n) => staging.test(n));
+      if (temp && (await exists(join(archiveDir, temp, "job-a")))) { child.kill("SIGKILL"); caught = true; }
+      else if (child.exitCode !== null) break;
+      else await new Promise((r) => setTimeout(r, 2));
+    }
+    await new Promise((r) => (child.exitCode !== null || child.signalCode !== null ? r(null) : child.on("exit", r)));
+    // Whatever the timing: either no job at all, or the whole verified job.
+    if (await exists(dir)) expect((await checkLiveJob(dir)).ok).toBe(true);
+    else {
+      await new Promise((r) => setTimeout(r, 150)); // let the OS retire the killed PID
+      expect(await restoreJob(dir, noop)).toBe(dir);
+      expect((await checkLiveJob(dir)).ok).toBe(true);
+      expect(await readdir(archiveDir)).toEqual(["job-a.tar.gz"]); // the killed run's temporary is cleared
+    }
+    expect(caught).toBe(true); // the interruption actually landed during extraction
+  }, 60_000);
+
+  test("a directory rename refuses a nonempty destination, which the loser of a concurrent restore relies on", async () => {
+    const root = await newRoot();
+    const { rename } = await import("node:fs/promises");
+    await mkdir(join(root, "staged", "x"), { recursive: true });
+    await mkdir(join(root, "dest"), { recursive: true });
+    await writeFile(join(root, "dest", "events.jsonl"), "kept", "utf8");
+    expect(await rename(join(root, "staged"), join(root, "dest")).then(() => "renamed", () => "refused")).toBe("refused");
+    expect(await readFile(join(root, "dest", "events.jsonl"), "utf8")).toBe("kept");
   });
 });
 

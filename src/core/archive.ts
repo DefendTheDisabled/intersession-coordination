@@ -9,7 +9,8 @@
  * Both transitions are ordered so that FAILURE IS CONSERVATIVE. Archive verifies before
  * it serializes, serializes before it publishes, and publishes before it removes; if a
  * step fails, at least one known-good copy remains. Restore validates the whole member tree
- * before it extracts a single byte, and never overwrites or merges a live destination.
+ * before it extracts a single byte, stages and verifies the job out of sight, then moves it
+ * into place in one rename; it never overwrites or merges a live destination.
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -20,7 +21,7 @@ import { run } from "./exec.js";
 import { isValidJobId, isValidProject, tsToInstant } from "./model.js";
 import { archiveDirOf, archivePathOf, checkLiveJob } from "./paths.js";
 import { type JobState, isTerminal, replay, replayFile, unreadFor } from "./replay.js";
-import { type Warn, stillMine, withJobLock } from "./store.js";
+import { type Warn, isPositivelyDead, stillMine, withJobLock } from "./store.js";
 
 /**
  * Resolved absolutely on win32 rather than through PATH, because the exclusion semantics
@@ -444,7 +445,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
  * Restore alone leaves an ordinarily archived job closed; `reopen` resumes coordination
  * and owns its narrowly authorized stale-archive cleanup after log fsync.
  */
-export async function restoreJob(jobDir: string, _warn: Warn): Promise<string> {
+export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
   const id = basename(jobDir);
   const namespace = dirname(jobDir);
   const archivePath = archivePathOf(jobDir);
@@ -471,46 +472,77 @@ export async function restoreJob(jobDir: string, _warn: Warn): Promise<string> {
   const badLink = await unsafeLinks(archivePath, id);
   if (badLink) throw fail("VALIDATION", `${archivePath} is unsafe to extract: ${badLink}`, { archive: archivePath });
 
-  // --- 2. Refuse an existing destination, then reserve it exclusively ---------
+  // --- 2. Refuse an existing destination; clear crashed restores' leftovers ---
   const dest = join(namespace, id);
   const occupied = () =>
     fail("VALIDATION", `the live destination ${dest} already exists; restore never overwrites or merges a live job`, { job: dest });
   if (await pathExists(dest)) throw occupied();
+  const archiveDir = dirname(archivePath);
+  await clearInterruptedRestores(archiveDir, id, warn);
+
+  // --- 3. Extract into a hidden temporary inside `_archive` (CP-int-015 Part R) ---
+  // Job enumeration never looks inside `_archive`, so readers see either no job or the
+  // whole verified job, never an extraction in progress. The archive's sole top-level
+  // member is `<id>/`, so extracting with the temporary as tar's directory stages `<temp>/<id>/`.
+  const temp = join(archiveDir, `.${id}.isc-tmp-restore-${process.pid}-${randomBytes(6).toString("hex")}`);
   try {
-    await mkdir(namespace, { recursive: true });
+    await mkdir(temp);
   } catch (err) {
-    throw internal(`creating the project namespace ${namespace}`, err);
+    throw internal(`creating the restore temporary ${temp}`, err);
   }
+  const staged = join(temp, id);
   try {
-    // Deliberately NOT recursive: EEXIST is exactly how the loser of a concurrent
-    // restore discovers it lost, and it must be reported as an existing destination.
-    await mkdir(dest);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") throw occupied();
-    throw internal(`reserving the restore destination ${dest}`, err);
+    const out = await run(TAR, ["-xzf", archivePath, "-C", temp]);
+    if (out.missing) {
+      throw fail("INTERNAL", `the tar executable ${TAR} was not found; ${archivePath} is retained and nothing was restored`, { archive: archivePath });
+    }
+    if (out.code !== 0) {
+      throw fail("INTERNAL", `tar failed to extract ${archivePath} (exit ${out.code}): ${out.stderr.trim()}. The archive is retained and nothing was restored.`,
+        { archive: archivePath, job: dest });
+    }
+
+    // --- 4. Verify the staged copy before it becomes visible ------------------
+    const check = await checkLiveJob(staged);
+    if (!check.ok) {
+      throw fail("VALIDATION", `${archivePath} does not restore to a valid job: ${check.reason}. The archive is retained and nothing was restored.`,
+        { archive: archivePath, job: dest });
+    }
+
+    // --- 5. Publish in one rename, never over an existing destination ---------
+    // A concurrent restorer that renamed first leaves a nonempty destination, which a
+    // directory rename refuses on every supported OS; the loser reports it as occupied.
+    if (await pathExists(dest)) throw occupied();
+    try {
+      await rename(staged, dest);
+    } catch (err) {
+      if (await pathExists(dest)) throw occupied();
+      throw internal(`moving the restored job into place at ${dest}; the archive is retained and nothing was restored`, err);
+    }
+  } finally {
+    // After a successful rename the temporary is empty; on any failure it holds the
+    // only partial copy. Either way it goes, so a failed restore leaves no residue.
+    await rm(temp, { recursive: true, force: true }).catch(() =>
+      warn(`isc: could not remove the restore temporary ${temp}; remove it by hand`));
   }
 
-  // --- 3. Extract FROM THE NAMESPACE ----------------------------------------
-  // The archive's sole top-level member is `<id>/`, so extracting with the namespace as
-  // tar's directory populates the reserved directory; extracting with `dest` as the root
-  // would instead produce `<id>/<id>/`.
-  const out = await run(TAR, ["-xzf", archivePath, "-C", namespace]);
-  if (out.missing) {
-    throw fail("INTERNAL", `the tar executable ${TAR} was not found; ${archivePath} is retained and ${dest} remains for inspection`, {
-      archive: archivePath,
-      job: dest,
-    });
-  }
-  if (out.code !== 0) {
-    // The archive is untouched; the partial destination is reported and stays a refusal
-    // boundary for later restores until a human deliberately removes it (§10.3).
-    throw fail(
-      "INTERNAL",
-      `tar failed to extract ${archivePath} (exit ${out.code}): ${out.stderr.trim()}. The archive is retained and the partial destination ${dest} remains for inspection.`,
-      { archive: archivePath, job: dest },
-    );
-  }
-
-  // --- 4. Retain the archive -------------------------------------------------
+  // --- 6. Retain the archive -------------------------------------------------
   return dest;
+}
+
+/**
+ * A restore killed mid-extraction leaves only its temporary. The next restore of the same
+ * job removes such leftovers, but only those whose recorded process is positively gone
+ * (the lock-owner test, §7.1): a live restorer's temporary is never touched.
+ */
+async function clearInterruptedRestores(archiveDir: string, id: string, warn: Warn): Promise<void> {
+  const pattern = new RegExp(`^\\.${id}\\.isc-tmp-restore-([1-9][0-9]{0,15})-[0-9a-f]+$`);
+  let entries;
+  try { entries = await readdir(archiveDir, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    const match = pattern.exec(entry.name);
+    if (!match || !entry.isDirectory() || !isPositivelyDead(Number(match[1]))) continue;
+    const leftover = join(archiveDir, entry.name);
+    await rm(leftover, { recursive: true, force: true }).catch(() =>
+      warn(`isc: could not remove ${leftover}, left by an interrupted restore; remove it by hand`));
+  }
 }
