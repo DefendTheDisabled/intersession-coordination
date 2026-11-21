@@ -1,18 +1,19 @@
 /**
  * Root scan, in-process cache and notice rendering.
  *
- * The cache holds parsed file content and validation verdicts only. It is never
- * persisted and has no authority (§5). Steady-state cost is one `stat` per live job,
- * not one parse, because a terminal verdict is permanent until `(mtimeMs, size)`
- * changes.
+ * The cache holds only parsed content, its file version and prefix fingerprint,
+ * and validation verdicts. It is never persisted and has no authority (§5).
+ * An unchanged event file costs one `stat` per live job, not one parse.
  */
+import type { BigIntStats } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { NoticeConfig } from "../core/config.js";
 import { agentOf, cpLength, cpSlice, hostExitReason, isIdleRelease, type IscEvent, sessionOf, tsToInstant } from "../core/model.js";
-import { checkLiveJob, enumerateJobDirs } from "../core/paths.js";
+import { enumerateJobDirs } from "../core/paths.js";
 import { LAPSE_MS, LAPSE_REASON } from "../core/queue.js";
 import { isTerminal, type JobState, ownClaim, unreadFor } from "../core/replay.js";
+import { checkNoticeJob, type NoticePrefix, sameEventVersion } from "./notice-log.js";
 
 export interface JobUnread {
   canonical: string;
@@ -48,11 +49,11 @@ function queueLineFor(state: JobState, sessionID: string, canonical: string, now
 }
 
 interface CacheEntry {
-  mtimeMs: number;
-  size: number;
+  stamp: BigIntStats;
   live: boolean;
   state?: JobState;
-  /** A cached terminal verdict is permanent until the event tuple changes (§8.3). */
+  prefix?: NoticePrefix;
+  /** A cached terminal verdict is permanent until the event version changes (§8.3). */
   terminal?: boolean;
 }
 
@@ -78,7 +79,7 @@ export async function scanRoot(root: string, sessionID: string, log: (m: string)
     seen.add(ref.dir);
     let s;
     try {
-      s = await stat(join(ref.dir, "events.jsonl"));
+      s = await stat(join(ref.dir, "events.jsonl"), { bigint: true });
     } catch {
       log(`isc: skipping invalid job directory ${ref.dir}: events.jsonl is missing or unreadable`);
       cache.delete(ref.dir);
@@ -86,21 +87,18 @@ export async function scanRoot(root: string, sessionID: string, log: (m: string)
     }
 
     const hit = cache.get(ref.dir);
-    const fresh = hit !== undefined && hit.mtimeMs === s.mtimeMs && hit.size === s.size;
-    if (!fresh) {
-      const check = await checkLiveJob(ref.dir); // revalidates the full live-job definition, plan.md included
+    let entry = hit;
+    if (!entry || !sameEventVersion(entry.stamp, s)) {
+      const { check, prefix } = await checkNoticeJob(ref.dir, s, hit?.prefix);
       if (!check.ok) {
         log(`isc: skipping invalid job directory ${ref.dir}: ${check.reason}`);
-        cache.set(ref.dir, { mtimeMs: s.mtimeMs, size: s.size, live: false });
+        cache.set(ref.dir, { stamp: s, live: false });
         continue;
       }
-      cache.set(ref.dir, {
-        mtimeMs: s.mtimeMs, size: s.size, live: true,
-        state: check.state, terminal: isTerminal(check.state),
-      });
+      entry = { stamp: s, live: true, state: check.state, terminal: isTerminal(check.state), prefix };
+      cache.set(ref.dir, entry);
     }
 
-    const entry = cache.get(ref.dir) as CacheEntry;
     if (!entry.live || !entry.state) continue;
     const p = entry.state.bySession.get(sessionID);
     if (!p) continue;

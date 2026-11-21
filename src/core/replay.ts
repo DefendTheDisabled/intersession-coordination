@@ -139,17 +139,35 @@ function parseObject(text: string): Record<string, unknown> | null {
  * and a damaged region never prevents intact records elsewhere from being read.
  */
 export function replay(raw: string | Buffer): JobState {
+  return replayChunk(raw).state;
+}
+
+export interface ReplayPrefix {
+  state: JobState;
+  /** Physical complete lines, including skipped ones. */
+  lines: number;
+}
+
+/**
+ * Replay bytes after a verified complete-line boundary. The chunk includes any
+ * former incomplete tail; that tail did not reserve a sequence or affect state.
+ * Share accepted records, but copy the mutable containers before applying events.
+ */
+export function replayChunk(raw: string | Buffer, prefix?: ReplayPrefix): ReplayPrefix {
   const { lines, unterminated } = splitComplete(raw);
-  const st: JobState = {
+  const st: JobState = prefix ? copyForReplay(prefix.state) : {
     events: [], messages: [], participants: [], bySession: new Map(),
     opened: false, openRecord: null, closed: false, closeSeq: 0,
     highWater: 0, highestMessageSeq: 0, lastActivityTs: null,
-    unterminatedTail: unterminated, warnings: [],
+    unterminatedTail: false, warnings: [],
     claims: [], pendingWarning: null,
   };
+  if (st.unterminatedTail) st.warnings.pop();
+  st.unterminatedTail = unterminated;
+  const priorLines = prefix?.lines ?? 0;
 
   for (let i = 0; i < lines.length; i++) {
-    const lineNo = i + 1;
+    const lineNo = priorLines + i + 1;
     const warn = (seq: number | null, message: string) => st.warnings.push({ line: lineNo, seq, message });
 
     const text = lines[i];
@@ -195,13 +213,23 @@ export function replay(raw: string | Buffer): JobState {
   // parsed and reserves nothing, but readers must still be told it is there.
   if (unterminated) {
     st.warnings.push({
-      line: lines.length + 1,
+      line: priorLines + lines.length + 1,
       seq: null,
       message: "skipped: final line is not newline-terminated and is therefore incomplete",
     });
   }
 
-  return st;
+  return { state: st, lines: priorLines + lines.length };
+}
+
+function copyForReplay(st: JobState): JobState {
+  const participants = st.participants.map((p) => ({ ...p }));
+  return {
+    ...st,
+    events: st.events.slice(), messages: st.messages.slice(), warnings: st.warnings.slice(),
+    participants, bySession: new Map(participants.map((p) => [p.sessionId, p])),
+    claims: st.claims.map((c) => ({ ...c, waits: c.waits.slice() })),
+  };
 }
 
 /** Stateful replay preconditions (§5.2). Returns a rejection reason, or null to accept. */

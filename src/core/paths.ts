@@ -152,7 +152,7 @@ async function isReadableFile(path: string): Promise<boolean> {
  * `init` writes both records in one append, so the readings never differ for a
  * conforming writer; they differ only for an externally edited log.
  */
-export async function checkLiveJob(dir: string): Promise<LiveJobResult> {
+export async function checkLiveJob(dir: string, loadState = replayFile): Promise<LiveJobResult> {
   if (!isValidJobId(basename(dir))) return { ok: false, reason: "directory name is not a valid job ID" };
   try {
     if (!(await stat(dir)).isDirectory()) return { ok: false, reason: "path is not a directory" };
@@ -162,7 +162,7 @@ export async function checkLiveJob(dir: string): Promise<LiveJobResult> {
   if (!(await isReadableFile(join(dir, "events.jsonl")))) return { ok: false, reason: "events.jsonl is missing or not a readable regular file" };
   if (!(await isReadableFile(join(dir, "plan.md")))) return { ok: false, reason: "plan.md is missing or not a readable regular file" };
 
-  const state = await replayFile(join(dir, "events.jsonl"));
+  const state = await loadState(join(dir, "events.jsonl"));
   const open = state.openRecord;
   if (!open) return { ok: false, reason: "log contains no accepted job_open record" };
   const founding = state.events.find(
