@@ -215,7 +215,7 @@ test("every host call gets an abort signal and an absolute deadline inside its o
 
 test("routes read from one incarnation carry it to delivery; mixed incarnations never combine into one post", async () => {
   const at = (key: string, ...sessions: ReturnType<typeof node>[]): Chain => ({ ...chain(...sessions), incarnation: key });
-  const same = fake({ ses_b: at("one", node("ses_b")), ses_c: at("one", node("ses_c", "ses_b"), node("ses_b")) });
+  const same = fake({ ses_a: at("one", node("ses_a")), ses_b: at("one", node("ses_b")), ses_c: at("one", node("ses_c", "ses_b"), node("ses_b")) });
   await routePointers(same.reach, [{ by: B, active: true }, { by: C, active: true }], "ses_a", pointer);
   expect(same.deliveries()).toHaveLength(1); expect(same.deliveries()[0]!.options.incarnation).toBe("one");
   const mixed = fake({ ses_b: at("one", node("ses_b")), ses_c: at("two", node("ses_c", "ses_b"), node("ses_b")) });

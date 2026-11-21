@@ -2,80 +2,14 @@
  * ISC's built-in service client (CP-int-015 §3) against an in-test loopback service that counts
  * every request. Each selection, incarnation and admission case sits beside its confusable control.
  */
-import { afterEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createHost, generateMessageId, type HostFiles } from "../../src/core/host.js";
 import { Reach } from "../../src/core/reach.js";
+import { add, idleRow, json, pendingRow, register, serve, type Service, sourceHome, stopServices, tempHome as home } from "../helpers/fake-service.js";
 
-type Row = Record<string, unknown>;
-interface Seen { method: string; path: string; search: string; headers: Record<string, string>; body?: any }
-interface Service {
-  url: string; pid: number; version: string; password?: string; requests: Seen[];
-  sessions: Map<string, Row>; active: Set<string>; rows: Map<string, Row[]>; inbox: Map<string, Row[]>; failing: Set<string>;
-  admit: "inbox" | "history" | "none"; on?: (r: Seen) => Promise<Response | void> | Response | void; stop(): void;
-}
-const services: Service[] = [], dirs: string[] = [];
-afterEach(async () => {
-  for (const s of services.splice(0)) s.stop();
-  for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
-});
-const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
-const idleRow = (id: string, created: number): Row => ({ id, type: "idle", outcome: "succeeded", time: { created } });
-
-function serve(options: { pid?: number; version?: string; password?: string } = {}): Service {
-  const s: Service = { url: "", pid: options.pid ?? 4242, version: options.version ?? "local", ...(options.password ? { password: options.password } : {}),
-    requests: [], sessions: new Map(), active: new Set(), rows: new Map(), inbox: new Map(), failing: new Set(), admit: "inbox", stop: () => {} };
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    const url = new URL(req.url), headers: Record<string, string> = {};
-    req.headers.forEach((v, k) => { headers[k] = v; });
-    const seen: Seen = { method: req.method, path: url.pathname, search: url.search, headers, ...(req.method === "POST" ? { body: await req.json() } : {}) };
-    s.requests.push(seen);
-    const hooked = await s.on?.(seen); if (hooked) return hooked;
-    if (s.password && headers.authorization !== `Basic ${Buffer.from(`opencode:${s.password}`).toString("base64")}`) return json({}, 401);
-    if (s.failing.has(url.pathname)) return json({}, 500);
-    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
-    if (url.pathname === "/api/info") return json({ version: s.version, pid: s.pid, hostname: "h", urls: [], paths: { tmp: "t" }, capabilities: {} });
-    if (url.pathname === "/api/session/active") return json({ data: Object.fromEntries([...s.active].map((id) => [id, { type: "running" }])) });
-    const [, , id, kind, mid] = parts;
-    const session = s.sessions.get(id!);
-    if (!session) return json({}, 404);
-    if (parts.length === 3 && req.method === "GET") return json({ data: session });
-    if (kind === "message" && mid) {
-      const row = (s.rows.get(id!) ?? []).find((r) => r.id === mid);
-      return row ? json({ data: row }) : json({}, 404);
-    }
-    if (kind === "message") {
-      const type = url.searchParams.get("type"), rows = (s.rows.get(id!) ?? []).filter((r) => !type || r.type === type).reverse().slice(0, 1);
-      return json({ data: rows, cursor: rows.length ? { previous: "p", next: "n" } : { previous: null, next: null } });
-    }
-    if (kind === "inbox") return json({ data: s.inbox.get(id!) ?? [] });
-    if (kind === "synthetic" && req.method === "POST") {
-      const row = { id: seen.body.id, sessionID: id, type: "synthetic", payload: { text: seen.body.text }, delivery: "steer", time: { created: 1 } };
-      if (s.admit === "inbox") s.inbox.set(id!, [...(s.inbox.get(id!) ?? []), row]);
-      if (s.admit === "history") s.rows.set(id!, [...(s.rows.get(id!) ?? []), { id: seen.body.id, type: "synthetic", text: seen.body.text, time: { created: 1 } }]);
-      return json({ data: row });
-    }
-    return json({}, 404);
-  } });
-  s.url = `http://127.0.0.1:${server.port}/`; s.stop = () => server.stop(true);
-  services.push(s);
-  return s;
-}
-const add = (s: Service, id: string, fields: Row = {}) => { s.sessions.set(id, { id, location: { directory: "C:/work/proj" }, ...fields }); return id; };
-
-async function home(): Promise<string> { const d = await mkdtemp(join(tmpdir(), "isc-host-")); dirs.push(d); return d; }
-async function register(s: Service, file: string, fields: Row = {}): Promise<string> {
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify({ id: "srv_1", pid: s.pid, url: s.url, version: s.version, ...(s.password ? { password: s.password } : {}), ...fields }));
-  return file;
-}
-/** A home whose state base holds the source channel's registration for `s`. */
-async function sourceHome(s: Service, fields: Row = {}) {
-  const state = join(await home(), "state"), file = await register(s, join(state, "opencode", "service-local.json"), fields);
-  return { state, file };
-}
+afterEach(stopServices);
 function counting(): { files: HostFiles; reads: () => number } {
   let n = 0;
   return { reads: () => n, files: {
@@ -378,6 +312,94 @@ test("Reach's own budget aborts a stalled request; an uncertain post is never ca
 // ---------------------------------------------------------------------------
 // Message IDs, and what the plugin may import
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Review round: witness shapes (M1), idle and activity evidence (M2), late results (M3), sampled checks (S1)
+// ---------------------------------------------------------------------------
+
+test("M1: a wrong-session, repeated or truncated witness never confirms admission; a valid exact row after a bad inbox still does", async () => {
+  const cases: [string, (s: Service) => void, "delivered" | "unknown"][] = [
+    ["pending row for another session", (s) => { s.admit = "none"; s.on = (q) => { if (q.method === "POST") s.inbox.set("ses_b", [pendingRow(q.body.id, "ses_other")]); }; }, "unknown"],
+    ["same ID twice in the inbox", (s) => { s.admit = "none"; s.on = (q) => { if (q.method === "POST") s.inbox.set("ses_b", [pendingRow(q.body.id, "ses_b"), pendingRow(q.body.id, "ses_b")]); }; }, "unknown"],
+    ["pending row without a payload", (s) => { s.admit = "none"; s.on = (q) => { if (q.method === "POST") s.inbox.set("ses_b", [{ id: q.body.id, sessionID: "ses_b", type: "synthetic", delivery: "steer", time: { created: 1 } }]); }; }, "unknown"],
+    ["truncated exact row", (s) => { s.admit = "none"; s.failing.add("/api/session/ses_b/inbox"); s.on = (q) => { if (q.method === "POST") s.rows.set("ses_b", [{ id: q.body.id, type: "synthetic" }]); }; }, "unknown"],
+    ["exact row with an unrepresentable time", (s) => { s.admit = "none"; s.failing.add("/api/session/ses_b/inbox"); s.on = (q) => { if (q.method === "POST") s.rows.set("ses_b", [{ id: q.body.id, type: "synthetic", text: "x", time: { created: 1e20 } }]); }; }, "unknown"],
+    ["bad inbox, valid exact row", (s) => { s.admit = "history"; s.on = (q) => { if (q.method === "POST") s.inbox.set("ses_b", [pendingRow("msg_other", "ses_other")]); }; }, "delivered"],
+    ["promoted: inbox empty, valid exact row", (s) => { s.admit = "history"; }, "delivered"],
+  ];
+  for (const [label, arrange, result] of cases) {
+    const s = serve(), { state } = await sourceHome(s); add(s, "ses_b"); arrange(s);
+    const { r, prepared } = await deliverTo(s, state);
+    expect(r.result, label).toBe(result); expect(r.messageId, label).toBe(prepared[0]);
+    expect(posts(s), label).toHaveLength(1);
+  }
+});
+
+test("M2: a malformed idle row, wrong-type page, bad cursor or malformed activity is incomplete, never idle evidence", async () => {
+  const cases: [string, (s: Service) => void][] = [
+    ["idle row without an outcome", (s) => s.rows.set("ses_b", [{ id: "msg_i", type: "idle", time: { created: 1000 } }])],
+    ["idle row with an unrepresentable time", (s) => s.rows.set("ses_b", [{ id: "msg_i", type: "idle", outcome: "succeeded", time: { created: 1e20 } }])],
+    ["a filtered page answering another type", (s) => { s.on = (q) => q.search.includes("type=idle") ? json({ data: [{ id: "msg_u", type: "user", text: "x", time: { created: 1 } }], cursor: { previous: "p", next: "n" } }) : undefined; }],
+    ["a nonempty page without cursors", (s) => { s.on = (q) => q.search.includes("type=idle") ? json({ data: [idleRow("msg_i", 1000)], cursor: { previous: null, next: null } }) : undefined; }],
+    ["running tool part without a name", (s) => { s.active = new Set(["ses_b"]); s.rows.set("ses_b", [{ id: "msg_a", type: "assistant", agent: "x", time: { created: 1 },
+      content: [{ type: "tool", id: "t", time: { created: 1, ran: 2 }, state: { status: "running", input: {}, metadata: {} } }] }]); }],
+  ];
+  for (const [label, arrange] of cases) {
+    const s = serve(), { state } = await sourceHome(s); add(s, "ses_b"); arrange(s);
+    const r = await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call());
+    expect(r.complete, label).toBe(false); expect(r.sessions, label).toEqual([]);
+  }
+  // Controls: a valid idle row is evidence, and an empty page is absence, not failure.
+  const s = serve(), { state } = await sourceHome(s); add(s, "ses_b"); s.rows.set("ses_b", [idleRow("msg_i", 1000)]);
+  expect((await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call())).sessions[0]!.idleSince).toBe(1000);
+  s.rows.clear();
+  const empty = await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call());
+  expect(empty.complete).toBe(true); expect(empty.sessions[0]!.idleSince).toBeNull();
+});
+
+/** Moves `Date.now` forward on demand, so a deadline passes at an exact point. */
+function clock() {
+  const real = Date.now.bind(Date); let skew = 0;
+  const spy = spyOn(Date, "now").mockImplementation(() => real() + skew);
+  return { jump: () => { skew += 60_000; }, restore: () => spy.mockRestore() };
+}
+function readsThen(n: number, act: () => void): HostFiles {
+  let reads = 0;
+  return { readFile: async (p) => { const text = await readFile(p, "utf8"); if (++reads === n) act(); return text; },
+    realpath: async (p) => (await import("node:fs/promises")).realpath(p) };
+}
+
+test("M3: a deadline that passes during the final check or a late answer gives no positive result", async () => {
+  const c = clock();
+  try {
+    // Delivery: bind, pre-dispatch, after-dispatch and final registration reads; the deadline passes in the fourth.
+    const s = serve(), { state } = await sourceHome(s); add(s, "ses_b");
+    const prepared: string[] = [];
+    const late = await createHost({ XDG_STATE_HOME: state }, { files: readsThen(4, c.jump) })
+      .deliver("ses_b", "one line", "turn", (id) => prepared.push(id), call());
+    expect(late.result).toBe("unknown"); expect(late.messageId).toBe(prepared[0]); expect(posts(s)).toHaveLength(1);
+    // A pending witness whose answer arrives after the deadline.
+    const t = serve(), h = await sourceHome(t); add(t, "ses_b");
+    const fetcher = async (u: string, i: RequestInit) => { const answer = await fetch(u, i); if (u.includes("/inbox")) c.jump(); return answer; };
+    const slow = await createHost({ XDG_STATE_HOME: h.state }, { fetcher }).deliver("ses_b", "one line", "turn", () => {}, call());
+    expect(slow.result).toBe("unknown"); expect(posts(t)).toHaveLength(1);
+    // A chain: bind and final registration reads; the deadline passes in the second.
+    const u = serve(), g = await sourceHome(u); add(u, "ses_b");
+    const chain = await createHost({ XDG_STATE_HOME: g.state }, { files: readsThen(2, c.jump) }).chain("ses_b", call());
+    expect(chain.complete).toBe(false); expect(chain.reason).toBe("deadline exceeded");
+  } finally { c.restore(); }
+  // Control: the same schedules without the jump are positive.
+  const s = serve(), { state } = await sourceHome(s); add(s, "ses_b");
+  expect((await createHost({ XDG_STATE_HOME: state }, { files: readsThen(4, () => {}) }).deliver("ses_b", "one line", "turn", () => {}, call())).result).toBe("delivered");
+  expect((await createHost({ XDG_STATE_HOME: state }, { files: readsThen(2, () => {}) }).chain("ses_b", call())).complete).toBe(true);
+});
+
+test("S1: a replacement between the inbox and exact reads discards the exact proof; nothing is confirmed after detection", async () => {
+  const s = serve(), { state, file } = await sourceHome(s); add(s, "ses_b"); s.admit = "history"; s.failing.add("/api/session/ses_b/inbox");
+  s.on = async (q) => { if (q.path.includes("/message/msg_")) await register(s, file, { id: "srv_2" }); };
+  const { r } = await deliverTo(s, state);
+  expect(r.result).toBe("unknown"); expect(r.detail).toContain("the service changed after the pointer was sent"); expect(posts(s)).toHaveLength(1);
+});
 
 test("message IDs keep the historical bridge's vectors and default sources", () => {
   const random = (n: number) => Uint8Array.from({ length: n }, (_, i) => [0, 1, 61, 62, 127, 255][i % 6]!);

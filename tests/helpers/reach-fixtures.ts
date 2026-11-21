@@ -9,7 +9,8 @@ export const claim = (by = A, fields: Partial<IscEvent> = {}): Input => ({ kind:
 export const node = (session: string, parent: string | null = null, fields: Partial<ReachSession> = {}): ReachSession => ({
   session, parent, isRoot: parent === null, agent: `agent-${session}`, state: "idle", busyUnder: 0, idleSince: T - 20 * 60_000, activity: null, ...fields,
 });
-export const chain = (...sessions: ReachSession[]): Chain => ({ complete: true, sessions });
+/** A complete chain names its service incarnation, as the built-in host's always does. */
+export const chain = (...sessions: ReachSession[]): Chain => ({ complete: true, sessions, incarnation: "fixture-incarnation" });
 /** An in-memory host: no registration, file or request is ever touched. */
 export function fake(docs: Record<string, Chain> = {}, changes: Partial<Host> = {}, ms = 25) {
   const calls: { kind: string; session: string; options: HostCall; line?: string; mode?: string }[] = [];

@@ -6,9 +6,12 @@ import { idleReleaseReason, nowTs, sessionOf } from "../../src/core/model.js";
 import { QueueReach, type QueueRuntime, waitForTurn, appendQueue } from "../../src/core/queue.js";
 import { replay } from "../../src/core/replay.js";
 import { withJobLock } from "../../src/core/store.js";
+import { createHost, type HostFiles } from "../../src/core/host.js";
+import { Reach } from "../../src/core/reach.js";
+import { add, idleRow, register, serve, sourceHome, stopServices } from "../helpers/fake-service.js";
 import { A, B, C, T, base, chain, claim, encode, fake, node, type Input } from "../helpers/reach-fixtures.js";
 const roots: string[] = [];
-afterEach(async () => { for (const r of roots.splice(0)) await rm(r, { recursive: true, force: true }); });
+afterEach(async () => { for (const r of roots.splice(0)) await rm(r, { recursive: true, force: true }); await stopServices(); });
 async function fixture(...rows: Input[]) {
   const root = await mkdtemp(join(tmpdir(), "isc-queue-reach-")); roots.push(root);
   await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "fixture-owner-b" }));
@@ -34,6 +37,31 @@ test("idle release pair passes a leftover-load warning and routes from a root ho
   expect(f.deliveries()[0]).toMatchObject({ session: "ses_a", mode: "turn" });
   expect(f.deliveries()[0]!.line).toContain("released your started claim host-queue-1#6");
   expect(lines.join(" ")).toContain("woke root ses_a");
+});
+
+test("through the built-in host: a genuine idle pair releases; a replaced service starts a fresh pair; a malformed idle row releases nothing", async () => {
+  const idle = T - 20 * 60_000;
+  for (const variant of ["genuine", "replaced", "malformed"] as const) {
+    const s = serve(), { state, file } = await sourceHome(s); add(s, "ses_a");
+    s.rows.set("ses_a", [variant === "malformed" ? { id: "msg_i", type: "idle", time: { created: idle } } : idleRow("msg_i", idle)]);
+    let reads = 0;
+    // Each chain reads the registration twice; the replacement lands as the second chain binds.
+    const files: HostFiles = { readFile: async (p) => { if (variant === "replaced" && ++reads === 3) await register(s, file, { id: "srv_2" }); return readFile(p, "utf8"); },
+      realpath: async (p) => (await import("node:fs/promises")).realpath(p) };
+    const dir = await fixture(...rows()), c = clock();
+    const effects = new QueueReach(new Reach(createHost({ XDG_STATE_HOME: state }, { files })), true, () => {}, c.r);
+    const result = await waitForTurn(dir, { supplied: B }, 150_000, () => {}, c.r, undefined, effects).catch((e) => e);
+    if (variant === "malformed") {
+      expect(result.code).toBe("LOCKED"); expect(releases(await from(dir))).toHaveLength(0);
+      expect(result.message).toContain("unknown (service: malformed idle rows of ses_a)");
+      continue;
+    }
+    expect(releases(await from(dir)), variant).toHaveLength(1);
+    expect(result.warning?.release.reason).toBe(idleReleaseReason("ses_a", nowTs(new Date(idle))));
+    expect(result.warning?.release.reason).toContain("per Interlink"); // the stored bytes old readers know
+    expect(c.r.monotonic(), variant).toBe(variant === "genuine" ? 60_000 : 120_000);
+    expect(s.requests.some((q) => q.method === "POST" && q.path === "/api/session/ses_a/synthetic")).toBe(true); // the holder is told
+  }
 });
 
 test("an idle pair needs both samples from one service incarnation; a restart starts a fresh pair and releases nothing itself", async () => {

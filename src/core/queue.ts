@@ -188,9 +188,9 @@ export class QueueReach {
     const prior = this.candidate;
     const next = { claim: holder.record.seq, by: holder.record.by, idle: s.idleSince!, answered, incarnation: chain.incarnation };
     this.candidate = next;
-    // Both observations must come from one service incarnation; a restart starts a fresh pair.
+    // Both observations must come from one named service incarnation; a restart starts a fresh pair.
     const pair = prior && prior.claim === next.claim && prior.by === next.by && prior.idle === next.idle
-      && prior.incarnation === next.incarnation && answered - prior.answered >= 60_000;
+      && typeof next.incarnation === "string" && prior.incarnation === next.incarnation && answered - prior.answered >= 60_000;
     this.idleReport = `idle since ${nowTs(new Date(next.idle))}${pair ? "" : "; insufficient observation window"}`;
     if (pair && this.runtime.now() - next.idle >= 15 * 60_000) return next;
   }

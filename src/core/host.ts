@@ -43,7 +43,38 @@ const SYSTEM_FILES: HostFiles = {
   realpath: (path) => realpath(path),
 };
 const record = (v: unknown): Bag | undefined => typeof v === "object" && v !== null && !Array.isArray(v) ? v as Bag : undefined;
-const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+/** A millisecond time a `Date` can represent: the only times ISC formats or ages. */
+const when = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && !Number.isNaN(new Date(v).getTime());
+const validTime = (v: unknown) => { const t = record(v); return !!t && when(t.created) && ["completed", "streamed", "ran"].every((k) => t[k] === undefined || when(t[k])); };
+const mid = (v: unknown): v is string => typeof v === "string" && v.startsWith("msg_");
+const TEXT_TYPES = ["user", "synthetic", "system", "skill"];
+const MESSAGE_TYPES = new Set([...TEXT_TYPES, "shell", "assistant", "compaction", "idle", "agent-switched", "model-switched", "location-switched"]);
+const TOOL_STATES = ["streaming", "running", "completed", "error"];
+/** The consumed fields of an assistant content part; anything else is malformed, never silently dropped. */
+function contentPart(value: unknown): boolean {
+  const part = record(value);
+  if (!part) return false;
+  if (part.type === "text" || part.type === "reasoning") return typeof part.text === "string";
+  return part.type === "tool" && typeof part.name === "string" && TOOL_STATES.includes(String(record(part.state)?.status)) && validTime(part.time);
+}
+/** A native message row of the shape ISC reads, or undefined: wrong shapes are never evidence. */
+function messageRow(value: unknown): Bag | undefined {
+  const item = record(value);
+  if (!item || !mid(item.id) || !MESSAGE_TYPES.has(String(item.type)) || !validTime(item.time)
+    || (item.metadata !== undefined && !record(item.metadata))) return undefined;
+  if (TEXT_TYPES.includes(item.type as string) && typeof item.text !== "string") return undefined;
+  if (item.type === "idle" && !["succeeded", "failed", "interrupted"].includes(String(item.outcome))) return undefined;
+  if (item.type === "assistant" && (typeof item.agent !== "string" || !Array.isArray(item.content) || !item.content.every(contentPart))) return undefined;
+  return item;
+}
+/** A pending inbox row for exactly this session, or undefined. */
+function inboxRow(value: unknown, session: string): Bag | undefined {
+  const item = record(value), payload = record(item?.payload);
+  if (!item || !mid(item.id) || item.sessionID !== session || !payload || !validTime(item.time)
+    || !["user", "synthetic", "compaction", "move"].includes(String(item.type)) || !["steer", "queue"].includes(String(item.delivery))) return undefined;
+  if ((item.type === "user" || item.type === "synthetic") && typeof payload.text !== "string") return undefined;
+  return item;
+}
 const detail = (e: unknown) => e instanceof Error ? e.message : String(e);
 const enc = encodeURIComponent;
 const LINE_BREAK = /[\r\n\u0085\u2028\u2029]/;
@@ -116,9 +147,12 @@ async function request(b: Binding, method: "GET" | "POST", path: string,
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }) }).catch(() => { throw new HttpFailure(undefined, what); });
   b.signal.throwIfAborted();
   if (!response.ok) throw new HttpFailure(response.status, what);
-  if (response.status === 204) return undefined;
+  if (response.status === 204) { live(b); return undefined; }
   if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) throw new Error(`the service's answer is not JSON (${what})`);
-  return response.json().catch(() => { throw new Error(`the service's answer is not valid JSON (${what})`); });
+  const body: unknown = await response.json().catch(() => { throw new Error(`the service's answer is not valid JSON (${what})`); });
+  // An answer that completes after the deadline is not evidence, however good it looks.
+  live(b);
+  return body;
 }
 function data(value: unknown, what: string): unknown {
   const item = record(value);
@@ -148,24 +182,26 @@ async function getSession(b: Binding, id: string): Promise<Session> {
   return { id, directory: location.directory, ...(item.parentID ? { parentID: item.parentID as string } : {}),
     ...(item.agent ? { agent: item.agent as string } : {}), ...(item.revert === undefined ? {} : { revert: item.revert }) };
 }
+/** The latest row of one type. An empty page is absence; a malformed page or row, or a row of another type, is not. */
 async function latest(b: Binding, session: string, type: "idle" | "assistant"): Promise<Bag | undefined> {
   const what = `${type} rows of ${session}`;
   const page = record(await request(b, "GET", `/api/session/${enc(session)}/message`, { query: { type, order: "desc", limit: 1 } }));
-  if (!page || !Array.isArray(page.data) || !record(page.cursor)) throw new Error(`malformed ${what}`);
-  const row = page.data[0];
-  if (row === undefined) return undefined;
-  const item = record(row);
-  if (!item || typeof item.id !== "string" || !item.id.startsWith("msg_") || typeof item.type !== "string" || !finite(record(item.time)?.created))
-    throw new Error(`malformed ${what}`);
+  const cursor = record(page?.cursor);
+  if (!page || !Array.isArray(page.data) || page.data.length > 1 || !cursor
+    || !["previous", "next"].every((k) => cursor[k] == null || (typeof cursor[k] === "string" && cursor[k] !== ""))
+    || (page.data.length === 1 && !(cursor.previous && cursor.next))) throw new Error(`malformed ${what}`);
+  if (page.data.length === 0) return undefined;
+  const item = messageRow(page.data[0]);
+  if (!item || item.type !== type) throw new Error(`malformed ${what}`);
   return item;
 }
 function activityOf(row: Bag | undefined): ReachSession["activity"] {
-  if (!row || row.type !== "assistant") return null;
-  if (!Array.isArray(row.content)) throw new Error("malformed assistant row");
-  return { tools: row.content.flatMap((value) => {
-    const part = record(value), state = record(part?.state), ran = record(part?.time)?.ran;
-    return part?.type === "tool" && state?.status === "running" && typeof part.name === "string" && finite(ran)
-      ? [{ name: part.name, sinceMs: ran, basis: "call" as const }] : [];
+  if (!row) return null;
+  // messageRow has already validated every part; a running tool without a run time is not yet a call.
+  return { tools: (row.content as Bag[]).flatMap((part) => {
+    if (part.type !== "tool" || record(part.state)!.status !== "running") return [];
+    const ran = record(part.time)!.ran;
+    return when(ran) ? [{ name: part.name as string, sinceMs: ran, basis: "call" as const }] : [];
   }) };
 }
 
@@ -183,14 +219,21 @@ export function generateMessageId(timestamp = Date.now(), random: (length: numbe
   return `msg_${bytes.toString("hex")}${suffix}`;
 }
 
-/** Inbox before the exact message: promotion moves one into the other atomically. A positive witness of the same type only. */
+/**
+ * Inbox before the exact message: promotion moves one into the other atomically. Only a
+ * well-formed witness counts. A valid pending row with this ID decides (synthetic: admitted;
+ * any other type: unknown). An unreadable or malformed inbox, including a row for another
+ * session or a repeated ID, proves nothing and leaves only an independently valid exact row.
+ */
 async function admitted(b: Binding, session: string, id: string, directory: string): Promise<boolean> {
-  const inbox = await request(b, "GET", `/api/session/${enc(session)}/inbox`, { directory })
+  const list = await request(b, "GET", `/api/session/${enc(session)}/inbox`, { directory })
     .then((v) => data(v, "inbox"), () => undefined).catch(() => undefined);
-  const pending = Array.isArray(inbox) ? inbox.map(record).find((row) => row?.id === id) : undefined;
+  const rows = Array.isArray(list) ? list.map((row) => inboxRow(row, session)) : undefined;
+  const pending = rows && rows.every(Boolean) && new Set(rows.map((row) => row!.id)).size === rows.length
+    ? rows.find((row) => row!.id === id) : undefined;
   if (pending) return pending.type === "synthetic";
   const exact = await request(b, "GET", `/api/session/${enc(session)}/message/${enc(id)}`, { directory })
-    .then((v) => record(data(v, "message")), () => undefined).catch(() => undefined);
+    .then((v) => messageRow(data(v, "message")), () => undefined).catch(() => undefined);
   return exact?.id === id && exact.type === "synthetic";
 }
 
@@ -247,10 +290,11 @@ export function createHost(env: NodeJS.ProcessEnv = process.env, options: { file
           const running = !!active[info.id], count = await busyUnder(info.id);
           const idle = running ? undefined : await latest(b, info.id, "idle");
           sessions.push({ session: info.id, parent: info.parentID ?? null, isRoot: !info.parentID, ...(info.agent ? { agent: info.agent } : {}),
-            state: running ? "running" : "idle", idleSince: idle?.type === "idle" ? record(idle.time)!.created as number : null,
+            state: running ? "running" : "idle", idleSince: idle ? record(idle.time)!.created as number : null,
             busyUnder: count, activity: running ? activityOf(await latest(b, info.id, "assistant")) : null });
         }
         if (!(await sameIncarnation(b))) throw new Changed("service changed during lookup");
+        live(b); // the final check itself must finish inside the budget
         return { complete: true, sessions, incarnation: b.key };
       } catch (e) { return { complete: false, reason: detail(e), sessions: [] }; }
     },
@@ -284,6 +328,7 @@ export function createHost(env: NodeJS.ProcessEnv = process.env, options: { file
         if (!(await sameIncarnation(b))) throw new Changed("the service changed after the pointer was sent");
         const proof = await admitted(b, session, prepared, info.directory);
         if (!(await sameIncarnation(b))) throw new Changed("the service changed after the pointer was sent");
+        if (proof) live(b); // a positive verdict needs its last check inside the budget
         return proof ? { result: "delivered", messageId: prepared, detail: "synthetic pointer admitted" }
           : { result: "unknown", messageId: prepared, detail: "admission unknown: do not resend" };
       } catch (e) {
