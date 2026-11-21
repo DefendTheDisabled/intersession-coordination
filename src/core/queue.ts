@@ -225,7 +225,9 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
   let refreshed = -Infinity;
   let metadata = { size: -1, mtimeMs: -1 };
   let idle: Awaited<ReturnType<QueueReach["sample"]>>, actor = "";
-  const step = async () => {
+  // `known`: a starter exit already observed by this invocation. It bars a new start even if the PID
+  // later answers again (reused), while due observations and an earlier start are still reported.
+  const step = async (known?: string) => {
     let before: number | undefined, after: number | undefined, released: typeof idle, granted = false;
     try { return await withJobLock(jobDir, warn, async (job) => {
     await check?.();
@@ -253,7 +255,7 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
     const alreadyStarted = c.start !== null;
     if (!c.start && job.state.claims[0]?.record.seq === c.record.seq) {
       // The last sample before the turn is taken. It is not atomic with the append below.
-      const gone = starterGone?.();
+      const gone = known ?? starterGone?.();
       if (gone) throw ended(gone, `claim ${ref(c.record.seq)} was the unstarted holder and this wait did not start it: run isc wait again from a live shell, or release it`);
       // Active author + own open unstarted holder were checked above, under this
       // lock. Keep acceptance confirmation separate from that admission guard.
@@ -295,7 +297,7 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
     const gone = starterGone?.();
     if (gone) {
       let checked = false;
-      try { grant = await step(); if (grant) return grant; checked = true; }
+      try { grant = await step(gone); if (grant) return grant; checked = true; }
       catch (e) { if (!ordinaryContention(e)) throw e; }
       throw ended(gone, checked ? `claim ${ref(target!)} was open and not started when checked: run isc wait again from a live shell, or release it`
         : "its claim was not checked, because the append lock was busy: run isc queue, then wait again from a live shell or release it");

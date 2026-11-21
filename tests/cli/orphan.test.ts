@@ -2,11 +2,11 @@
  * `watch` and `wait` stop when the process that started them exits, and only then.
  * Each command runs detached under a parent process (orphan-parent.ts), so killing the parent orphans it
  * the way an ended shell does; the controls keep the parent alive. The command's output and exit code
- * reach files that outlive the parent. Teardown ends a command through its own exit paths and awaits
- * its recorded exit; it signals a number only while that number still runs this test's command line.
+ * reach files that outlive the parent. No test signals a command's PID: teardown ends it through its own
+ * exit paths (release the claim, move the job), and a command still running after SELF_EXIT_MS exits by\n * itself with code 97 (exit-sink.ts). The fixture is removed only once every command's exit is recorded.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,7 @@ const QUEUE = "global/host-queue-1";
 let root: string, xdg: string;
 type Child = { parent: ChildProcess; parentExit: Promise<void>; pid: number; sink: string };
 let children: Child[] = [];
+const SELF_EXIT_MS = 20_000; // longer than any test here; 97 marks a command that had to end itself
 
 const env = () => ({ PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", TEMP: tmpdir(), XDG_CONFIG_HOME: xdg });
 const read = (file: string) => readFile(file, "utf8").catch(() => "");
@@ -39,7 +40,8 @@ function run(args: string[]) {
 /** Start `args` detached under a fresh parent; resolves once the command itself has loaded. */
 async function underParent(args: string[]): Promise<Child> {
   const sink = await mkdtemp(join(root, "sink-"));
-  const parent = spawn(process.execPath, ["--no-env-file", PARENT, sink, CLI, "--root", root, ...args], { env: env(), windowsHide: true });
+  const parent = spawn(process.execPath, ["--no-env-file", PARENT, sink, CLI, "--root", root, ...args],
+    { env: { ...env(), ISC_TEST_SELF_EXIT_MS: String(SELF_EXIT_MS) }, windowsHide: true });
   const parentExit = new Promise<void>((r) => parent.once("exit", () => r()));
   const pid = await new Promise<number>((resolve, reject) => {
     let text = "";
@@ -56,15 +58,6 @@ async function underParent(args: string[]): Promise<Child> {
 async function killParent(c: Child) {
   if (c.parent.exitCode === null && c.parent.signalCode === null) c.parent.kill();
   await c.parentExit;
-}
-/** For a command that would not exit on its own: signal its number only while it runs this test's command line. */
-async function stopIfOurs(c: Child) {
-  const line = process.platform === "win32"
-    ? spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${c.pid}").CommandLine`], { encoding: "utf8", windowsHide: true }).stdout ?? ""
-    : await read(`/proc/${c.pid}/cmdline`);
-  if (!line.includes(root) || !line.includes(CLI)) return;
-  try { process.kill(c.pid); } catch {}
-  await within(5000, () => { try { process.kill(c.pid, 0); return false; } catch { return true; } });
 }
 /** Writes until a `watch --new` shows a new event: proof that it is following. */
 async function following(c: Child) {
@@ -102,12 +95,12 @@ afterEach(async () => {
   await run(["release", "--job", QUEUE, "--uuid", B]);
   await rename(join(root, "demo", "job"), join(root, "demo", "moved")).catch(() => {});
   const stuck: Child[] = [];
-  for (const c of children) if (!(await ended(c, 10_000))) stuck.push(c);
-  for (const c of stuck) await stopIfOurs(c);
+  for (const c of children) if (!(await ended(c, SELF_EXIT_MS + 5000))) stuck.push(c);
   children = [];
+  // An unconfirmed exit keeps the fixture: a command that may still run must not lose its files.
+  if (stuck.length) throw new Error(`exit not recorded for ${stuck.map((c) => c.pid).join(", ")}; fixture kept at ${root}`);
   await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
-  if (stuck.length) throw new Error(`commands did not exit on their own: ${stuck.map((c) => c.pid).join(", ")}`);
-});
+}, SELF_EXIT_MS + 15_000);
 
 test("watch stops when the process that started it exits", async () => {
   const c = await underParent(["watch", "--job", "demo/job", "--new"]);

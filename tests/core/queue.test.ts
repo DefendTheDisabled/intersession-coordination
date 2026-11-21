@@ -506,8 +506,36 @@ const GONE = "the process that started it (PID 4242) exited";
 const starter = (dir: string, when: "locked" | (() => boolean)) => () =>
   (when === "locked" ? existsSync(join(dir, ".lock")) : when()) ? GONE : null;
 
-test("starter gone after the poll but before the locked start: no start, the lapse is still recorded", async () => {
-  // Gone only while the append lock is held, so only the under-lock check before `start` can see it.
+test("starter gone after the poll check but before the locked start: no start", async () => {
+  // A real poll passes (no lock held, so the starter answers live), then the holder's release makes
+  // this wait the unstarted holder; only the under-lock sample before `start` sees the starter gone.
+  const dir = await fixture(claim(), { kind: "start", claim: 6 }, claim(B));
+  const f = clock(); let polls = 0;
+  f.runtime.sleep = async (ms) => {
+    f.advance(ms); polls++;
+    await withJobLock(dir, quiet, (job) => appendQueue(job, A, "release", { claim: 6 }, f.runtime.now));
+  };
+  await expect(waitForTurn(dir, who(B), 30, quiet, f.runtime, undefined, undefined, starter(dir, "locked")))
+    .rejects.toMatchObject({ code: "LOCKED", message: `wait ended without a grant: ${GONE}; claim j#8 was the unstarted holder and this wait did not start it: run isc wait again from a live shell, or release it` });
+  expect(polls).toBe(1);
+  expect((await fromDisk(dir)).events.some((e) => e.kind === "start" && e.claim === 8)).toBe(false);
+});
+
+test("a starter exit seen at a poll bars the start even if its PID answers again (reused)", async () => {
+  const dir = await fixture(claim(), { kind: "start", claim: 6 }, claim(B));
+  const f = clock(); const answers = [true]; // the first sample after the poll is ESRCH, then the PID is taken again
+  f.runtime.sleep = async (ms) => {
+    f.advance(ms);
+    await withJobLock(dir, quiet, (job) => appendQueue(job, A, "release", { claim: 6 }, f.runtime.now));
+  };
+  await expect(waitForTurn(dir, who(B), 30, quiet, f.runtime, undefined, undefined, starter(dir, () => answers.shift() ?? false)))
+    .rejects.toMatchObject({ code: "LOCKED", message: `wait ended without a grant: ${GONE}; claim j#8 was the unstarted holder and this wait did not start it: run isc wait again from a live shell, or release it` });
+  expect(answers).toEqual([]); // the positive was consumed at the poll
+  expect((await fromDisk(dir)).events.some((e) => e.kind === "start" && e.claim === 8)).toBe(false);
+});
+
+test("on the first locked step, a due lapse is recorded before the gate refuses the start", async () => {
+  // Gone only while the append lock is held: the initial step records the lapse, then refuses `start`.
   const dir = await fixture(claim(), claim(B));
   const f = clock(T + LAPSE_MS + 1_000);
   await expect(waitForTurn(dir, who(B), 20, quiet, f.runtime, undefined, undefined, starter(dir, "locked")))
