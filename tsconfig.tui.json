@@ -1,0 +1,18 @@
+{
+  // ISC's window part, without its host: the console's host-neutral core and its pure tests. The views and the
+  // host-coupled tests need the acf-opencode host's own types: tsconfig.tui-host.json, written from ACF_SRC.
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "Preserve",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "lib": ["ESNext"],
+    "types": ["bun-types"]
+  },
+  "include": ["src/tui/core/**/*.ts", "tests/tui/*.ts", "tests/tui/helpers/*.ts", "tests/tui/fixtures/*.ts"]
+}

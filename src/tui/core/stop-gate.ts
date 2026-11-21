@@ -1,0 +1,114 @@
+/**
+ * Stop server on Linux: shown only while this window is the one client attached to the owned service it stops,
+ * and otherwise a route the user can run himself. On Windows the managed watch windows are listed and accepted
+ * instead, and none of this applies.
+ *
+ * The evidence is advisory and instantaneous. Interlink's owned classification and the user's confirmation
+ * authorize the retirement; this only decides whether to offer it. OpenCode's server info counts every
+ * event-stream subscription (windows, web pages, SDK clients, Interlink's collectors and viewers, and a dropped
+ * connection until its heartbeat ends it) and lists their IDs; this window reads its own subscription's ID from
+ * its connection state, never from a listener, which would miss the `server.connected` frame of a window that
+ * connected before the console loaded.
+ */
+import type { OwnedService } from "./service-v2.ts"
+
+export type StreamSample = { ok: true; own: string; count: number; ids: string[] } | { ok: false; reason: string }
+const RE_STREAM = /^evs_[0-9a-f]{32}$/
+const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
+
+/**
+ * One sample: this window's own ID, then server info, then its own ID again. Used only when both reads give the
+ * same defined ID; otherwise a change of connection spanned it, and it is discarded. `ownID` is undefined on a host
+ * without the connection-state read; server info without the experimental count and list is the same.
+ */
+export async function sampleStreams(ownID: (() => string | undefined) | undefined, info: () => Promise<unknown>): Promise<StreamSample> {
+  if (typeof ownID !== "function") return { ok: false, reason: "this OpenCode does not report this window's own event stream" }
+  const before = ownID()
+  if (!before) return { ok: false, reason: "this window's event stream is not connected" }
+  let server: unknown
+  try { server = await info() } catch (e) { return { ok: false, reason: `server info could not be read (${e instanceof Error ? e.message : String(e)})` } }
+  const after = ownID()
+  if (after !== before) return { ok: false, reason: "the connection changed while checking" }
+  const x = object(server) ? server.experimental : undefined
+  const count = object(x) ? x.eventStreamClients : undefined, ids = object(x) ? x.eventStreamIDs : undefined
+  if (!Number.isSafeInteger(count) || (count as number) < 0 || !Array.isArray(ids) || ids.length !== count || !ids.every((i) => typeof i === "string" && RE_STREAM.test(i)) || new Set(ids).size !== ids.length)
+    return { ok: false, reason: "this OpenCode does not report its event-stream clients" }
+  return { ok: true, own: before, count: count as number, ids: [...ids] as string[] }
+}
+
+/** True when this window was started attach-only (`--server <url>`): it cannot start a replacement service after the stop. */
+export function attachOnly(argv: readonly string[]): boolean {
+  const url = (s: string | undefined) => { try { return !!s && /^https?:$/.test(new URL(s).protocol) } catch { return false } }
+  return argv.some((a, i) => (a === "--server" && url(argv[i + 1])) || (a.startsWith("--server=") && url(a.slice(9))))
+}
+
+export type Gate = { open: true } | { open: false; reason: string }
+/** The gate itself: count 1 AND live IDs exactly `[own ID]`, in an attach-only window. Neither alone is enough. */
+export function streamGate(sample: StreamSample, attached: boolean): Gate {
+  if (!attached) return { open: false, reason: "this window was not started attach-only (--server), so it could start a new service after the stop" }
+  if (!sample.ok) return { open: false, reason: sample.reason }
+  if (sample.count === 1 && sample.ids[0] === sample.own) return { open: true }
+  if (!sample.ids.includes(sample.own)) return { open: false, reason: "this window's own event stream is not among those counted" }
+  const others = sample.count - 1
+  return { open: false, reason: `${others} other event-stream client${others === 1 ? "" : "s"} attached; close them first` }
+}
+
+/** POSIX single quotes, `'` written as `'\''`. */
+export const posixQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`
+
+export type RouteInputs = { bun: string; stateRoot?: string; scratchRoot?: string }
+/**
+ * The route the user can run himself when Stop server is not offered, or why there is none. Only for a proved
+ * owned home whose receipt names the creating driver, and only while no dispatch for this generation could have
+ * had an effect: the caller never asks after an unconfirmed outcome. It holds no reason, acceptance or token:
+ * typed as shown, `<REASON>` fails Interlink's own check.
+ */
+function command(service: OwnedService, inputs: RouteInputs): string | { none: string } {
+  if (!service.driver) return { none: "Interlink's receipt does not name the driver that created this test service" }
+  if (!inputs.stateRoot || !inputs.scratchRoot) return { none: "this window has no Interlink roots" }
+  const dir = service.driver.replace(/[\\/][^\\/]*$/, "")
+  return `OPENCODE_INTERLINK_V2_STATE_ROOT=${posixQuote(inputs.stateRoot)} OPENCODE_INTERLINK_V2_SCRATCH_ROOT=${posixQuote(inputs.scratchRoot)} ${posixQuote(inputs.bun)} ${posixQuote(`--config=${dir}/bunfig.toml`)} --no-env-file --no-install ${posixQuote(service.driver)}`
+}
+/** The read-only check: which generation the home serves now. It takes no handles and can name a successor. */
+const diagnostic = (cli: string, service: OwnedService) => `${cli} instance-address --home ${posixQuote(service.home)} --json`
+
+export function stopRoute(gateReason: string, service: OwnedService, inputs: RouteInputs): string[] | string {
+  const cli = command(service, inputs)
+  if (typeof cli !== "string") return cli.none
+  const i = posixQuote(service.instance), g = posixQuote(service.generation)
+  return [
+    `Stop server is not offered in this window: ${gateReason}.`,
+    "To stop it yourself:",
+    "1. Close every client attached to it, this window included: other windows, web pages,",
+    "   scripts and viewers.",
+    "2. In the terminal that owns it, run this, replacing <REASON>:",
+    `   ${cli} retire-instance --home ${posixQuote(service.home)} --instance ${i} --generation ${g} --reason '<REASON>'`,
+    "   <REASON> is user-approved: followed by your own words, for example",
+    "   'user-approved: finished testing'. Interlink refuses a missing or empty reason.",
+    "3. If nothing is in use, it stops the service and reports retired: true.",
+    "   If something is in use, it stops nothing and lists it. If you accept ending that",
+    "   work, run the same command again, adding each listed item exactly as reported:",
+    "     --accept '<viewer>'  --accept-active '<session>'  --accept-incomplete '<folder>'",
+    "   If the list has changed, it refuses again: repeat step 3.",
+    "4. If a stop does not finish, Interlink keeps the service \"stopping\" and does not force it.",
+    "   If the result is unclear, do not run the command again; check first with:",
+    `   ${diagnostic(cli, service)}`,
+    `   Compare its "instanceId" and "generation" with ${i} and ${g} above.`,
+    "   Matching values only show the address still names this service, not whether it",
+    "   is stopping or stopped. If they differ, a newer service has replaced this one.",
+    "   The check can also fail while a stop is in progress, or once the registration is",
+    "   gone. In every case the result is still unclear: ask the agent that owns the test",
+    "   service to reconcile it. Do not run the stop again on that basis.",
+  ]
+}
+
+/** After an unconfirmed stop: no retire command, only what is unknown, the read-only check and who reconciles it. */
+export function unknownStopRoute(service: OwnedService, inputs: RouteInputs): string[] {
+  const cli = command(service, inputs)
+  return [
+    "The last Stop server's outcome is unknown, so it is not offered again for this service.",
+    ...(typeof cli === "string" ? ["To check, without changing anything:", `  ${diagnostic(cli, service)}`,
+      `Compare its "instanceId" and "generation" with ${posixQuote(service.instance)} and ${posixQuote(service.generation)}. Matching values only show the address still names this service; different values or no reply are unclear too.`] : []),
+    "Ask the agent that owns the test service to reconcile it. Do not run a stop again on that basis.",
+  ]
+}

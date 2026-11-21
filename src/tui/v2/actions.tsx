@@ -1,0 +1,231 @@
+/** @jsxImportSource @opentui/solid */
+/** User actions on this window's server. Interlink owns retirement and interrupt; no cross-home route or effect replay. */
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+import { copyWith } from "../core/clipboard.ts"
+import { postAsUser, type JobView } from "../core/isc.ts"
+import type { MenuPoint } from "../core/context-menu.ts"
+import { USER } from "../core/model.ts"
+import { oneToast, postToasts, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, interruptConfirm, INTERRUPT_TOAST, STOP_NOT_STOPPED, STOP_UNCONFIRMED } from "../core/present.ts"
+import { openInDefaultApp } from "../core/shell.ts"
+import { EMPTY_ACCEPTANCE, retirement, sameService, serviceKey, sameBinding, pathSame, interruption, type Acceptance, type OwnedService, type WindowBinding } from "../core/service-v2.ts"
+import { nativeRows, nativeTree, rootOf, sessionGone, validSession, type NativeNode } from "../core/session-v2.ts"
+import { attachOnly, sampleStreams, stopRoute, streamGate, unknownStopRoute } from "../core/stop-gate.ts"
+import { folderRefusal, type Launcher } from "../core/new-window.ts"
+import { freshBinding } from "./binding.ts"
+import { showCursorMenu } from "./context-menu.tsx"
+import { copyRoute } from "./host.ts"
+import { goToSession, readSelectedService } from "./presence.ts"
+import { launchWindow } from "./window.ts"
+import { offsets } from "./mention.ts"
+import { fire, navigate, ROUTES, showToast, type Console } from "./shared.tsx"
+
+type Item = { id: string; title: string; run: () => void }
+const toast = (c: Console, message: string, variant: "error" | "warning" | "info" | "success" = "error") => showToast(c.api, { message, variant })
+export function showActions(c: Console, title: string, items: Item[], at?: MenuPoint) {
+  if (!items.length) return
+  if (at) return showCursorMenu(c, at, items, (id) => items.find((i) => i.id === id)?.run())
+  c.closeMenu(); c.api.renderer.clearSelection()
+  fire(async () => { const id = await c.api.ui.dialog.select({ title, options: items.map((i) => ({ title: i.title, value: i.id })) }); if (id !== undefined) items.find((i) => i.id === id)?.run() })
+}
+export function showSessionDetails(c: Console, id: string) {
+  c.closeMenu(); c.api.ui.dialog.clear(); navigate(c.api, ROUTES.session, { sessionId: id, returnRoute: copyRoute(c.api.ui.router.current()) })
+}
+async function copy(c: Console, id: string, value: string, identity = false) {
+  // OpenTUI's clipboard, as OpenCode's own Copy: the host clipboard and the terminal's OSC 52 (core/clipboard.ts).
+  const r = await copyWith(c.clipboard, value)
+  if (!r.ok) c.note(id, r.reason)
+  toast(c, r.ok ? identity ? "Copied to clipboard" : "Session ID copied to clipboard!" : identity ? "Failed to copy to clipboard" : "Failed to copy session ID", r.ok ? "success" : "error")
+}
+/**
+ * The tab item names what Open does in this window: a new tab, the tab it already has here, or (tabs off) this window's one view.
+ * All three are the same navigation; the host opens the root's tab and shows the exact session. Read live from the host's tab strip.
+ */
+function tabTitle(c: Console, id: string): string {
+  const tabs = c.api.ui.tabs
+  if (!tabs.enabled()) return "Open"
+  const root = (c.openRead && rootOf(c.openRead, id)) ?? id
+  return tabs.list().some((t) => t.sessionID === root) ? "Go to tab" : "Open in new tab"
+}
+export function sessionItems(c: Console, node: Pick<NativeNode, "id" | "resolved" | "state"> & Partial<Pick<NativeNode, "session" | "children">>): Item[] {
+  const launcher = c.launcher(), directory = node.session?.location.directory, binding = c.binding(), service = c.service()
+  // From any window of the home, its own or an agent's watch window: the home's launcher opens the new one, so this window must be bound to the service registered in that home.
+  const another = typeof launcher === "object" && directory && !folderRefusal(directory, launcher) && binding && pathSame(binding.file, launcher.registration) ? { launcher, directory, binding } : null
+  const open = node.resolved ? [{ id: "open", title: tabTitle(c, node.id), run: () => fire(() => goToSession(c, node.id)) },
+    ...(another ? [{ id: "new-window", title: "Open in new window", run: () => fire(() => openWindow(c, another.launcher, another.binding, node.id, another.directory)) }] : [])] : []
+  const details = { id: "details", title: "Details", run: () => showSessionDetails(c, node.id) }
+  // Enter runs the first item: Details whenever there is nothing to open, never Interrupt session or Stop server.
+  const detailsFirst = node.state?.label === "Unknown" || !open.length
+  return [...(detailsFirst ? [details, ...open] : open),
+    ...(node.state?.label === "Running" && binding && service.kind !== "unknown" ? [{ id: "interrupt", title: "Interrupt session", run: () => fire(() => interruptSession(c, node.id, binding, node)) }] : []), ...serverItems(c), ...(detailsFirst ? [] : [details]),
+    { id: "copy", title: "Copy session ID", run: () => fire(() => copy(c, node.id, node.id)) }]
+}
+/**
+ * Windows Terminal's answer is all the console sees: a hand-off, not proof the window opened. Never retried; a failure's reason goes to Details.
+ * First a fresh proof, as Interrupt session takes: this window's server answers now and is still the registered one a new window will find.
+ * A default-mode window that finds the service not answering replaces it (Core's ordinary recovery), so none is started then.
+ */
+export async function openWindow(c: Console, launcher: Launcher, captured: WindowBinding, id: string, directory: string) {
+  if (c.opening.has(id)) return toast(c, "Already in progress", "info")
+  c.opening.add(id)
+  try {
+    let fresh: WindowBinding | undefined
+    try { fresh = await freshBinding(c, AbortSignal.timeout(5_000)) }
+    catch (e) { c.setBinding(null); c.note(id, `not opened: ${String(e)}`); return toast(c, "Failed to open new window") }
+    if (!sameBinding(captured, fresh) || !pathSame(fresh.file, launcher.registration)) { c.setBinding(null); c.note(id, "not opened: this window's server is no longer the service registered in the launcher's home"); return toast(c, "Failed to open new window") }
+    // A --session ID the service no longer has becomes the ID of a new, empty session in the new window (Core default.ts:53-61), as for a deleted
+    // session a saved tab strip still lists: launch only when the service answers for it now. Only its own typed not-found says "no longer exists".
+    try { await c.api.client.session.get({ sessionID: id }, { signal: AbortSignal.timeout(5_000) }) }
+    catch (e) { c.note(id, sessionGone(e, id) ? "That session no longer exists, so no window was opened." : `not opened: the session could not be confirmed (${String(e)})`); return toast(c, "Failed to open new window") }
+    const r = await launchWindow(launcher, id, directory)
+    if (r.kind === "handed-off") return toast(c, "Opening new window...", "info")
+    c.note(id, r.reason)
+    toast(c, r.kind === "failed" ? "Failed to open new window" : "New window not confirmed", r.kind === "failed" ? "error" : "warning")
+  } catch (e) { c.note(id, String(e)); toast(c, "Failed to open new window") }
+  finally { c.opening.delete(id) }
+}
+export const showSessionActions = (c: Console, node: NativeNode, at?: MenuPoint) => showActions(c, "Session Actions", sessionItems(c, node), at)
+export const runPrimary = (c: Console, node: NativeNode) => sessionItems(c, node)[0]?.run()
+const participantSession = (by: string) => { const id = by.slice(by.lastIndexOf(":") + 1); return validSession(id) ? id : null }
+
+/** Mention edits the draft only. It cannot post or request a wake. */
+export function mention(c: Console, job: string, by: string, params?: Record<string, unknown>) {
+  c.closeMenu(); c.api.ui.dialog.clear()
+  if (c.address?.job === job) { c.address.insert(by); return }
+  let d = c.drafts.get(job)
+  if (!d) { d = { text: "", mentions: [], sending: false }; c.drafts.set(job, d) }
+  const separator = d.text && !/\s$/.test(d.text) ? " " : "", start = offsets(c.api.renderer.widthMethod).offsetWidth(d.text + separator)
+  d.text += `${separator}@${by} `; d.mentions.push({ start, end: start + offsets(c.api.renderer.widthMethod).offsetWidth(`@${by}`), identity: by }); c.touchDrafts()
+  navigate(c.api, ROUTES.job, { ...params, job })
+}
+export async function wake(c: Console, job: string, by: string) {
+  const key = `${job}:${by}`
+  if (c.wakes.has(key)) return toast(c, "Already in progress", "info")
+  c.wakes.add(key)
+  try {
+    const result = await postAsUser(c.runner, job, `@${by}`, [by], { wake: [by] })
+    const id = participantSession(by) ?? by
+    if (result.kind !== "sent") c.note(id, result.reason)
+    else result.wakes.filter((w) => !w.reached).forEach((w) => c.note(id, w.text))
+    const t = oneToast(postToasts(result)); if (t) showToast(c.api, t)
+  } finally { c.wakes.delete(key) }
+}
+export function participantItems(c: Console, job: string, by: string, view: JobView, params?: Record<string, unknown>): Item[] {
+  if (by === USER) return []
+  const id = participantSession(by), node = id && c.openRead ? nativeRows(nativeTree(c.openRead)).find((r) => r.key === id)?.node : undefined
+  const open = view.source === "live" && view.job.status === "open"
+  return [...(open ? [{ id: "wake", title: "Wake", run: () => fire(() => wake(c, job, by)) }, { id: "mention", title: "Mention", run: () => mention(c, job, by, params) }] : []),
+    ...(node ? sessionItems(c, node).filter((i) => i.id !== "copy") : id ? [{ id: "details", title: "Details", run: () => showSessionDetails(c, id) }] : []),
+    { id: "copy", title: "Copy ID", run: () => fire(() => copy(c, id ?? by, by, true)) }]
+}
+export const showParticipantActions = (c: Console, job: string, by: string, view: JobView, params?: Record<string, unknown>, at?: MenuPoint) => showActions(c, "Participant Actions", participantItems(c, job, by, view, params), at)
+export function chooseParticipant(c: Console, job: string, view: JobView, params?: Record<string, unknown>) {
+  fire(async () => { const by = await c.api.ui.dialog.select({ title: "Participants", options: view.participants.filter((p) => p.by !== USER).map((p) => ({ title: p.by, value: p.by })) }); if (by) showParticipantActions(c, job, by, view, params) })
+}
+export function openPlan(c: Console, job: string) {
+  const root = c.config.iscRoot
+  if (!root) { c.note(job, c.config.iscRootMissing ?? "ISC has no root"); return toast(c, "Failed to open plan") }
+  const path = join(root, ...job.split("/"), "plan.md")
+  if (!existsSync(path)) return toast(c, "No plan yet", "info")
+  fire(async () => { const r = await openInDefaultApp(path); if (!r.ok) { c.note(job, r.reason); toast(c, "Failed to open plan") } })
+}
+
+/**
+ * Stop server: only for the positively classified owned test service this window uses, never a shared one. On
+ * Windows, as before; on Linux only while this window is the one client attached to it (core/stop-gate.ts).
+ */
+export function serverItems(c: Console): Item[] {
+  const s = c.service()
+  if (s.kind !== "owned" || c.stopUnknown.has(serviceKey(s))) return []
+  if (process.platform !== "win32") { const g = c.stopGate(); if (!g || g.key !== serviceKey(s) || !g.gate.open) return [] }
+  return [{ id: "stop", title: "Stop server", run: () => fire(() => stopServer(c, s)) }]
+}
+
+/**
+ * Details' lines about Stop server where it is not offered: on Linux, the gate's reason and the route the user
+ * can run himself, while no stop of this generation has an unconfirmed outcome; after one, only what is unknown.
+ */
+export function stopDetails(c: Console): string[] {
+  const s = c.service()
+  if (s.kind !== "owned" || process.platform === "win32") return []
+  const inputs = { bun: process.execPath, stateRoot: process.env.OPENCODE_INTERLINK_V2_STATE_ROOT, scratchRoot: process.env.OPENCODE_INTERLINK_V2_SCRATCH_ROOT }
+  if (c.stopUnknown.has(serviceKey(s))) return unknownStopRoute(s, inputs)
+  const g = c.stopGate()
+  if (!g || g.key !== serviceKey(s) || g.gate.open) return []
+  const route = stopRoute(g.gate.reason, s, inputs)
+  return typeof route === "string" ? [`Stop server is not offered in this window: ${g.gate.reason}.`, `No route to stop it from here: ${route}.`] : route
+}
+
+const sameAcceptance = (a: Acceptance, b: Acceptance) => (["dependencies", "active", "incomplete"] as const).every((k) => JSON.stringify([...a[k]].sort()) === JSON.stringify([...b[k]].sort()))
+
+/**
+ * The confirmed menu path is the only place a stop is dispatched from, with the user-approved reason built in the
+ * template (core/run.ts STOP_REASON): the Confirm click supplies the user's authority, never a creator token. Every
+ * confirmation says what the stop can still do (STOP_WARNING); "Not stopped" means nothing happened, and only then.
+ */
+export async function stopServer(c: Console, target: OwnedService) {
+  const key = serviceKey(target), p = `:${target.port}`, note = (text: string) => c.note("selected-service", `${target.port} ${target.instance} ${target.generation} · ${text}`)
+  if (c.stopping.has(key)) return toast(c, "Already in progress", "info")
+  if (c.stopUnknown.has(key)) return toast(c, STOP_UNCONFIRMED, "warning")
+  c.stopping.add(key)
+  let accepted = EMPTY_ACCEPTANCE(), dispatched = false
+  const leave = (message: string, variant: "error" | "warning" | "success" = "error") => { c.setServiceOutcome(message === STOP_UNCONFIRMED ? `${message} · server ${p}` : null); toast(c, message, variant) }
+  const unconfirmed = (line: string) => { c.stopUnknown.add(key); c.setService({ kind: "unknown", reason: line }); note(line); leave(STOP_UNCONFIRMED, "warning") }
+  /** Linux: a fresh sample right before each dispatch; anything but count 1 and [own ID] refuses, and nothing is sent. */
+  const admitted = async () => {
+    if (process.platform === "win32") return true
+    const gate = streamGate(await sampleStreams(c.ownStreamID, () => c.api.client.server.info({ signal: AbortSignal.timeout(15_000) })), attachOnly(process.argv))
+    c.setStopGate({ key, gate })
+    if (gate.open) return true
+    note(`not sent: ${gate.reason}`); leave(STOP_NOT_STOPPED); return false
+  }
+  try {
+    // The native active map covers this service, including execution outside the strip. Unknown is never zero.
+    const counted = c.openRead?.active ?? null
+    if (!await c.api.ui.dialog.confirm({ title: `Stop server ${p}?`, message: stopMessage(counted ? stopConfirmOne(counted.size) : "Some sessions on it could not be checked.") })) return
+    for (let round = 0; round < 5; round++) {
+      const now = await readSelectedService(c, AbortSignal.timeout(60_000))
+      if (now.kind !== "owned" || !sameService(target, now)) { note("selected service changed or is unknown"); return leave(now.kind === "unknown" ? STOP_NOT_STOPPED : "Not stopped: the server changed. Try again.") }
+      if (!await admitted()) return
+      const timer = setTimeout(() => toast(c, `Stopping server ${p}...`, "info"), 800)
+      let result
+      try { dispatched = true; result = retirement(await c.runner({ tool: "interlink-v2", op: "retire", home: target.home, directory: target.directory, instance: target.instance, generation: target.generation, accepted }), target) }
+      finally { clearTimeout(timer) }
+      if (result.kind === "retired") { c.setService({ kind: "unknown", reason: "server stopped" }); c.setBinding(null); c.refreshPresence?.(); return leave(`Server ${p} stopped`, "success") }
+      if (result.kind === "not-started") { note(result.reason); return leave(result.reason === "generation/version/retirement state changed" ? "Not stopped: the server changed. Try again." : STOP_NOT_STOPPED) }
+      if (result.kind === "unknown") return unconfirmed(stopUnconfirmedLine(result))
+      dispatched = false // The exact ordinary in-use refusal: before the owner's intent and any effect.
+      note(`in use: ${JSON.stringify(result.accepted)}`)
+      if (sameAcceptance(accepted, result.accepted) || round === 4) return leave(STOP_NOT_STOPPED)
+      const body = stopConfirmTwo({ dependencies: result.accepted.dependencies.map(() => ({ kind: "managed-watch", sessionId: null })), active: result.accepted.active.map((sessionId) => ({ sessionId })), incomplete: result.accepted.incomplete })
+      const alreadyAgreed = round === 0 && result.accepted.active.length > 0 && counted && !result.accepted.dependencies.length && !result.accepted.incomplete.length && result.accepted.active.every((raw) => { try { const parts = decodeURIComponent(raw).split("\0"); return parts.length === 3 && parts[2] === "running" && counted.has(parts[1]) } catch { return false } })
+      if (!alreadyAgreed && !await c.api.ui.dialog.confirm({ title: `Stop server ${p}?`, message: stopMessage(body) })) return
+      accepted = result.accepted // Exact strings, never counts, and only for this captured generation.
+    }
+  } catch (e) {
+    if (dispatched) unconfirmed(stopUnconfirmedLine({ reason: e instanceof Error ? e.message : String(e), stoppingKept: null, ptyShutdownUnconfirmed: null }))
+    else { note(String(e)); leave(STOP_NOT_STOPPED) }
+  }
+  finally { c.stopping.delete(key) }
+}
+
+/** The interrupt's words, including its generic after-active text; no claim that new work caused it. */
+export const interruptNotice = (outcome: keyof typeof INTERRUPT_TOAST, route: string | null = null) => INTERRUPT_TOAST[outcome === "refused" && route === "not-loaded" ? "not-running" : outcome]
+/** Authority: the user, on the server this window is connected to. Never manufacture a model-tool caller session. */
+export async function interruptSession(c: Console, session: string, captured: WindowBinding, node?: Partial<Pick<NativeNode, "session" | "children">>) {
+  const key = `${captured.file}:${captured.nativeID}:${session}`
+  if (c.interrupting.has(key)) return toast(c, "Already in progress", "info")
+  c.interrupting.add(key)
+  try {
+    if (node?.children?.length && !await c.api.ui.dialog.confirm(interruptConfirm(node.session?.agent ?? null))) return
+    let fresh: WindowBinding
+    try { fresh = await freshBinding(c, AbortSignal.timeout(15_000)) }
+    catch (e) { c.setBinding(null); c.note(session, String(e)); const t = interruptNotice("refused"); return toast(c, t.message, t.variant) }
+    if (!sameBinding(captured, fresh)) { c.setBinding(null); c.note(session, "selected service binding changed"); const t = interruptNotice("refused"); return toast(c, t.message, t.variant) }
+    const service = c.service(), handles = service.kind === "owned" ? { instance: service.instance, generation: service.generation } : {}
+    const r = interruption(await c.runner({ tool: "interlink-v2", op: "interrupt", serviceFile: fresh.file, session, ...handles }), session, fresh)
+    c.note(session, `interrupt ${r.raw}`); c.refreshPresence?.()
+    const t = interruptNotice(r.outcome, r.route); toast(c, r.needsNewer ? "Needs a newer Interlink" : t.message, r.needsNewer ? "error" : t.variant)
+  } catch (e) { c.note(session, String(e)); const t = interruptNotice("unknown"); toast(c, t.message, t.variant) }
+  finally { c.interrupting.delete(key) }
+}

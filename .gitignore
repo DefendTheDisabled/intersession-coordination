@@ -5,6 +5,20 @@ dist/
 # Test scratch roots (tests create isolated ISC roots under here)
 tests/.tmp/
 
+# Vendored third-party code: exactly these four files are tracked, byte-exact (src/tui/vendor/README.md).
+# Every other node_modules, here or anywhere, stays ignored.
+!/src/tui/vendor/node_modules/
+/src/tui/vendor/node_modules/*
+!/src/tui/vendor/node_modules/fuzzysort/
+/src/tui/vendor/node_modules/fuzzysort/*
+!/src/tui/vendor/node_modules/fuzzysort/fuzzysort.js
+!/src/tui/vendor/node_modules/fuzzysort/index.d.ts
+!/src/tui/vendor/node_modules/fuzzysort/LICENSE
+!/src/tui/vendor/node_modules/fuzzysort/package.json
+
+# Written from ACF_SRC for the host-coupled typecheck and tests (scripts/host-tsconfig.ts); never committed.
+/tsconfig.host.json
+
 # Windows reserved device names (breaks OpenCode snapshot system)
 nul
 con

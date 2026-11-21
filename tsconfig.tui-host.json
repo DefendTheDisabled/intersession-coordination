@@ -1,0 +1,11 @@
+{
+  // The whole window part against the acf-opencode host it runs in. tsconfig.host.json is written from ACF_SRC
+  // by scripts/host-tsconfig.ts (git-ignored): it maps the host-provided modules into that checkout.
+  "extends": ["./tsconfig.tui.json", "./tsconfig.host.json"],
+  "compilerOptions": {
+    "jsx": "preserve",
+    "jsxImportSource": "@opentui/solid",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"]
+  },
+  "include": ["src/tui/**/*.ts", "src/tui/**/*.tsx", "tests/tui/**/*.ts"]
+}

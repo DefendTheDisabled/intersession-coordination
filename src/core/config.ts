@@ -133,6 +133,8 @@ export function mergeConfig(parsed: unknown, warn: (m: string) => void): LoadedC
 
   for (const key of Object.keys(parsed)) {
     if (key === "root") continue;
+    // The coordination console's own settings: read only by ISC's window part (src/tui), outside this file's schema.
+    if (key === "console") continue;
     const group = SPEC[key];
     if (!group) { warn(`isc: ignoring unknown configuration key '${key}'`); continue; }
     const supplied = parsed[key];
