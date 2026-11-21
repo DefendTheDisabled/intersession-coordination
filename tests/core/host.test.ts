@@ -90,7 +90,7 @@ const posts = (s: Service) => s.requests.filter((r) => r.method === "POST");
 // Selection (§3.2)
 // ---------------------------------------------------------------------------
 
-test("without a PID: exactly service-local.json in the declared state home; an unrelated service.json gets nothing", async () => {
+test("console or terminal caller (no PID): exactly service-local.json in the declared state home; an unrelated service.json gets nothing", async () => {
   const s = serve(), other = serve({ pid: 9 }), { state } = await sourceHome(s);
   await register(other, join(state, "opencode", "service.json"));
   add(s, "ses_b");
@@ -98,13 +98,26 @@ test("without a PID: exactly service-local.json in the declared state home; an u
   expect(chain.complete).toBe(true); expect(other.requests).toHaveLength(0);
 });
 
-test("without a PID, an inherited OPENCODE_SERVICE_FILE or hint is ignored, and a cleared PID counts as absent", async () => {
+test("console or terminal caller (no PID): an inherited OPENCODE_SERVICE_FILE or hint is ignored, and a cleared PID counts as absent", async () => {
   const s = serve(), stale = serve({ pid: 4242 }), { state } = await sourceHome(s), staleFile = await register(stale, join(await home(), "service.json"));
   add(s, "ses_b"); add(stale, "ses_b");
   for (const extra of [{ OPENCODE_SERVICE_FILE: staleFile }, { ISC_HOST_STATE: dirname(dirname(staleFile)) }, { ISC_HOST_PID: "", OPENCODE_SERVICE_FILE: staleFile }]) {
     expect((await createHost({ XDG_STATE_HOME: state, ...extra }).chain("ses_b", call())).complete).toBe(true);
   }
   expect(stale.requests).toHaveLength(0);
+});
+
+test("a console that proved its service by PID passes that file with that PID: the same route as an agent shell, over its declared home", async () => {
+  const s = serve(), declared = serve({ pid: 9 }), proven = await register(s, join(await home(), "state", "opencode", "service-local.json"));
+  const { state } = await sourceHome(declared);
+  add(s, "ses_b"); add(declared, "ses_b");
+  const env = { XDG_STATE_HOME: state, ISC_HOST_PID: String(s.pid), OPENCODE_SERVICE_FILE: proven };
+  expect((await createHost(env).chain("ses_b", call())).complete).toBe(true);
+  expect(declared.requests).toHaveLength(0);
+  // The file without the PID it was proved by is not a binding: the declared home is used instead.
+  const { ISC_HOST_PID: _, ...fileOnly } = env;
+  expect((await createHost(fileOnly).chain("ses_b", call())).complete).toBe(true);
+  expect(declared.requests.length).toBeGreaterThan(0);
 });
 
 test("unset and empty XDG_STATE_HOME use the host's default under the home directory; a relative value refuses with no reads", async () => {
@@ -115,7 +128,7 @@ test("unset and empty XDG_STATE_HOME use the host's default under the home direc
   expect(r.reason).toBe("XDG_STATE_HOME must be an absolute path"); expect(c.reads()).toBe(0);
 });
 
-test("with a PID: the host-named file whose PID matches; a wrong PID or a missing or relative name refuses before any request", async () => {
+test("agent shell (PID and Core's file): the host-named file whose PID matches; a wrong PID or a missing or relative name refuses before any request", async () => {
   const s = serve(), file = await register(s, join(await home(), "state", "opencode", "service-local.json")); add(s, "ses_b");
   expect((await createHost({ ISC_HOST_PID: "4242", OPENCODE_SERVICE_FILE: file }).chain("ses_b", call())).complete).toBe(true);
   const before = s.requests.length;
