@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { STOP_NOT_STOPPED, STOP_UNCONFIRMED, STOP_WARNING, stopConfirmOne, stopMessage, stopUnconfirmedLine } from "../../src/tui/core/present.ts"
 import type { RunResult } from "../../src/tui/core/run.ts"
-import { interruption, retirement, selectedService, type OwnedService } from "../../src/tui/core/service-v2.ts"
+import { INTERLINK_REFUSED, interruption, retirement, selectedService, type OwnedService } from "../../src/tui/core/service-v2.ts"
 
 // What a Stop server outcome says: "Not stopped" only where nothing happened; an unconfirmed outcome keeps exactly what
 // Interlink's receipt says, and a field the receipt lacks, or holds in any other form than true or false, is unknown.
@@ -81,16 +81,22 @@ describe("classification describes the bound registration", () => {
     for (const second of [{ ...owned, url: "http://127.0.0.1:5201" }, { ...owned, process: { pid: 8 } }, { ...owned, class: "external-service" }])
       expect((await selectedService(runner(address, second), expected, "/p")).kind).toBe("unknown")
   })
-  test("a failed read says Interlink's own refusal, and is still unknown; output that is not its error document keeps the run's error", async () => {
+  test("Interlink's own refusal, exit code 1 with only { error }, is unknown with a fixed reason and its text as Details-only detail; anything else keeps the run's error and has no detail", async () => {
     const refusal = "recorded control root differs; no port/lock namespace fallback"
-    const failing = (stdout: string) => async () => ({ ...result({}, false), stdout })
-    expect(await selectedService(failing(JSON.stringify({ error: refusal }) + "\n"), expected, "/p")).toEqual({ kind: "unknown", reason: `Interlink refused: ${refusal}` })
-    expect(await selectedService(failing(JSON.stringify({ error: "a\u0007line\nbreak" })), expected, "/p")).toEqual({ kind: "unknown", reason: "Interlink refused: a line break" })
-    for (const stdout of ["", "not json", JSON.stringify({ error: "" }), JSON.stringify({ error: 3 }), JSON.stringify([refusal])])
+    const failing = (stdout: string, over: Partial<RunResult> = {}) => async () => ({ ...result({}, false), stdout, ...over })
+    expect(await selectedService(failing(JSON.stringify({ error: refusal }) + "\n"), expected, "/p")).toEqual({ kind: "unknown", reason: INTERLINK_REFUSED, detail: `Interlink refused: ${refusal}` })
+    expect(await selectedService(failing(JSON.stringify({ error: "a\u0007line\nbreak" })), expected, "/p")).toEqual({ kind: "unknown", reason: INTERLINK_REFUSED, detail: "Interlink refused: a line break" })
+    expect((await selectedService(failing(JSON.stringify({ error: "x".repeat(400) })), expected, "/p") as any).detail).toBe(`Interlink refused: ${"x".repeat(240)}`)
+    // Not the bare refusal: no "refused", no detail, the run's own error.
+    for (const stdout of ["", "not json", JSON.stringify({ error: "" }), JSON.stringify({ error: 3 }), JSON.stringify([refusal]), JSON.stringify({ error: refusal, held: ["x"] })])
       expect(await selectedService(failing(stdout), expected, "/p"), stdout).toEqual({ kind: "unknown", reason: "exit code 1" })
+    const doc = JSON.stringify({ error: refusal })
+    for (const [over, reason] of [[{ code: 2, error: "exit code 2" }, "exit code 2"], [{ code: 1, timedOut: true, error: "timed out after 60000 ms" }, "timed out after 60000 ms"],
+      [{ code: null, timedOut: true, error: "timed out after 60000 ms" }, "timed out after 60000 ms"], [{ code: 1, aborted: true, error: "aborted" }, "aborted"]] as const)
+      expect(await selectedService(failing(doc, over as Partial<RunResult>), expected, "/p"), reason).toEqual({ kind: "unknown", reason })
     // the owned answer's refusal too, after a good first answer
     const second = async (r: any) => r.op === "address" ? result(address) : { ...result({}, false), stdout: JSON.stringify({ error: refusal }) }
-    expect(await selectedService(second, expected, "/p")).toEqual({ kind: "unknown", reason: `Interlink refused: ${refusal}` })
+    expect(await selectedService(second, expected, "/p")).toEqual({ kind: "unknown", reason: INTERLINK_REFUSED, detail: `Interlink refused: ${refusal}` })
   })
   test("an interrupt receipt naming another endpoint is unknown", () => {
     const binding = { stateHome: "/h/state", file: target.serviceFile, pid: 7, nativeID: "native_a", url: "http://127.0.0.1:5200" }

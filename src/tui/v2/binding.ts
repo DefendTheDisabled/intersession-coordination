@@ -15,7 +15,7 @@ import { bundledClient, candidates, matchRegistration, ownedClientRefusal, readH
 import type { Runner } from "../core/isc.ts"
 import { launcherOf, type Launcher } from "../core/new-window.ts"
 import { run, type RunConfig } from "../core/run.ts"
-import { selectedService, type OwnedService, type WindowBinding } from "../core/service-v2.ts"
+import { selectedService, type OwnedService, type SelectedService, type WindowBinding } from "../core/service-v2.ts"
 /** The one host read binding needs: the connected server's PID, and the streams it lists. Structural, so these rules need no host types. */
 export type ServerInfoApi = { client: { server: { info: (input?: { signal?: AbortSignal }) => Promise<{ pid: number; experimental?: unknown }> } } }
 
@@ -61,11 +61,19 @@ export type HomeBinding = {
   viewerOwned?: OwnedService
   launcher: Launcher | string
 }
-export type Refused = { refused: string; rev?: number }
+/** `detail`, where present, is Interlink's own bounded refusal: technical Details only, never the general screens. */
+export type Refused = { refused: string; rev?: number; detail?: string }
 export type Bound = HomeBinding | Refused
 export type Bindable = { api: ServerInfoApi; home: () => Bound | null; ownStreamID?: () => string | undefined }
 /** The current binding's revision, or null when the window is unbound. */
 export const revOf = (h: Bound | null) => h?.rev ?? null
+/**
+ * The service's and binding's parts of the technical Details line: the general reasons, which any screen may show,
+ * and Interlink's own bounded refusals, which only this line shows.
+ */
+export const serviceTechnical = (service: SelectedService, h: Bound | null): (string | null | undefined)[] => [
+  service.kind === "unknown" ? service.reason : null, service.kind === "unknown" ? service.detail : null,
+  h && "refused" in h ? h.refused : h?.clientMissing, h && "refused" in h ? h.detail : null, ...(h && !("refused" in h) ? h.settings.problems : [])]
 
 /** The run settings for the current binding. An unbound window runs no ISC request, and no Interlink request without a client. */
 export function configOf(home: Bound | null, base: Pick<RunConfig, "bun" | "iscCli">): RunConfig {
@@ -105,7 +113,7 @@ export async function bindHome(api: ServerInfoApi, signal?: AbortSignal, inputs:
   if (registration.source === "viewer") {
     if ("missing" in bundled) return { refused: `the viewer hint cannot be proved: ${bundled.missing}` }
     const s = await classify(clientRunner(bundled, process.execPath), registration, process.cwd(), signal)
-    if (s.kind !== "owned") return { refused: `the viewer hint does not name a service Interlink owns (${s.kind === "unknown" ? s.reason : "shared"})` }
+    if (s.kind !== "owned") return { refused: `the viewer hint does not name a service Interlink owns (${s.kind === "unknown" ? s.reason : "shared"})`, ...(s.kind === "unknown" && s.detail ? { detail: s.detail } : {}) }
     // The registration must still be the one classified: a service replaced during the classification is refused, before any settings are read.
     const again = readRegistration(registration.file, files)
     if ("problem" in again || !sameRegistration({ ...again, file: registration.file }, registration)) return { refused: "the viewer hint's registration changed while it was being classified" }

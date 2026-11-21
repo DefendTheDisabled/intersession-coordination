@@ -298,6 +298,11 @@ nothing and the window is bound to no home either. Only an older acf-opencode, w
 expose the own-ID accessor, is bound on the server's PID and the registration checks alone; it
 never offers Stop server on Linux.
 
+When Interlink refuses to classify the service, the sidebar and the other general lines say only
+`Interlink refused the check`. Interlink's own reason, which can name a checkout or another folder,
+appears only on the session's Details `Technical:` line. A timeout, an interruption or any other
+failed read is reported as such, not as a refusal, and the service stays unknown either way.
+
 Each effect, posts included, takes a fresh proof first: the registration still records the
 window's server and endpoint. A replacement service with another PID fails it; a successor with the
 same PID and registration is not distinguished. The endpoint's address means what it means on this

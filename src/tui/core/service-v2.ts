@@ -5,23 +5,32 @@ import type { RunResult } from "./run.ts"
 export type Acceptance = { dependencies: string[]; active: string[]; incomplete: string[] }
 /** `driver` and `checkoutRoot`: the creating driver and its checkout, when Interlink's receipt names them. */
 export type OwnedService = { kind: "owned"; home: string; serviceFile: string; instance: string; generation: string; nativeID: string; pid: number; port: number; directory: string; driver?: string; checkoutRoot?: string }
-export type SelectedService = OwnedService | { kind: "shared" } | { kind: "unknown"; reason: string }
+/**
+ * `reason` is a fixed text any screen may show. `detail`, where present, is Interlink's own refusal, bounded; it can
+ * name a checkout, a scratch folder or another path, so only the technical Details line shows it.
+ */
+export type SelectedService = OwnedService | { kind: "shared" } | { kind: "unknown"; reason: string; detail?: string }
 /** The registration this window is bound to: its file, the PID and native ID it records, and the endpoint origin it names. */
 export type WindowBinding = { stateHome: string; file: string; pid: number; nativeID: string; url: string }
 export const sameBinding = (a: WindowBinding, b: WindowBinding) => a.pid === b.pid && a.nativeID === b.nativeID && a.url === b.url && pathSame(a.file, b.file)
 const object = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v)
 const handle = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v)
 export const pathSame = (a: string, b: string) => { const norm = (s: string) => process.platform === "win32" ? resolve(s).toLowerCase() : resolve(s); return norm(a) === norm(b) }
+export const INTERLINK_REFUSED = "Interlink refused the check"
 /**
- * Why a read failed, for Details: Interlink's own refusal where its output is its `{ error }` document, else the run's
- * error. It only explains; the read still failed, and the service stays unknown.
+ * Why a read failed. Only Interlink's own refusal, exit code 1 with its bare `{ error }` document and nothing else,
+ * gives INTERLINK_REFUSED, with its text, folded and bounded, as `detail` for technical Details only. A timeout, an
+ * abort, another exit code or any other output keeps the run's error and has no detail. Either way the read failed
+ * and the service stays unknown.
  */
-export function failedRead(r: RunResult): string {
+export function failedRead(r: RunResult): { reason: string; detail?: string } {
   let v: unknown; try { v = JSON.parse(r.stdout) } catch { v = undefined }
-  if (object(v) && typeof v.error === "string" && v.error.trim()) return `Interlink refused: ${v.error.replace(/[\0-\x1f\x7f]+/g, " ").trim().slice(0, 240)}`
-  return r.error ?? "Interlink read failed"
+  if (r.code === 1 && !r.timedOut && !r.aborted && object(v) && Object.keys(v).length === 1 && typeof v.error === "string" && v.error.trim())
+    return { reason: INTERLINK_REFUSED, detail: `Interlink refused: ${v.error.replace(/[\0-\x1f\x7f]+/g, " ").trim().slice(0, 240)}` }
+  return { reason: r.error ?? "Interlink read failed" }
 }
-const decode = (r: RunResult): any => { if (!r.ok) throw new Error(failedRead(r)); try { return JSON.parse(r.stdout) } catch { throw new Error("Interlink read is unreadable") } }
+class ReadFailed extends Error { failure: { reason: string; detail?: string }; constructor(failure: { reason: string; detail?: string }) { super(failure.reason); this.failure = failure } }
+const decode = (r: RunResult): any => { if (!r.ok) throw new ReadFailed(failedRead(r)); try { return JSON.parse(r.stdout) } catch { throw new Error("Interlink read is unreadable") } }
 export const sameService = (a: OwnedService, b: OwnedService) => pathSame(a.home, b.home) && pathSame(a.serviceFile, b.serviceFile) && a.instance === b.instance && a.generation === b.generation && a.nativeID === b.nativeID && a.pid === b.pid
 export const serviceKey = (s: OwnedService) => `${s.home}:${s.instance}:${s.generation}`
 export const EMPTY_ACCEPTANCE = (): Acceptance => ({ dependencies: [], active: [], incomplete: [] })
@@ -54,7 +63,11 @@ export async function selectedService(runner: Runner, expected: ExpectedService,
     const named = (v: unknown) => typeof v === "string" && isAbsolute(v) ? v : undefined
     return { kind: "owned", home: owned.home, serviceFile: file, instance: owned.instanceId, generation: owned.generation, nativeID: owned.nativeID, pid, port, directory,
       ...(named(owned.driver) ? { driver: owned.driver } : {}), ...(named(owned.checkoutRoot) ? { checkoutRoot: owned.checkoutRoot } : {}) }
-  } catch (e) { if (signal?.aborted) throw e; return { kind: "unknown", reason: e instanceof Error ? e.message : "selected service is unreadable" } }
+  } catch (e) {
+    if (signal?.aborted) throw e
+    if (e instanceof ReadFailed) return { kind: "unknown", reason: e.failure.reason, ...(e.failure.detail ? { detail: e.failure.detail } : {}) }
+    return { kind: "unknown", reason: e instanceof Error ? e.message : "selected service is unreadable" }
+  }
 }
 /**
  * An unconfirmed retirement keeps what its receipt says, and only that: whether Interlink kept the service

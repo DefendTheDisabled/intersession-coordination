@@ -12,6 +12,7 @@ import { claimRight, onRightClick } from "./context-menu.tsx"
 import { runPrimary, showSessionActions, serverItems, stopDetails } from "./actions.tsx"
 import { launcherLine } from "../core/new-window.ts"
 import { usePresence, useService } from "./presence.ts"
+import { serviceTechnical } from "./binding.ts"
 import { SessionLine } from "./rows.tsx"
 import { useLoad } from "./load.ts"
 import { useAgentColours } from "./agents.ts"
@@ -97,8 +98,7 @@ function SessionDetails(props: { c: Console; params?: Record<string, unknown> })
   const home = () => { const h = c.home(); return h && !("refused" in h) ? h : null }
   const technical = () => {
     const service = c.service(), h = c.home()
-    return technicalLine([row()?.technical, validSession(id) ? p.read()?.errors.get(id) : null, ...(validSession(id) ? c.notes().get(id) ?? [] : []), ...c.notes().get("selected-service") ?? [], service.kind === "unknown" ? service.reason : null,
-      h && "refused" in h ? h.refused : h?.clientMissing, ...(h && !("refused" in h) ? h.settings.problems : [])])
+    return technicalLine([row()?.technical, validSession(id) ? p.read()?.errors.get(id) : null, ...(validSession(id) ? c.notes().get(id) ?? [] : []), ...c.notes().get("selected-service") ?? [], ...serviceTechnical(service, h)])
   }
   return <Page api={api} label="Session details" header={{ crumbs: [{ label: "ISC", go: () => goBack(api, props.params) }, { label: "Open sessions", go: () => openSessionsPage(c) }, { label: info()?.agent ?? "agent unknown" }], ...(validSession(id) ? { id } : {}) }} up={() => goBack(api, props.params)}>
     <scrollbox ref={(r: ScrollBoxRenderable) => { scroll = r }} flexGrow={1} minHeight={0} scrollAcceleration={nativeScroll()}>

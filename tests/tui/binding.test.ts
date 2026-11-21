@@ -4,7 +4,8 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
 import { bundledClient, candidates, loopbackOrigin, matchRegistration, ownedClientRefusal, readHomeSettings, realFiles, regularFile, selectClient, windowEndpoint, type Files, type HomeSettings } from "../../src/tui/core/binding.ts"
 import { run } from "../../src/tui/core/run.ts"
-import { bindHome, configOf, freshBinding, RECONNECTED, UNLISTED, type HomeBinding } from "../../src/tui/v2/binding.ts"
+import { bindHome, configOf, freshBinding, RECONNECTED, serviceTechnical, UNLISTED, type HomeBinding, type Refused } from "../../src/tui/v2/binding.ts"
+import { INTERLINK_REFUSED } from "../../src/tui/core/service-v2.ts"
 
 // Binding: which service this window is on, which home's settings it reads, and which Interlink client runs its
 // controls; in the order the rules require, against files written here (a fake Files for what real files cannot show).
@@ -304,6 +305,24 @@ describe("binding, in order", () => {
     await refusedUnread(home({ viewer: true, bundle: true, answer: { class: "agent-task", pid: 9999 }, settings: planted }), ATTACHED(), "owned service does not match")
     // Replaced while it was classified: the native ID changed between the match and the settings read.
     await refusedUnread(home({ viewer: true, bundle: true, answer: { class: "agent-task", swap: registration(4242, "native_new") }, settings: planted }), ATTACHED(), "the viewer hint's registration changed while it was being classified")
+  }, 60_000)
+  test("Interlink refusing the viewer hint: a fixed reason on the general screens, and its text, which can name a path, only on the technical Details line; a reply with more than the error is not that refusal", async () => {
+    const where = resolve(tmp, "creator checkout", "acf", "skills", "sub-instance-interlink"), planted = { root: resolve(tmp, "planted") }, said = `recorded control root differs: ${where}`
+    const x = home({ viewer: true, bundle: true, answer: { refuse: { error: said } }, settings: planted }), { f, reads } = spied()
+    const r = await bind(x, f, ATTACHED()) as Refused
+    expect(r.refused).toBe(`the viewer hint does not name a service Interlink owns (${INTERLINK_REFUSED})`); expect(r.detail).toBe(`Interlink refused: ${said}`)
+    expect(reads).not.toContain(x.settingsFile)
+    // The general screens (the Jobs sidebar and every no-root line) read the binding's reason through configOf: no path.
+    const general = configOf({ ...r, rev: 1 }, { bun: "B", iscCli: "I" }).iscRootMissing!
+    expect(general).toContain(INTERLINK_REFUSED); expect(general).not.toContain(where)
+    // The technical Details line: the same reason and Interlink's own text, path included.
+    const technical = serviceTechnical({ kind: "unknown", reason: "not read" }, { ...r, rev: 1 }).filter(Boolean).join(" · ")
+    expect(technical).toContain(r.refused); expect(technical).toContain(where)
+    expect(serviceTechnical({ kind: "unknown", reason: INTERLINK_REFUSED, detail: `Interlink refused: ${said}` }, null).join(" ")).toContain(where)
+    expect(serviceTechnical({ kind: "unknown", reason: INTERLINK_REFUSED }, null).join(" ")).not.toContain(where)
+    // More than the error: not Interlink's bare refusal, so the run's own error and no detail.
+    const y = await bind(home({ viewer: true, bundle: true, answer: { refuse: { error: said, held: ["x"] } }, settings: planted }), realFiles, ATTACHED()) as Refused
+    expect(y.refused).toBe("the viewer hint does not name a service Interlink owns (exit code 1)"); expect(y.detail).toBeUndefined()
   }, 60_000)
   test("the viewer hint for an owned home: classified first, then its settings; a settings client that is not the creating driver is refused", async () => {
     const drv = write(join(dir("named"), "oc-interlink-v2.ts"), ""); write(join(dirname(drv), "bunfig.toml"), "")
