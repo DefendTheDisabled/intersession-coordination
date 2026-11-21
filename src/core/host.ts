@@ -1,5 +1,7 @@
 /**
- * ISC's built-in client of the local acf-opencode service it runs under (CP-int-015).
+ * ISC's built-in client of the local acf-opencode service it runs under (CP-int-015): it reads
+ * session state and delivers ISC's own one-line pointers, so `--wake`, queue turn pointers and
+ * idle release need no external module.
  *
  * Reached only through `Reach` calls from the CLI: nothing here runs at import, and the
  * plugin never imports this file. It reads the service's registration, never starts,
@@ -108,7 +110,12 @@ async function noRedirect(files: HostFiles, file: string): Promise<void> {
   if (!sameFile(real, file)) throw new Refusal(`the service registration ${file} resolves through a filesystem redirect`);
 }
 
-/** §3.2 of CP-int-015: the PID chooses the route; the hint never does, and the routes never fall back to each other. */
+/**
+ * Choose the registration to bind (CP-int-015). A set `ISC_HOST_PID` means an agent shell: use the file its own
+ * service names in `OPENCODE_SERVICE_FILE`, and require that file's PID to match. Without a PID, use the source
+ * channel's file in the caller's state home. A file name alone never chooses the route, and neither route falls back
+ * to the other, so a stale inherited value cannot point a send at another service.
+ */
 async function select(env: NodeJS.ProcessEnv, files: HostFiles, home: () => string): Promise<Registration> {
   const raw = env.ISC_HOST_PID;
   if (raw !== undefined && raw !== "") {

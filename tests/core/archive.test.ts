@@ -414,7 +414,8 @@ describe("restore safety (§10.3, AC16)", () => {
 });
 
 // ===========================================================================
-// CP-int-015 Part R — restore stages out of sight and publishes in one rename
+// Atomic restore (CP-int-015): a restore stages out of sight and publishes in one rename, so
+// no failure, interruption or concurrent reader ever meets a partly restored job
 // ===========================================================================
 
 describe("restore staging (CP-int-015 Part R)", () => {

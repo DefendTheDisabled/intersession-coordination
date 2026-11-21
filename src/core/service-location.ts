@@ -1,9 +1,11 @@
 /**
- * Where the local service registers (CP-int-015 §3.2). Paths only: no credential and no I/O.
+ * Where the local service registers, so ISC can reach the service it runs under (CP-int-015).
+ * Paths only: no credential and no I/O.
  *
  * An agent shell is told by the host itself: acf-opencode sets `OPENCODE_SERVICE_FILE` to the
- * registration its own service wrote (CP-int-015 Part C). It counts only beside the
- * `ISC_HOST_PID` ISC's plugin exports, which the registration must then carry.
+ * registration its own service wrote, so ISC never repeats the host's rules for where that file
+ * lives. It counts only beside the `ISC_HOST_PID` ISC's plugin exports, which the registration
+ * must then carry.
  * Any other caller names its state home, and the source channel's file there is used.
  */
 import { homedir } from "node:os";

@@ -1,5 +1,6 @@
 /**
- * An in-test loopback stand-in for the local service (CP-int-015 §3): it answers the native
+ * An in-test loopback stand-in for the local acf-opencode service that ISC's built-in client
+ * (`src/core/host.ts`) reaches (CP-int-015): it answers the native
  * shapes ISC consumes and counts every request. Call `stopServices()` after each test.
  */
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";

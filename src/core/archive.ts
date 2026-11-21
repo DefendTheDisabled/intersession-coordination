@@ -480,7 +480,8 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
   const archiveDir = dirname(archivePath);
   await reportOtherRestores(archiveDir, id, warn);
 
-  // --- 3. Extract into a hidden temporary inside `_archive` (CP-int-015 Part R) ---
+  // --- 3. Atomic restore: extract into a hidden temporary inside `_archive`, publish it with one rename ---
+  // (CP-int-015) A failed or interrupted restore never leaves a partly restored job where readers look.
   // Job enumeration never looks inside `_archive`, so readers see either no job or the
   // whole verified job, never an extraction in progress. The archive's sole top-level
   // member is `<id>/`, so extracting with the temporary as tar's directory stages `<temp>/<id>/`.

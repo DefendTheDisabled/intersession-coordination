@@ -1,6 +1,8 @@
 /**
- * ISC's built-in service client (CP-int-015 §3) against an in-test loopback service that counts
- * every request. Each selection, incarnation and admission case sits beside its confusable control.
+ * ISC's built-in client of its local service (`src/core/host.ts`, CP-int-015): how it selects
+ * and binds the service's registration, reads session state and admits pointers, against an
+ * in-test loopback service that counts every request. Each selection, incarnation and admission
+ * case sits beside its confusable control.
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
