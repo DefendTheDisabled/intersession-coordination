@@ -47,6 +47,8 @@ const record = (v: unknown): Bag | undefined => typeof v === "object" && v !== n
 const when = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && !Number.isNaN(new Date(v).getTime());
 const validTime = (v: unknown) => { const t = record(v); return !!t && when(t.created) && ["completed", "streamed", "ran"].every((k) => t[k] === undefined || when(t[k])); };
 const mid = (v: unknown): v is string => typeof v === "string" && v.startsWith("msg_");
+/** An exact enum member: a string equal to one listed value, never a coerced number, array or object. */
+const member = (values: readonly string[], v: unknown): v is string => typeof v === "string" && values.includes(v);
 const TEXT_TYPES = ["user", "synthetic", "system", "skill"];
 const MESSAGE_TYPES = new Set([...TEXT_TYPES, "shell", "assistant", "compaction", "idle", "agent-switched", "model-switched", "location-switched"]);
 const TOOL_STATES = ["streaming", "running", "completed", "error"];
@@ -55,15 +57,15 @@ function contentPart(value: unknown): boolean {
   const part = record(value);
   if (!part) return false;
   if (part.type === "text" || part.type === "reasoning") return typeof part.text === "string";
-  return part.type === "tool" && typeof part.name === "string" && TOOL_STATES.includes(String(record(part.state)?.status)) && validTime(part.time);
+  return part.type === "tool" && typeof part.name === "string" && member(TOOL_STATES, record(part.state)?.status) && validTime(part.time);
 }
 /** A native message row of the shape ISC reads, or undefined: wrong shapes are never evidence. */
 function messageRow(value: unknown): Bag | undefined {
   const item = record(value);
-  if (!item || !mid(item.id) || !MESSAGE_TYPES.has(String(item.type)) || !validTime(item.time)
+  if (!item || !mid(item.id) || !(typeof item.type === "string" && MESSAGE_TYPES.has(item.type)) || !validTime(item.time)
     || (item.metadata !== undefined && !record(item.metadata))) return undefined;
   if (TEXT_TYPES.includes(item.type as string) && typeof item.text !== "string") return undefined;
-  if (item.type === "idle" && !["succeeded", "failed", "interrupted"].includes(String(item.outcome))) return undefined;
+  if (item.type === "idle" && !member(["succeeded", "failed", "interrupted"], item.outcome)) return undefined;
   if (item.type === "assistant" && (typeof item.agent !== "string" || !Array.isArray(item.content) || !item.content.every(contentPart))) return undefined;
   return item;
 }
@@ -71,7 +73,7 @@ function messageRow(value: unknown): Bag | undefined {
 function inboxRow(value: unknown, session: string): Bag | undefined {
   const item = record(value), payload = record(item?.payload);
   if (!item || !mid(item.id) || item.sessionID !== session || !payload || !validTime(item.time)
-    || !["user", "synthetic", "compaction", "move"].includes(String(item.type)) || !["steer", "queue"].includes(String(item.delivery))) return undefined;
+    || !member(["user", "synthetic", "compaction", "move"], item.type) || !member(["steer", "queue"], item.delivery)) return undefined;
   if ((item.type === "user" || item.type === "synthetic") && typeof payload.text !== "string") return undefined;
   return item;
 }

@@ -478,7 +478,7 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
     fail("VALIDATION", `the live destination ${dest} already exists; restore never overwrites or merges a live job`, { job: dest });
   if (await destinationPresent(dest)) throw occupied();
   const archiveDir = dirname(archivePath);
-  await reportInterruptedRestores(archiveDir, id, warn);
+  await reportOtherRestores(archiveDir, id, warn);
 
   // --- 3. Extract into a hidden temporary inside `_archive` (CP-int-015 Part R) ---
   // Job enumeration never looks inside `_archive`, so readers see either no job or the
@@ -545,18 +545,18 @@ async function destinationPresent(dest: string): Promise<boolean> {
 }
 
 /**
- * A restore killed mid-extraction leaves only its hidden temporary, which no job or archive
- * enumeration reads and which never blocks a later restore. ISC does not remove another
- * run's temporary: a process number cannot show that its restorer (perhaps in another PID
- * namespace on a shared root) or that restorer's extractor has stopped writing. Restore
- * names each leftover so its owner can remove it once no restore of the job is running.
+ * Another restore's hidden staging folder, which no job or archive enumeration reads and which
+ * never blocks this restore. Its presence shows neither that the restore is still running nor
+ * that it was interrupted: a process number cannot show that its restorer (perhaps in another
+ * PID namespace on a shared root) or that restorer's extractor has stopped writing. ISC never
+ * removes it; restore names it, for its owner to remove once both are known to have stopped.
  */
-async function reportInterruptedRestores(archiveDir: string, id: string, warn: Warn): Promise<void> {
+async function reportOtherRestores(archiveDir: string, id: string, warn: Warn): Promise<void> {
   const pattern = new RegExp(`^\\.${id}\\.isc-tmp-restore-[1-9][0-9]{0,15}-[0-9a-f]+$`);
   let entries;
   try { entries = await readdir(archiveDir, { withFileTypes: true }); } catch { return; }
   for (const entry of entries) {
     if (!pattern.test(entry.name) || !entry.isDirectory()) continue;
-    warn(`isc: ${join(archiveDir, entry.name)} was left by an interrupted restore of ${id}; ISC ignores it. Remove it by hand once no restore of ${id} is running.`);
+    warn(`isc: ${join(archiveDir, entry.name)} is another restore's staging folder for ${id}, still in use or left by an interrupted restore; ISC ignores it. Remove it by hand only once no restore of ${id} is running and its extraction has ended.`);
   }
 }

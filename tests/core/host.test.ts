@@ -325,6 +325,10 @@ test("M1: a wrong-session, repeated or truncated witness never confirms admissio
     ["pending row without a payload", (s) => { s.admit = "none"; s.on = (q) => { if (q.method === "POST") s.inbox.set("ses_b", [{ id: q.body.id, sessionID: "ses_b", type: "synthetic", delivery: "steer", time: { created: 1 } }]); }; }, "unknown"],
     ["truncated exact row", (s) => { s.admit = "none"; s.failing.add("/api/session/ses_b/inbox"); s.on = (q) => { if (q.method === "POST") s.rows.set("ses_b", [{ id: q.body.id, type: "synthetic" }]); }; }, "unknown"],
     ["exact row with an unrepresentable time", (s) => { s.admit = "none"; s.failing.add("/api/session/ses_b/inbox"); s.on = (q) => { if (q.method === "POST") s.rows.set("ses_b", [{ id: q.body.id, type: "synthetic", text: "x", time: { created: 1e20 } }]); }; }, "unknown"],
+    // Enum fields are exact strings: a coerced array or number, or an unknown string, is malformed, not a witness.
+    ...([["steer"], 0, "later"] as unknown[]).map((delivery): [string, (s: Service) => void, "unknown"] => [`pending delivery ${JSON.stringify(delivery)}`,
+      (s) => { s.admit = "none"; s.on = (q) => { if (q.method === "POST") s.inbox.set("ses_b", [pendingRow(q.body.id, "ses_b", { delivery })]); }; }, "unknown"]),
+    ["exact row whose type is an array", (s) => { s.admit = "none"; s.failing.add("/api/session/ses_b/inbox"); s.on = (q) => { if (q.method === "POST") s.rows.set("ses_b", [{ id: q.body.id, type: ["synthetic"], text: "x", time: { created: 1 } }]); }; }, "unknown"],
     ["bad inbox, valid exact row", (s) => { s.admit = "history"; s.on = (q) => { if (q.method === "POST") s.inbox.set("ses_b", [pendingRow("msg_other", "ses_other")]); }; }, "delivered"],
     ["promoted: inbox empty, valid exact row", (s) => { s.admit = "history"; }, "delivered"],
   ];
@@ -339,6 +343,10 @@ test("M1: a wrong-session, repeated or truncated witness never confirms admissio
 test("M2: a malformed idle row, wrong-type page, bad cursor or malformed activity is incomplete, never idle evidence", async () => {
   const cases: [string, (s: Service) => void][] = [
     ["idle row without an outcome", (s) => s.rows.set("ses_b", [{ id: "msg_i", type: "idle", time: { created: 1000 } }])],
+    ...([["succeeded"], 1, "paused"] as unknown[]).map((outcome): [string, (s: Service) => void] => [`idle outcome ${JSON.stringify(outcome)}`,
+      (s) => s.rows.set("ses_b", [{ id: "msg_i", type: "idle", outcome, time: { created: 1000 } }])]),
+    ["running tool status as an array", (s) => { s.active = new Set(["ses_b"]); s.rows.set("ses_b", [{ id: "msg_a", type: "assistant", agent: "x", time: { created: 1 },
+      content: [{ type: "tool", id: "t", name: "bash", time: { created: 1, ran: 2 }, state: { status: ["running"], input: {}, metadata: {} } }] }]); }],
     ["idle row with an unrepresentable time", (s) => s.rows.set("ses_b", [{ id: "msg_i", type: "idle", outcome: "succeeded", time: { created: 1e20 } }])],
     ["a filtered page answering another type", (s) => { s.on = (q) => q.search.includes("type=idle") ? json({ data: [{ id: "msg_u", type: "user", text: "x", time: { created: 1 } }], cursor: { previous: "p", next: "n" } }) : undefined; }],
     ["a nonempty page without cursors", (s) => { s.on = (q) => q.search.includes("type=idle") ? json({ data: [idleRow("msg_i", 1000)], cursor: { previous: null, next: null } }) : undefined; }],

@@ -233,10 +233,11 @@ partial one. A damaged archive, a failed check or an interrupted restore leaves 
 job behind, and the archive is kept. Anything already at the job's path, a dangling
 link included, refuses the restore. An interrupted restore can leave its hidden
 staging folder, `_archive/.<job>.isc-tmp-restore-*`: ISC never reads it, it never
-blocks a later restore, and each restore of that job names it in a warning. ISC
+blocks a later restore, and each restore of that job names it in a warning as either
+still in use or left by an interrupted restore, since its presence shows neither. ISC
 does not delete it, because a process number cannot show that the restore that made
-it, perhaps in another PID namespace on a shared root, has stopped writing; remove it
-by hand once no restore of the job is running. The single-step rename is about what
+it, perhaps in another PID namespace on a shared root, or its extraction has stopped;
+remove it by hand only once no restore of the job is running and its extraction has ended. The single-step rename is about what
 readers can see, not durability against power loss. On Linux a rename can also
 replace an empty directory created at the job's path in the same instant, an accepted
 race. Restorers from ISC releases before staged restore still extract in place, so a

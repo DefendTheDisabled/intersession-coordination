@@ -39,11 +39,13 @@ test("idle release pair passes a leftover-load warning and routes from a root ho
   expect(lines.join(" ")).toContain("woke root ses_a");
 });
 
-test("through the built-in host: a genuine idle pair releases; a replaced service starts a fresh pair; a malformed idle row releases nothing", async () => {
+test("through the built-in host: a genuine idle pair releases; a replaced service starts a fresh pair; a malformed or type-coerced idle row releases nothing", async () => {
   const idle = T - 20 * 60_000;
-  for (const variant of ["genuine", "replaced", "malformed"] as const) {
+  for (const variant of ["genuine", "replaced", "malformed", "coerced"] as const) {
     const s = serve(), { state, file } = await sourceHome(s); add(s, "ses_a");
-    s.rows.set("ses_a", [variant === "malformed" ? { id: "msg_i", type: "idle", time: { created: idle } } : idleRow("msg_i", idle)]);
+    // `coerced`: an outcome whose string form is valid but whose JSON type is not a string.
+    s.rows.set("ses_a", [variant === "malformed" ? { id: "msg_i", type: "idle", time: { created: idle } }
+      : variant === "coerced" ? { id: "msg_i", type: "idle", outcome: ["succeeded"], time: { created: idle } } : idleRow("msg_i", idle)]);
     let reads = 0;
     // Each chain reads the registration twice; the replacement lands as the second chain binds.
     const files: HostFiles = { readFile: async (p) => { if (variant === "replaced" && ++reads === 3) await register(s, file, { id: "srv_2" }); return readFile(p, "utf8"); },
@@ -51,7 +53,7 @@ test("through the built-in host: a genuine idle pair releases; a replaced servic
     const dir = await fixture(...rows()), c = clock();
     const effects = new QueueReach(new Reach(createHost({ XDG_STATE_HOME: state }, { files })), true, () => {}, c.r);
     const result = await waitForTurn(dir, { supplied: B }, 150_000, () => {}, c.r, undefined, effects).catch((e) => e);
-    if (variant === "malformed") {
+    if (variant === "malformed" || variant === "coerced") {
       expect(result.code).toBe("LOCKED"); expect(releases(await from(dir))).toHaveLength(0);
       expect(result.message).toContain("unknown (service: malformed idle rows of ses_a)");
       continue;

@@ -113,8 +113,8 @@ plugin also archives them, checking once each time acf-opencode starts the plugi
 than the machine queue's can be reopened later, restored from its archive first if needed. A
 restore unpacks and checks the job out of sight and then makes it visible in one step, so a reader
 never sees part of a job, and a failed or interrupted restore leaves no partial job behind. An
-interrupted restore can leave its hidden staging folder under `_archive`; ISC ignores it and names it
-at the next restore, for you to remove ([reference](docs/reference.md#archives)).
+interrupted restore can leave its hidden staging folder under `_archive`; ISC ignores it, and the next restore
+names it as possibly still in use, for you to remove once no restore is running ([reference](docs/reference.md#archives)).
 
 ### Unread notices
 

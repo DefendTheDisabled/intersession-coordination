@@ -451,7 +451,7 @@ describe("restore staging (CP-int-015 Part R)", () => {
     expect(await restoreJob(dir, noop)).toBe(dir);
   });
 
-  test("a crashed restore's leftover is invisible to job listing, never removed by another restore, and named to its owner", async () => {
+  test("a crashed restore's leftover is invisible to job listing, never removed by another restore, and named as possibly still in use", async () => {
     const root = await newRoot();
     const dir = await makeJob(root, terminalLog(5));
     await archiveJob(dir, 1, noop);
@@ -471,8 +471,9 @@ describe("restore staging (CP-int-015 Part R)", () => {
     expect(await restoreJob(dir, collect(logs))).toBe(dir);
     expect(await exists(join(dead, "job-a", "events.jsonl"))).toBe(true);
     expect(await exists(join(live, "job-a", "events.jsonl"))).toBe(true);
-    expect(logs.filter((l) => l.includes(dead) && /interrupted restore of job-a; ISC ignores it\. Remove it by hand once no restore of job-a is running/.test(l))).toHaveLength(1);
-    expect(logs.filter((l) => l.includes(live))).toHaveLength(1);
+    // Presence proves neither activity nor interruption, so both are named alike, never as abandoned.
+    for (const t of [dead, live]) expect(logs.filter((l) => l.includes(t) && /is another restore's staging folder for job-a, still in use or left by an interrupted restore; ISC ignores it\. Remove it by hand only once no restore of job-a is running and its extraction has ended\./.test(l))).toHaveLength(1);
+    expect(logs.some((l) => /was left by an interrupted restore/.test(l))).toBe(false);
     expect((await checkLiveJob(dir)).ok).toBe(true);
   });
 
