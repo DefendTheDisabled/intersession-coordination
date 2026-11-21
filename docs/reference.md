@@ -267,6 +267,10 @@ window whose service lists ISC's package directory in its `plugins`; it is not l
 follows, keeps it out of the windows without disabling ISC's plugin; a later explicit entry turns
 it back on.
 
+In Open sessions, each top-level session's agent and model are bold, in the colour the window gives
+that agent in its conversation, taken from acf-opencode's own resolver; subagent rows are grey. An
+acf-opencode without that resolver leaves the identities plain bold.
+
 ### What it reads, and how each is proved
 
 A window part loaded this way receives no options, so the console finds each input and proves it

@@ -197,21 +197,6 @@ export function rowParts(text: string, row: Pick<NativeRow, "prefix" | "uuid">):
 }
 
 /**
- * The colour the TUI gives an agent in its composer and conversation, by acf-opencode's own rule, `local.agent.color`
- * (tui/src/context/local.tsx): the agent's configured
- * colour; else the theme's categorical palette at the agent's place among the location's visible agents; an agent that list does
- * not hold gets the palette's first colour. Null where the TUI's inputs are missing: no recorded agent, or the session's location's
- * agent list not loaded (yet), so a row is never painted a guessed colour. Plugins cannot call `local.agent.color` itself.
- */
-export function agentColour<C>(agent: string | undefined, agents: readonly { id: string; color?: string; hidden?: boolean }[] | undefined, palette: readonly C[], fromHex: (hex: string) => C): C | null {
-  if (!agent || !agents || !palette.length) return null
-  const visible = agents.filter((a) => !a.hidden), index = visible.findIndex((a) => a.id === agent)
-  if (index === -1) return palette[0]!
-  const color = visible[index]!.color
-  return color ? fromHex(color) : palette[index % palette.length]!
-}
-
-/**
  * The page's count line, how many sessions are working at a glance: every listed row once, subagents included, by the
  * state its row shows. A state no row has is left out; null when nothing is listed.
  */

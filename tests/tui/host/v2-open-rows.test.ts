@@ -106,88 +106,81 @@ test("SessionLine: a top row's agent bold in its own agent colour, ordinary text
   killed(check, code, strongFg, "fg: props.selected ? props.theme.selected : props.agent ?? props.theme.text")
 })
 
-test("agentColour: Core's rule; two agents with configured colours get those colours, the rest the palette by place, an agent the list lacks the palette's first, nothing when inputs are missing; four mutations killed", () => {
-  const P = ["blue", "purple", "green", "orange", "red"], hex = (h: string) => `hex:${h}`
-  const agents = [{ id: "principal", color: "#ff8800" }, { id: "compaction", hidden: true }, { id: "partner", color: "#00aaff" }, { id: "associate" }, { id: "explore" }]
-  const check = (text: string) => {
-    const m = compile(text.replace(/^import .*$/gm, "").replace(/^export /gm, ""), ["agentColour"], { agentUuid, cells, headCells, projectName, stamp, unknownPresence })
-    expect(m.agentColour("principal", agents, P, hex)).toBe("hex:#ff8800"); expect(m.agentColour("partner", agents, P, hex)).toBe("hex:#00aaff")
-    expect(m.agentColour("associate", agents, P, hex)).toBe("green") // third visible agent: a hidden one takes no place
-    expect(m.agentColour("explore", agents, P, hex)).toBe("orange")
-    expect(m.agentColour("builder-from-another-project", agents, P, hex)).toBe("blue") // the TUI's own fallback for an agent the list lacks
-    expect(m.agentColour(undefined, agents, P, hex)).toBeNull(); expect(m.agentColour("principal", undefined, P, hex)).toBeNull(); expect(m.agentColour("principal", agents, [], hex)).toBeNull()
-    const many = Array.from({ length: 7 }, (_, i) => ({ id: `a${i}` })); expect(m.agentColour("a6", many, P, hex)).toBe("purple") // the palette wraps
-  }
-  check(nativeText)
-  killed(check, nativeText, "return color ? fromHex(color) : palette[index % palette.length]!", 'return fromHex("#ff8800")') // one hard-coded colour
-  killed(check, nativeText, "const visible = agents.filter((a) => !a.hidden)", "const visible = agents")
-  killed(check, nativeText, "if (index === -1) return palette[0]!", "if (index === -1) return null")
-  killed(check, nativeText, "if (!agent || !agents || !palette.length) return null", "if (!agents || !palette.length) return null")
-})
-
-test("useAgentColours: each top row coloured from its own session's location list; a list this window lacks asked for once, in no-load mode, and an unloaded project left plain; three mutations killed", async () => {
+/** The colour hook compiled with stand-ins; `ui` is the host's `ctx.ui` (with or without `agent.color`). */
+function colourHook(text: string, api: any) {
+  let effect: () => void = () => {}, answers: any = new Map()
+  const m = compile(text.replace(/^import .*$/gm, "").replace(/^export /gm, ""), ["useAgentColours"], {
+    createEffect: (f: () => void) => { effect = f }, createSignal: () => [() => answers, (f: (m: any) => any) => { answers = f(answers) }], fire: (w: () => Promise<unknown>) => { void w() } })
+  return { m, run: async () => { effect(); await new Promise((r) => setTimeout(r, 0)); effect(); await new Promise((r) => setTimeout(r, 0)) } }
+}
+test("on a host without ctx.ui.agent.color every primary stays plain bold and nothing is asked; no copy of the colour rule remains; two mutations killed", async () => {
   const code = source("v2/agents.ts")
-  const scale = (name: string) => ({ 200: { name, equals: (o: any) => o.name === name } })
-  const IC = "C:\\work\\coordination", SM = "C:\\work\\search", PR = "C:\\work\\platform"
-  // This window's cache holds coordination; the service has search loaded (it answers) and platform unloaded (503).
-  const cache: Record<string, any[]> = { [IC]: [{ id: "lead-opus" }, { id: "builder-opus" }] }
-  const service: Record<string, any[]> = { [SM]: [{ id: "build" }, { id: "maker-gpt", color: "#123456" }] }
   const check = async (text: string) => {
-    const asked: { dir: string; headers: any }[] = []
-    let effect!: () => void, answers: any = new Map()
-    const api = { theme: { categorical: ["blue", "purple", "green", "blue"].map(scale) },
-      data: { location: { agent: { list: (ref?: any) => ref ? cache[ref.directory] : [{ id: "maker-gpt" }] } } },
-      client: { agent: { list: async (input: any, options: any) => {
-        asked.push({ dir: input.location.directory, headers: options?.headers ?? null })
-        if (options?.headers?.["x-opencode-no-load"] !== "1") return { data: [{ id: "lead-opus", color: "#loaded" }] } // without no-load the service would load it
-        if (!service[input.location.directory]) throw Object.assign(new Error("unloaded"), { status: 503 })
-        return { data: service[input.location.directory] }
-      } } } }
-    const m = compile(text.replace(/^import .*$/gm, "").replace(/^export /gm, ""), ["useAgentColours"], { RGBA: { fromHex: (h: string) => ({ name: h }) },
-      createMemo: (f: () => unknown) => f, createEffect: (f: () => void) => { effect = f }, createSignal: () => [() => answers, (f: (m: any) => any) => { answers = f(answers) }],
-      agentColour: native.agentColour, fire: (w: () => Promise<unknown>) => { void w() } })
-    const rows = rowsOf(), of = m.useAgentColours({ api }, () => rows)
-    effect(); await new Promise((r) => setTimeout(r, 0)); effect(); await new Promise((r) => setTimeout(r, 0)) // re-runs ask nothing twice
-    expect(asked.map((a) => a.dir).sort()).toEqual([PR, SM]) // the cached project is never asked; agent-less rows ask nothing
-    for (const a of asked) expect(a.headers).toEqual({ "x-opencode-no-load": "1" }) // never a loading request
-    const name = (r: native.NativeRow) => of(r)?.name ?? null
-    expect(name(rows[0])).toBe("blue")        // lead-opus, first in this window's cached coordination list
-    expect(name(rows[3])).toBe("#123456")     // maker-gpt's configured colour in search's own list, from the service without loading anything
-    expect(name(rows[4])).toBeNull()          // platform is not loaded on the service: plain, and it stays unloaded
-    expect(name(rows[1])).toBeNull()          // a subagent row
-    expect(name(rows[5])).toBeNull()          // no recorded agent
+    for (const ui of [{}, { agent: {} }, { agent: { color: "not a function" } }]) {
+      const asked: string[] = []
+      const api = { ui, location: { directory: "C:\\elsewhere" }, data: { location: { agent: { list: () => undefined } } }, client: { agent: { list: async (q: any) => { asked.push(q.location.directory); return { data: [] } } } } }
+      const h = colourHook(text, api), rows = rowsOf(), of = h.m.useAgentColours({ api }, () => rows)
+      await h.run()
+      expect(asked).toEqual([]) // no list is fetched for colours that cannot be resolved
+      for (const r of rows) expect(of(r)).toBeNull() // plain bold, the state before a list arrives
+    }
   }
   await check(code)
-  for (const [from, to] of [["c.api.data.location.agent.list(ref) ?? answers()", "c.api.data.location.agent.list() ?? answers()"],
-    ["{ headers: NO_LOAD, signal: AbortSignal.timeout(5_000) }", "{ signal: AbortSignal.timeout(5_000) }"],
-    ["if (!ref || !key || asked.has(key) ||", "if (!ref || !key ||"]] as const) {
+  for (const [from, to] of [["if (!accessorOf(c.api)) return", "if (false) return"], ['return typeof color === "function" ? color as AgentColour : null', "return color !== undefined ? color as AgentColour : null"]] as const) {
     if (code.split(from).length !== 2) throw new Error(`mutation not applied exactly once: ${from}`)
     let failure: unknown; try { await check(code.replace(from, to)) } catch (e) { failure = e }
     if (!(failure instanceof Error) || !/expect\(/.test(failure.message)) throw new Error(`mutation survived or failed outside an assertion: ${from}`)
   }
+  // The rule lives only in the host: no palette, step, hex conversion or mirrored resolver in the console's code (comments may name them).
+  const code_ = (t: string) => t.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "")
+  for (const file of ["v2/agents.ts", "core/session-v2.ts", "v2/rows.tsx", "v2/open.tsx"]) expect(code_(source(file))).not.toMatch(/categorical|fromHex|\bSTEP\b|agentColour/)
 })
 
-test("palette: Core's duplicate-free palette, so an agent's place wraps over distinct colours; one mutation killed", () => {
+test("useAgentColours through the host's ctx.ui.agent.color: the current location omits the list; another location passes its raw list (this window's cache or a no-load answer, hidden agents and all); a location the service has not loaded stays plain bold; six mutations killed", async () => {
   const code = source("v2/agents.ts")
-  const scale = (name: string) => ({ 200: { name, equals: (o: any) => o.name === name } })
-  const check = (text: string) => {
-    let effect: () => void = () => {}
-    const api = { theme: { categorical: ["blue", "purple", "green", "blue"].map(scale) }, data: { location: { agent: { list: () => [0, 1, 2, 3, 4].map((i) => ({ id: `a${i}` })) } } }, client: {} }
-    const m = compile(text.replace(/^import .*$/gm, "").replace(/^export /gm, ""), ["useAgentColours"], { RGBA: { fromHex: (h: string) => ({ name: h }) },
-      createMemo: (f: () => unknown) => f, createEffect: (f: () => void) => { effect = f }, createSignal: () => [() => new Map(), () => {}], agentColour: native.agentColour, fire() {} })
-    const row = { ...rowsOf()[0], node: { ...rowsOf()[0].node, session: { ...rowsOf()[0].node.session!, agent: "a4" } } }
-    expect(m.useAgentColours({ api }, () => [row])(row)?.name).toBe("purple") // 4 mod 3 distinct colours; with the duplicate kept it would be 4 mod 4 = blue
-    effect()
+  const IC = "C:\\work\\coordination", SM = "C:\\work\\search", PR = "C:\\work\\platform"
+  // search's raw server list, a hidden agent in it: the host, not the console, filters it.
+  const smRaw = [{ id: "compaction", hidden: true }, { id: "build" }, { id: "maker-gpt", color: "#123456" }]
+  const check = async (text: string, where: "cache" | "service") => {
+    const asked: { dir: string; headers: any }[] = [], calls: { id: string; agents: any }[] = []
+    const api = { location: { directory: IC }, // this window's current location: coordination
+      ui: { agent: { color: (id: string, agents?: any) => { calls.push({ id, agents }); return { name: `${id}@${agents === undefined ? "current" : agents === smRaw ? "SM" : "other"}` } } } },
+      data: { location: { agent: { list: (ref?: any) => where === "cache" && ref?.directory === SM ? smRaw : undefined } } },
+      client: { agent: { list: async (input: any, options: any) => {
+        asked.push({ dir: input.location.directory, headers: options?.headers ?? null })
+        if (options?.headers?.["x-opencode-no-load"] !== "1") return { data: [{ id: "loaded" }] } // without no-load the service would load it
+        if (input.location.directory !== SM) throw Object.assign(new Error("unloaded"), { status: 503 })
+        return { data: smRaw }
+      } } } }
+    const h = colourHook(text, api), rows = rowsOf(), of = h.m.useAgentColours({ api }, () => rows)
+    await h.run() // re-runs ask nothing twice
+    expect(asked.map((a) => a.dir).sort()).toEqual(where === "cache" ? [PR] : [PR, SM]) // never the current location, never a cached one, never agent-less rows
+    for (const a of asked) expect(a.headers).toEqual({ "x-opencode-no-load": "1" }) // never a loading request
+    const name = (r: native.NativeRow) => of(r)?.name ?? null
+    expect(name(rows[0])).toBe("lead-opus@current") // the current location: the host's own list
+    expect(name(rows[3])).toBe("maker-gpt@SM")      // search's own raw list
+    expect(calls.find((c) => c.id === "maker-gpt")!.agents).toBe(smRaw) // passed whole, the hidden agent included, unfiltered and uncopied
+    expect(name(rows[4])).toBeNull()                 // platform is not loaded on the service: plain bold, and it stays unloaded
+    expect(name(rows[1])).toBeNull()                 // a subagent row
+    expect(name(rows[5])).toBeNull()                 // no recorded agent
   }
-  check(code)
-  killed(check, code, ".filter((x, i, all) => all.findIndex((y) => y.equals(x)) === i)", "")
+  await check(code, "cache"); await check(code, "service")
+  for (const [from, to] of [["if (current(c.api, ref)) return color(agent)", "if (false) return color(agent)"], ["return list ? color(agent, list) : null", "return list ? color(agent) : null"],
+    ["c.api.data.location.agent.list(ref) ?? answers()", "c.api.data.location.agent.list() ?? answers()"], ["{ headers: NO_LOAD, signal: AbortSignal.timeout(5_000) }", "{ signal: AbortSignal.timeout(5_000) }"],
+    ["if (!ref || !key || asked.has(key) ||", "if (!ref || !key ||"], ["asked.has(key) || current(c.api, ref) ||", "asked.has(key) ||"]] as const) {
+    if (code.split(from).length !== 2) throw new Error(`mutation not applied exactly once: ${from}`)
+    let failure: unknown; try { await check(code.replace(from, to), "cache"); await check(code.replace(from, to), "service") } catch (e) { failure = e }
+    if (!(failure instanceof Error) || !/expect\(/.test(failure.message)) throw new Error(`mutation survived or failed outside an assertion: ${from}`)
+  }
 })
-hostTest("parity pin: Core's own agent colour rule and the session view's location are what agentColour and useAgentColours mirror", () => {
-  // If Core changes these, the console's colours may stop matching the conversation: re-mirror, then update this pin.
+
+hostTest("pin: the host this console is tested on has ctx.ui.agent.color, resolved by native local.agent.color with a caller-supplied list, and the session view still colours by the session's location", () => {
+  // Colours need an acf-opencode with the accessor. On an older one every row is plain bold (test above).
   const tui = hostPath("packages/tui/src")
+  expect(readFileSync(hostPath("packages/plugin/src/tui/context.ts"), "utf8")).toContain("color(id: string, agents?: readonly AgentInfo[]): RGBA")
+  expect(readFileSync(`${tui}/plugin/api.tsx`, "utf8")).toContain("color: (id, agents) => host.local.agent.color(id, agents),")
   const local = readFileSync(`${tui}/context/local.tsx`, "utf8"), view = readFileSync(`${tui}/routes/session/index.tsx`, "utf8")
-  for (const line of ["const visible = (list: readonly AgentInfo[]) => list.filter((agent) => !agent.hidden)", "const step = newDesigns() ? 400 : 200", "theme.categorical.map((scale) => scale[step]),",
-    "const index = list.findIndex((agent) => agent.id === id)", "if (index === -1) return colors()[0]", "if (agent?.color) return RGBA.fromHex(agent.color)", "return colors()[index % colors().length]"])
+  for (const line of ["color(id: string, catalog?: readonly AgentInfo[]) {", "const list = catalog === undefined ? visibleAgents() : visible(catalog)", "const step = newDesigns() ? 400 : 200"])
     expect(local).toContain(line)
   expect(view).toContain("const location = createMemo(() => session()?.location ?? currentLocation.ref)")
   expect(view).toContain("createEffect(() => currentLocation.set(location()))")
