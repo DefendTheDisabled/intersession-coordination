@@ -399,9 +399,10 @@ stop of this generation is waiting for Interlink's answer or ended with an unkno
 Otherwise it says why there are none. Open sessions shows
 the same when the service has no session rows. From the moment a stop is sent until Interlink
 answers, neither Stop server nor the commands are offered. After a stop whose outcome is unknown,
-the console offers neither again for that service. Details then gives the read-only check, when
-Interlink's receipt names the creating driver and the window has both Interlink roots, and in every
-case the advice to ask the agent that owns the test service, never a retry.
+the console offers neither again for that service. Do not retry; ask the agent that owns the test
+service to reconcile the result. If the console later classifies the same service as owned again,
+Details shows the read-only check, when Interlink's receipt names the creating driver and the
+window has both Interlink roots, with the same advice.
 
 On Windows, on the first accepting pass only, the console does not ask again when Interlink's
 report lists nothing but running sessions that the first confirmation counted, with no tracked
