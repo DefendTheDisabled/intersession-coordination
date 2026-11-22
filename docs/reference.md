@@ -59,7 +59,7 @@ When Git discovery can resolve the default root, the plugin creates a missing
 config file with that absolute root. Outside Git with no preseeded config, root
 discovery fails and that activation stays disabled apart from skill registration.
 The standalone CLI uses defaults when the file is missing but does not create
-it. Plugin diagnostics go to the host's standard error stream.
+it. Plugin diagnostics go to acf-opencode's standard error stream.
 
 For CLI invocations, root precedence is `--root`, nonempty absolute `ISC_ROOT`,
 the config's `root`, then `.isc` in the main Git repository's parent directory. Linked worktrees
@@ -80,8 +80,8 @@ absolute job path does not change which root the plugin scans for notices.
 
 An ISC identity is `<agent>@<originating-project>:<session-id>`. Use the real
 session ID from `OPENCODE_SESSION_ID` in your agent shell. `init`, `join`, `hold` and `reopen` require that full identity with
-`--uuid`; after joining, other identity-bearing commands can resolve the host's
-session environment or accept an explicit `--uuid`.
+`--uuid`; after joining, other identity-bearing commands can resolve the session from the
+environment acf-opencode gives the agent's shell, or accept an explicit `--uuid`.
 
 ## Posts, reading and notices
 
@@ -98,11 +98,11 @@ session environment or accept an explicit `--uuid`.
   set, if nonempty. `read --ids`, `--seq`, `--group` and `--no-advance` do not
   advance the cursor. `dismiss` records a skip through a sequence rather than
   claiming those posts were read.
-- The host stores ISC notices; ISC does not insert request-only notice text. An
+- acf-opencode stores ISC notices; ISC does not insert request-only notice text. An
   admission notice can precede a delivered prompt; a notice queued while a model
   request is being prepared first appears at a following eligible request,
   possibly after the next input. Notices do not wake idle sessions or advance
-  their cursors. Older notices remain snapshots in history unless the host removes
+  their cursors. Older notices remain snapshots in history unless acf-opencode removes
   them, and are not guaranteed to remain in the model's active context.
 - Leave when your participation ends. Close when the job is done; open edit or
   machine claims or a pending leftover-load warning prevent closure. A closed
@@ -129,7 +129,8 @@ nonempty `ISC_SESSION`, `OPENCODE_SESSION_ID` or `ICM_SESSION_ID`; agents must n
 clear those hints to impersonate the user. If an interrupted write has left the
 reserved user identity joined, `isc leave --job <project>/<job> --as-user` clears
 that participation; it does not retry the post.
-No coordination-console application is included in this package.
+The coordination console's message box makes the same post. See:
+[The coordination console](#the-coordination-console).
 
 ## Waking
 
@@ -143,14 +144,15 @@ back from one rule to the other, and never starts a service:
   service's registration. The file must name that process ID. A missing or relative
   `OPENCODE_SERVICE_FILE`, or a malformed PID, refuses before any file is read.
   acf-opencode sets the file on agent shells, a session's `!` shell and its HTTP shell
-  route; its persistent terminal panes carry neither variable and take the next rule.
+  route. acf-opencode's persistent terminal panes carry neither variable, so a command run in
+  one uses the registration in the caller's state folder, as a terminal does.
 - **Without it** (a terminal, script or console, including `--as-user` posts):
   `$XDG_STATE_HOME/opencode/service-local.json`, or
   `~/.local/state/opencode/service-local.json` when `XDG_STATE_HOME` is unset or
   empty; a relative `XDG_STATE_HOME` refuses. `OPENCODE_SERVICE_FILE` is ignored
   here, so a value inherited from an agent shell cannot redirect the post. A caller
   that has itself matched a service's registration to its process ID may pass that
-  file and that PID together, which then use the first rule.
+  file and that PID together; ISC then checks them as it does in an agent shell.
 
 ISC refuses a registration reached through a filesystem link, one that does not name
 a local loopback `http:` address, and a service whose `/api/info` does not report the
@@ -168,8 +170,9 @@ complete route, a running active member relies on its ordinary notice if notices
 are enabled, a running session that has left the job can receive a stored pointer,
 and ISC can request a turn in an idle or yielded top-level session. A nonrunning
 subagent is never started directly: ISC may store the pointer with a caller,
-request a turn at the root, or tell the sender to return to its waiting caller or
-use its existing Task instead. Inspect the per-addressee receipt; admission is not proof of reading
+request a turn at the root, or tell the sender to return to its waiting caller or,
+when the sender is that subagent's nearest running caller, to resume it through the sender's
+own Task tool call. Inspect the per-addressee receipt; admission is not proof of reading
 or action. ISC sends at most one pointer per addressee and reports one it cannot confirm as
 `admission unknown (message <id>): do not resend`. An uncertain admission is **not**
 permission to resend. Each lookup and each delivery has a time limit, but many slow
@@ -244,7 +247,7 @@ it, perhaps in another PID namespace on a shared root, or its extraction has sto
 remove it by hand only once no restore of the job is running and its extraction has ended. The single-step rename is about what
 readers can see, not durability against power loss. On Linux a rename can also
 replace an empty directory created at the job's path in the same instant, an accepted
-race. Restorers from ISC releases before staged restore still extract in place, so a
+race. ISC versions before 1.0.0 restore in place, without the hidden folder, so a
 root shared with them does not get this guarantee from their restores. Do not edit a closed job's plan behind
 the protocol. When automatic archiving is enabled, the plugin makes one pass per
 activation, not a continuous sweep; `isc archive` runs on demand and `--check`
@@ -280,10 +283,10 @@ before using it:
 |---|---|---|
 | Bun | The window's own runtime | Its executable is named `bun` |
 | ISC's command-line tool | This package's own `src/cli/isc.ts` | The same package, so the same ISC version |
-| The window's endpoint | How OpenCode reached its server: the one `--server <url>` an attach-only window was started with, or, in a default-mode window, the registration in its own state folder, which it connects through | A local loopback HTTP address. A remote `--server`, two of them, or `--standalone` binds the window to no home |
+| The window's endpoint | How acf-opencode reached its server: the one `--server <url>` an attach-only window was started with, or, in a default-mode window, the registration in its own state folder, which it connects through | A local loopback HTTP address. A remote `--server`, two of them, or `--standalone` binds the window to no home |
 | The window's service | The registration, `<state>/opencode/service-local.json`, that names that endpoint and the PID the window's server reports. `<state>` is tried in order: `XDG_STATE_HOME` (or `~/.local/state`); the `state` folder beside `XDG_CONFIG_HOME`; Interlink's viewer hint, `OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME`, in a viewer window it opened. A default-mode window takes only the first | A regular file, not redirected, naming the window's endpoint and the server's PID. The same PID at another endpoint is another service. The viewer hint counts only in an attach-only window, and only once Interlink, with the client bundled with this window's acf-opencode, classifies that home as a test service it owns, describing that same registration (its file, native ID and endpoint), and the registration is unchanged afterwards; until then none of that home's settings are read |
 | ISC's root and the console settings | `<home>/config/opencode/isc.jsonc`, where `<home>` holds that registration's `state` folder | A regular file inside that home by its real path. Missing, or without `root`: the console says `ISC has no root in <file>` and posts nothing |
-| Interlink's client | `console.interlinkV2`, else, when that setting is absent, the client bundled with the acf-opencode checkout the window runs from | A regular file with its `bunfig.toml` beside it. For a test service Interlink owns, a `console.interlinkV2` client must be the one that created it. Only a missing `isc.jsonc`, or one without `console.interlinkV2`, counts as absent. An invalid setting, or an `isc.jsonc` that exists but cannot be read (no permission, a parse error, a redirect, not an object), never falls back to the bundled client. Without a client, Interrupt session and Stop server are hidden and Details says why; Open sessions still lists the sessions |
+| Interlink's command-line client | `console.interlinkV2`, else, when that setting is absent, the client bundled with the acf-opencode checkout the window runs from | A regular file with its `bunfig.toml` beside it. For a test service Interlink owns, a `console.interlinkV2` client must be the one that created it. Only a missing `isc.jsonc`, or one without `console.interlinkV2`, counts as absent. An invalid setting, or an `isc.jsonc` that exists but cannot be read (no permission, a parse error, a redirect, not an object), never falls back to the bundled client. Without a client, Interrupt session and Stop server are hidden and Details says why; Open sessions still lists the sessions |
 
 The console reads the window's server through the client acf-opencode gives its plugins, taking it
 afresh at each call and keeping no copy, so a client that follows a reconnect is used as it is then.
@@ -306,7 +309,7 @@ failed read is reported as such, not as a refusal, and the service stays unknown
 Each effect, posts included, takes a fresh proof first: the registration still records the
 window's server and endpoint. A replacement service with another PID fails it; a successor with the
 same PID and registration is not distinguished. The endpoint's address means what it means on this
-machine, as it does for OpenCode itself.
+machine, as it does for acf-opencode itself.
 
 The console reads its binding at start and again whenever the window reconnects. Each reading that
 completes is a new binding: work started under an earlier one sends nothing more, and its results
@@ -355,10 +358,10 @@ console never guesses one. At the click, the service must still have the session
 |---|---|---|
 | Copy | The terminal's clipboard support and the desktop clipboard | The same |
 | Open a job's plan | Its default application | `xdg-open`, in an environment limited to the desktop's variables; not found, an error code and no answer yet are each reported |
-| OpenCode's load line | The service's process tree | The same, from `/proc` |
+| The load line (`OpenCode: CPU …`) | The service's process tree | The same, from `/proc` |
 | Open in new window | Windows Terminal running the launcher value | No item; Details shows the launcher's command to run in another terminal |
-| Interrupt session | Interlink's client | The same |
-| Stop server | Interlink-owned test services | The same, shown only while this window is the one client attached, with a second confirmation of the work in use (below) |
+| Interrupt session | Interlink's command-line client | The same |
+| Stop server | Interlink-owned test services | The same, shown only while this window is the one client attached, with a second confirmation of the work in use. See: [Stop server on Linux](#stop-server-on-linux) |
 
 ### Stop server on Linux
 
@@ -383,8 +386,8 @@ is sent until Interlink answers, neither Stop server nor the commands are offere
 whose outcome is unknown, the console offers neither again for that service: only the check, and
 the advice to ask the agent that owns the test service.
 
-On Windows the steps are as before: when Interlink's report lists only running sessions the first
-confirmation already counted, the console does not ask again. That first confirmation shows only
+On Windows, when Interlink's report lists only running sessions the first confirmation already
+counted, the console does not ask again. That first confirmation shows only
 how many sessions are running, not which; a report naming any other session is confirmed again.
 
 Only these answers from Interlink mean what they say: stopped; the in-use refusal that changed
