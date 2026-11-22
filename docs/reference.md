@@ -140,14 +140,16 @@ plugin never does. It reads which service to use from its environment, never fal
 back from one rule to the other, and never starts a service:
 
 - **With `ISC_HOST_PID`** (an agent shell, where ISC's plugin sets it): the file in
-  `OPENCODE_SERVICE_FILE`, which acf-opencode sets on agent shells to its own
-  service's registration. The file must name that process ID. A missing or relative
-  `OPENCODE_SERVICE_FILE`, or a malformed PID, refuses before any file is read.
-  acf-opencode sets the file on agent shells, a session's `!` shell and its HTTP shell
-  route. acf-opencode's persistent terminal panes carry neither variable, so a command run in
-  one uses the registration in the caller's state folder, as a terminal does.
-- **Without it** (a terminal, script or console, including `--as-user` posts):
-  `$XDG_STATE_HOME/opencode/service-local.json`, or
+  `OPENCODE_SERVICE_FILE`. acf-opencode, run as a registered managed service, sets it to
+  that registration on agent shells, a session's `!` shell and its HTTP shell route; a
+  service with no registration removes an inherited value. The file must name that
+  process ID. A missing or relative `OPENCODE_SERVICE_FILE`, or a malformed PID, refuses
+  before any file is read. acf-opencode's persistent terminal panes bypass both hooks but
+  can inherit either variable from the service's environment; with an inherited
+  `ISC_HOST_PID` cleared, a command run in one uses the registration in the caller's
+  state folder, as a terminal does.
+- **Without it** (a terminal, script or console, including `--as-user` posts; clear an
+  inherited `ISC_HOST_PID` first): `$XDG_STATE_HOME/opencode/service-local.json`, or
   `~/.local/state/opencode/service-local.json` when `XDG_STATE_HOME` is unset or
   empty; a relative `XDG_STATE_HOME` refuses. `OPENCODE_SERVICE_FILE` is ignored
   here, so a value inherited from an agent shell cannot redirect the post. A caller
@@ -247,8 +249,9 @@ it, perhaps in another PID namespace on a shared root, or its extraction has sto
 remove it by hand only once no restore of the job is running and its extraction has ended. The single-step rename is about what
 readers can see, not durability against power loss. On Linux a rename can also
 replace an empty directory created at the job's path in the same instant, an accepted
-race. ISC versions before 1.0.0 restore in place, without the hidden folder, so a
-root shared with them does not get this guarantee from their restores. Do not edit a closed job's plan behind
+race. Older ISC builds that extract directly into the job directory do not give this
+guarantee, so a root shared with them does not get it from their restores. Staged
+restore is included in the first public ISC release. Do not edit a closed job's plan behind
 the protocol. When automatic archiving is enabled, the plugin makes one pass per
 activation, not a continuous sweep; `isc archive` runs on demand and `--check`
 previews eligibility.
@@ -264,8 +267,10 @@ observations do not grant authority to stop or clean up another actor's work.
 
 ## The coordination console
 
-The console is the package's `./tui` export. acf-opencode's terminal interface loads it in every
-window whose service lists ISC's package directory in its `plugins`; it is not listed separately in
+The console is the package's `./tui` export. acf-opencode's terminal interface loads it in a
+window when ISC's package directory is an active entry in the plugin list for the window's default
+location and its `./tui` part resolves locally. Listing ISC in acf-opencode's home-wide
+configuration makes it active in every location. The console is not listed separately in
 `cli.json`. A `cli.json` `plugins` entry `"-acf.coordination-console"`, placed after the entries it
 follows, keeps it out of the windows without disabling ISC's plugin; a later explicit entry turns
 it back on.
@@ -357,19 +362,24 @@ console never guesses one. At the click, the service must still have the session
 | | Windows | Linux |
 |---|---|---|
 | Copy | The terminal's clipboard support and the desktop clipboard | The same |
-| Open a job's plan | Its default application | `xdg-open`, in an environment limited to the desktop's variables; not found, an error code and no answer yet are each reported |
+| Open a job's plan | Its default application | `xdg-open`, which needs a handler for the file's type, in an environment limited to the desktop's variables; not found, an error code and no answer yet are each reported |
 | The load line (`OpenCode: CPU …`) | The service's process tree | The same, from `/proc` |
-| Open in new window | Windows Terminal running the launcher value | No item; Details shows the launcher's command to run in another terminal |
+| Open in new window | Windows Terminal running a valid launcher value | No item; with a valid launcher value, Details shows the launcher's command to run in another terminal |
 | Interrupt session | Interlink's command-line client | The same |
-| Stop server | Interlink-owned test services | The same, shown only while this window is the one client attached, with a second confirmation of the work in use. See: [Stop server on Linux](#stop-server-on-linux) |
+| Stop server | Proved Interlink-owned test services | The same, only in an attach-only window whose fresh check shows its own event stream is the only one counted, with a second confirmation of the work in use. See: [Stop server on Linux](#stop-server-on-linux) |
 
 ### Stop server on Linux
 
-Stop server is offered only in a window started attach-only (`--server <url>`) while that window's
-own event stream is the only one the service counts: acf-opencode's server info reports the count
-and the streams' IDs, and the window reads its own stream's ID from its connection. A sample is
-used only if the window's ID is the same before and after the server's answer and the answer comes
-from the server that was classified. The count includes every subscription the server still holds:
+Stop server is offered only for a proved Interlink-owned test service, in a window started
+attach-only (`--server <url>`), while that window's own event stream is the only one the service
+counts: acf-opencode's server info reports the count and the streams' IDs, and the window reads its
+own stream's ID from its connection. An older acf-opencode that does not expose the window's own
+stream ID cannot offer it; with that accessor, a missing or malformed stream list leaves the window
+bound to no home at all. See:
+[What it reads, and how each is proved](#what-it-reads-and-how-each-is-proved).
+A sample is used only if the window's ID is the same before and after the server's answer and the
+answer comes from the server that was classified. The count is of event-stream subscriptions, not of
+every client or of the work on the service, and it includes every subscription the server still holds:
 a client that has gone away stays counted until the server notices; the 15-second heartbeat is how
 often it writes, not when a gone client is dropped. A sample is not refreshed when another client
 leaves, only by a new check, such as visiting Open sessions again; Details says when it was taken.
@@ -379,16 +389,23 @@ before a pass that accepts it, summarizing the report: how many sessions and oth
 and what could not be checked. The accepting request carries exactly the reported items. If the same
 report comes back unchanged, or after the last round, the console stops there without asking again.
 
-Otherwise Details gives the reason and, for an Interlink-owned test service, the commands to stop
-it from a terminal once every client is closed, with a read-only check to run if the result is
-unclear. Open sessions shows the same when the service has no session rows. From the moment a stop
-is sent until Interlink answers, neither Stop server nor the commands are offered. After a stop
-whose outcome is unknown, the console offers neither again for that service: only the check, and
-the advice to ask the agent that owns the test service.
+When the latest check has found that Stop server cannot be offered, Details gives the reason and
+the time of that check. It adds the commands to stop the service
+from a terminal, once every client is closed, with a read-only check to run if the result is
+unclear, only when all of these hold: the service is a proved Interlink-owned test service,
+Interlink's receipt names the driver that created it, the window has both Interlink roots, and no
+stop of this generation is waiting for Interlink's answer or ended with an unknown outcome.
+Otherwise it says why there are none. Open sessions shows
+the same when the service has no session rows. From the moment a stop is sent until Interlink
+answers, neither Stop server nor the commands are offered. After a stop whose outcome is unknown,
+the console offers neither again for that service: only the check, and the advice to ask the agent
+that owns the test service.
 
-On Windows, when Interlink's report lists only running sessions the first confirmation already
-counted, the console does not ask again. That first confirmation shows only
-how many sessions are running, not which; a report naming any other session is confirmed again.
+On Windows, on the first accepting pass only, the console does not ask again when Interlink's
+report lists nothing but running sessions that the first confirmation counted, with no viewers and
+no unchecked items. That first confirmation shows only how many sessions are running, not which;
+any other report is confirmed again. As on Linux, an unchanged repeat refusal, or the last round,
+ends without another confirmation.
 
 Only these answers from Interlink mean what they say: stopped; the in-use refusal that changed
 nothing; and one of Interlink's named refusals before it records any intent, given as a bare error

@@ -1,8 +1,8 @@
 # Vendored code
 
 `node_modules/fuzzysort/` is fuzzysort 3.1.0, the version acf-opencode pins, so the coordination console's job
-search ranks matches exactly as acf-opencode's own dialogs do. It is the only third-party code in ISC, and nothing
-installs it: ISC is installed by clone and needs no dependency install.
+filter applies the default matching and ranking rules of acf-opencode's selection dialog. It is ISC's only vendored
+third-party dependency, and nothing installs it: ISC is installed by clone and needs no dependency install.
 
 **Byte-exact; do not edit; replace whole to update.** Replace all four files together from the published package,
 update the digests in this file's table (See: [Source](#source)) and in `tests/tui/vendor.test.ts`, and update `THIRD_PARTY_NOTICES` at the repository root.
