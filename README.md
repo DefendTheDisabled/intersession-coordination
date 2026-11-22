@@ -347,8 +347,9 @@ for each release are under **Tested with** in its release notes; see the
 
 ## Requirements and compatibility
 
-- **acf-opencode, run from source as its managed service**, for everything ISC does. ISC's plugin
-  uses acf-opencode's stored notices and its native skill and shell hooks (See:
+- **acf-opencode, run from source as its managed service**, for full ISC integration. The
+  command-line tool alone can read and change jobs locally without it, but then sessions get no
+  notices. ISC's plugin uses acf-opencode's stored notices and its native skill and shell hooks (See:
   [Unread notices](#unread-notices)). Waking from an agent shell relies on the managed service's
   registration: acf-opencode sets `OPENCODE_SERVICE_FILE`, the path of that registration, on the
   service's shells, and ISC reads it to reach the service (See: [Waking](#waking)). **Tested with** in each ISC release's notes names
@@ -374,8 +375,9 @@ for each release are under **Tested with** in its release notes; see the
   valid `console.launcher` setting (See: step 6); on Linux there is no such item, and Details
   shows the launcher's command only when that setting is valid. Stop server on Linux needs
   acf-opencode's event-stream count, the stream IDs and the window's own stream ID, along with the
-  conditions in [The coordination console](#the-coordination-console). Where the button is absent,
-  Details says why, and gives terminal commands only in the cases the reference describes (See:
+  conditions in [The coordination console](#the-coordination-console). For an Interlink-owned
+  test service whose latest check refused the button, Details gives that check's reason; terminal
+  commands appear only in the cases the reference describes (See:
   [Stop server on Linux](docs/reference.md#stop-server-on-linux)).
 
 ISC is built for Windows and Linux. See **Tested with** in the
@@ -420,9 +422,10 @@ of third-party code, fuzzysort 3.1.0, vendored under `src/tui/vendor` (see
    acf-opencode's global configuration file, `opencode.json` or `opencode.jsonc` in its
    configuration directory (by default the same directory as `isc.jsonc`; acf-opencode's
    `acf-update status` prints it, and its `acf/config/opencode.example.jsonc` is the file to start
-   from). This home-wide file, not a project's own `opencode.json`, makes ISC active in every
-   project and location. A window loads the console when ISC is active for the window's default
-   location and the package's `./tui` part resolves locally, unless its `cli.json` opts out with
+   from). This home-wide file, not a project's own `opencode.json`, supplies the entry to every
+   project and location by default; a location's own configuration can still remove it, and a
+   load can fail. A window loads the console when ISC is active for the window's default location
+   and the package's `./tui` part resolves locally, unless its `cli.json` opts out with
    `"-acf.coordination-console"`. Merge this entry with the plugins you already use:
 
    ```jsonc

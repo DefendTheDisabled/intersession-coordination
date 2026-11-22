@@ -148,8 +148,8 @@ back from one rule to the other, and never starts a service:
   can inherit either variable from the service's environment; with an inherited
   `ISC_HOST_PID` cleared, a command run in one uses the registration in the caller's
   state folder, as a terminal does.
-- **Without it** (a terminal, script or console, including `--as-user` posts; clear an
-  inherited `ISC_HOST_PID` first): `$XDG_STATE_HOME/opencode/service-local.json`, or
+- **Without `ISC_HOST_PID`** (a terminal, script or console, including `--as-user` posts;
+  clear an inherited `ISC_HOST_PID` first): `$XDG_STATE_HOME/opencode/service-local.json`, or
   `~/.local/state/opencode/service-local.json` when `XDG_STATE_HOME` is unset or
   empty; a relative `XDG_STATE_HOME` refuses. `OPENCODE_SERVICE_FILE` is ignored
   here, so a value inherited from an agent shell cannot redirect the post. A caller
@@ -270,7 +270,8 @@ observations do not grant authority to stop or clean up another actor's work.
 The console is the package's `./tui` export. acf-opencode's terminal interface loads it in a
 window when ISC's package directory is an active entry in the plugin list for the window's default
 location and its `./tui` part resolves locally. Listing ISC in acf-opencode's home-wide
-configuration makes it active in every location. The console is not listed separately in
+configuration supplies the entry to every location by default; a location's own configuration can
+still remove it, and a load can fail. The console is not listed separately in
 `cli.json`. A `cli.json` `plugins` entry `"-acf.coordination-console"`, placed after the entries it
 follows, keeps it out of the windows without disabling ISC's plugin; a later explicit entry turns
 it back on.
@@ -389,8 +390,8 @@ before a pass that accepts it, summarizing the report: how many sessions and oth
 and what could not be checked. The accepting request carries exactly the reported items. If the same
 report comes back unchanged, or after the last round, the console stops there without asking again.
 
-When the latest check has found that Stop server cannot be offered, Details gives the reason and
-the time of that check. It adds the commands to stop the service
+For an Interlink-owned test service whose latest check has found that Stop server cannot be
+offered, Details gives the reason and the time of that check. It adds the commands to stop the service
 from a terminal, once every client is closed, with a read-only check to run if the result is
 unclear, only when all of these hold: the service is a proved Interlink-owned test service,
 Interlink's receipt names the driver that created it, the window has both Interlink roots, and no
@@ -398,14 +399,15 @@ stop of this generation is waiting for Interlink's answer or ended with an unkno
 Otherwise it says why there are none. Open sessions shows
 the same when the service has no session rows. From the moment a stop is sent until Interlink
 answers, neither Stop server nor the commands are offered. After a stop whose outcome is unknown,
-the console offers neither again for that service: only the check, and the advice to ask the agent
-that owns the test service.
+the console offers neither again for that service. Details then gives the read-only check, when
+Interlink's receipt names the creating driver and the window has both Interlink roots, and in every
+case the advice to ask the agent that owns the test service, never a retry.
 
 On Windows, on the first accepting pass only, the console does not ask again when Interlink's
-report lists nothing but running sessions that the first confirmation counted, with no viewers and
-no unchecked items. That first confirmation shows only how many sessions are running, not which;
-any other report is confirmed again. As on Linux, an unchanged repeat refusal, or the last round,
-ends without another confirmation.
+report lists nothing but running sessions that the first confirmation counted, with no tracked
+client dependencies, such as Interlink's viewers, and no unchecked items. That first confirmation
+shows only how many sessions are running, not which; any other report is confirmed again. As on
+Linux, an unchanged repeat refusal, or the last round, ends without another confirmation.
 
 Only these answers from Interlink mean what they say: stopped; the in-use refusal that changed
 nothing; and one of Interlink's named refusals before it records any intent, given as a bare error
