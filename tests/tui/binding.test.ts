@@ -227,7 +227,7 @@ describe("the Interlink client", () => {
     const dangling = { ...files, real: (p: string) => resolve(p) === named ? null : files.real(p) }
     expect((selectClient(settings({ kind: "named", driver: named, legacy: false }), bundle, dangling) as { missing: string }).missing).toBe(`Interlink's command-line client was not found at ${named}`)
     // bunfig.toml chooses what Bun loads first: it must be the regular file beside the driver's real path, not a link.
-    const linkedConfig = fake({ [real]: "", [bunfig]: "", [named]: "" }, { moved: { [named]: real, [bunfig]: resolve("/elsewhere/bunfig.toml") } })
+    const linkedConfig = fake({ [real]: "", [bunfig]: "", [named]: "", [resolve("/elsewhere/bunfig.toml")]: "" }, { moved: { [named]: real, [bunfig]: resolve("/elsewhere/bunfig.toml") } })
     expect((selectClient(settings({ kind: "named", driver: named, legacy: false }), bundle, linkedConfig) as { missing: string }).missing).toBe(`Interlink's bunfig.toml was not found beside ${real}`)
     expect((selectClient(settings({ kind: "named", driver: named, legacy: false }), bundle, fake({ [real]: "", [bunfig]: "", [named]: "" }, { moved: { [named]: real }, other: [bunfig] })) as { missing: string }).missing).toContain("bunfig.toml was not found")
     const toFolder = fake({ [join(real, "x")]: "", [named]: "" }, { moved: { [named]: real } })
