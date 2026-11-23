@@ -296,7 +296,9 @@ observed state, so an agent can judge what it would wait behind; it does not cha
 `isc wait --timeout <minutes>` waits for the turn; it can also exit without granting it, for
 example on timeout, if the claim was released, or if it observes that the process that started it
 has exited, in which case it does not record the turn as started and reports what it found of the
-claim. When a command moves another session's claim to
+claim: it exits `LOCKED` (4) when the claim was open and unstarted or could not be checked, `NOT_FOUND`
+(3) when its own claim was released, and 0 when the claim had already started. When a command moves
+another session's claim to
 the front, it may tell the new holder with a pointer, routed as a wake's would be; this is best
 effort, and many such commands send none ([Waking](docs/reference.md#waking) gives when). Neither
 that pointer nor a notice grants the turn: only a successful `isc wait` confirms it, recording that
@@ -676,7 +678,7 @@ does not create a global binary.
 | Work | Commands |
 |---|---|
 | Create or resume participation | `init` (create a job and join it), `join`, `leave`, `reopen` (resume a closed or archived job other than the machine queue's) |
-| Post and retrieve | `write`, `list`, `read`, `dismiss`, `watch` (follow new events as they arrive, as in a terminal, until the job is no longer live or `watch` observes that the process that started it has exited; `watch --keep-running` does not stop for that exit, for a reader detached on purpose, such as `nohup isc watch --job <job> --keep-running > watch.log &`) |
+| Post and retrieve | `write`, `list`, `read`, `dismiss`, `watch` (follow new events as they arrive, as in a terminal, until the job is no longer live or `watch` observes that the process that started it has exited; `watch --keep-running` does not stop for that exit, for a reader detached on purpose, such as `nohup bun run /absolute/path/intersession-coordination/src/cli/isc.ts watch --job <job> --keep-running > watch.log &`, since no `isc` command is installed on the path) |
 | Inspect and finish | `status` (jobs and their members), `view` (plan and log as markdown), `close`, `archive`, `restore` (extract an archived job without reopening it) |
 | Coordinate markdown edits | `edit`, `edit-done` |
 | Coordinate whole-machine work | `hold`, `wait`, `release`, `queue` (show the queue) |

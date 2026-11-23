@@ -260,7 +260,8 @@ Machine-readable `--json` output is available where a command's help lists it. T
 Exit codes are **0** success, **1** internal failure, **2** usage, **3** not found, **4** locked
 and **5** validation. **Locked** means something another actor holds blocks the command: another
 session's edit claim on the file, the job's append lock held by another ISC process, a queue claim
-still waiting when `wait` times out, or a pending leftover-load warning that blocks closing the
+still waiting when `wait` times out or when `wait` ends because the process that started it has
+exited, or a pending leftover-load warning that blocks closing the
 queue job. **Validation** means an input value, or the command's precondition against the job's
 current state, is not acceptable: for example a malformed identity, a limit exceeded, a closed job
 or an addressee that has not joined. Errors go to standard error as `isc: <SYMBOL>: <message>`.
