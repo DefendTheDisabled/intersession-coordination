@@ -433,8 +433,9 @@ apart:
   shown under: under a newer one, such an item sends nothing. The other console settings take
   effect at the next reconnect.
 
-Only a binding to the same registration and root, with no refused check since the last one, leaves
-open job pages and their reads as they were; it still makes earlier service items stale. Open, Copy
+A binding whose ISC root is unchanged, whether to the same registration or another, leaves open job
+pages and their reads as they were, unless it completes after a refused check; it still makes
+earlier service items stale. Open, Copy
 and Details are not tied to either: they keep working. A rebind does not cancel an action whose
 command has already started; it is not promised to finish or to show a result. If a post's outcome
 is uncertain, check the job in the root the post was made under before posting again, rather than
@@ -498,8 +499,9 @@ These are the console's own checks, chosen for how Windows Terminal and `cmd.exe
 line; they are not a statement about every version of either. An unset or malformed value hides
 the item; the console never guesses one. At the click, the service must still have the session.
 On Linux there is no item. When the setting is a list that starts with its program and holds
-`{folder}` and `{session}` once each as whole arguments, and the session's ID is known, Details
-shows the command, quoted for a POSIX shell, for you to run in another terminal. None of the
+`{folder}` and `{session}` once each as whole arguments, the session's ID is known, and Details
+can read the session's information, including its folder, Details shows the command, quoted for a
+POSIX shell, for you to run in another terminal. None of the
 Windows checks in the list above applies to it, and the console does not check that it will open
 anything.
 

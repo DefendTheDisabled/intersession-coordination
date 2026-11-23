@@ -710,9 +710,12 @@ accident, and the two are handled differently:
 - **Keep a value you set on purpose.** A nonempty absolute `ISC_ROOT` deliberately chooses the
   root ahead of `isc.jsonc` (reference: [Configuration](docs/reference.md#configuration)), and an
   `OPENCODE_SERVICE_FILE` set together with the matching `ISC_HOST_PID` deliberately chooses the
-  service (reference: [Waking](docs/reference.md#waking)). Clearing either would send the next
-  command to another root or service, possibly a live one. Before changing a job, check that the
-  root is the one you mean.
+  service (reference: [Waking](docs/reference.md#waking)). Clearing a deliberate `ISC_ROOT` makes
+  the next command use the next root source, `isc.jsonc`'s `root` or else the Git default, which
+  may or may not be the same root. Clearing only `OPENCODE_SERVICE_FILE` while `ISC_HOST_PID`
+  stays set makes ISC refuse the service lookup, so wakes are not delivered; clearing
+  `ISC_HOST_PID` makes ISC use the registration in your state folder instead, which may be a
+  different service. Before changing a job, check that the root is the one you mean.
 - **Clear a value inherited by accident**, there, before running ISC. An inherited `ISC_ROOT`
   would choose a root you did not pick, an inherited `ISC_SESSION` or `OPENCODE_SESSION_ID` would
   make commands act as that session, and an inherited `ISC_HOST_PID` would send wakes through the
