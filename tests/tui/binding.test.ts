@@ -29,12 +29,13 @@ const register = (base: string, pid: number, id = "native_a", url = URL_A) => wr
 const DEFAULT = (base: string) => ({ mode: "default" as const, file: join(base, "opencode", "service-local.json") })
 const ATTACH = (url = URL_A) => ({ mode: "attach" as const, url })
 /** Real files, with every read recorded. */
-const spied = () => { const reads: string[] = []; const f: Files = { kind: realFiles.kind, real: realFiles.real, read: (p) => { reads.push(resolve(p)); return realFiles.read(p) } }; return { f, reads } }
-/** A fake home layout: paths map to file text; `links` names paths that are not regular files; `moved` maps a path to another real path. */
+const spied = () => { const reads: string[] = []; const f: Files = { kind: realFiles.kind, link: realFiles.link, real: realFiles.real, read: (p) => { reads.push(resolve(p)); return realFiles.read(p) } }; return { f, reads } }
+/** A fake home layout: paths map to file text; `other` names paths that are not regular files; `moved` maps a path to another real path, as a link there would. */
 const fake = (given: Record<string, string>, opts: { other?: string[]; moved?: Record<string, string> } = {}): Files => {
   const r = (p: string) => resolve(p), texts = Object.fromEntries(Object.entries(given).map(([k, v]) => [r(k), v])), other = (opts.other ?? []).map(r), moved = Object.fromEntries(Object.entries(opts.moved ?? {}).map(([k, v]) => [r(k), r(v)]))
   const folder = (p: string) => Object.keys(texts).some((k) => k.startsWith(`${r(p)}${sep}`))
   return { kind: (p) => other.includes(r(p)) ? "other" : r(p) in texts ? "file" : folder(p) ? "other" : null,
+    link: (p) => r(p) in moved ? true : other.includes(r(p)) || r(p) in texts || folder(p) ? false : null,
     real: (p) => moved[r(p)] ?? (r(p) in texts || folder(p) ? r(p) : null), read: (p) => texts[r(p)] ?? null }
 }
 
@@ -246,11 +247,37 @@ describe("the home's ISC settings", () => {
     expect(within(resolve("/x/Home/f"), resolve("/x/home"))).toBe(false)
     // The scope given in another spelling of a folder that ignores case: its real path is the one on disk, and the settings inside it are read.
     const F = resolve("/x/home/config/opencode/isc.jsonc"), onDisk = resolve("/x/Home/config/opencode/isc.jsonc"), own = JSON.stringify({ root: resolve("/isc") })
-    const folding: Files = { kind: (p) => resolve(p) === F || resolve(p) === onDisk ? "file" : null, real: (p) => resolve(p).replace(resolve("/x/home"), resolve("/x/Home")), read: (p) => resolve(p) === onDisk ? own : null }
+    const folding: Files = { kind: (p) => resolve(p) === F || resolve(p) === onDisk ? "file" : null, link: () => false, real: (p) => resolve(p).replace(resolve("/x/home"), resolve("/x/Home")), read: (p) => resolve(p) === onDisk ? own : null }
     expect(readHomeSettings(resolve("/x/home"), folding, { file: F, scope: resolve("/x/home"), configHome: dirname(dirname(F)), missing: "none" }).root).toBe(resolve("/isc"))
     // A link out to a sibling folder whose name differs only in case: outside the home.
     const sibling = resolve("/x/HOME/isc.jsonc"), apart = fake({ [F]: own, [sibling]: own }, { moved: { [F]: sibling } })
     expect(readHomeSettings(resolve("/x/home"), apart, { file: F, scope: resolve("/x/home"), configHome: dirname(dirname(F)), missing: "none" }).rootMissing).toContain("is not inside the home")
+  })
+  test("without the server's folder report, the settings beside the registration are read only when no folder on its path is a link: another spelling of a folder that ignores case is none; a link to a folder whose name differs only in case is one", () => {
+    const own = JSON.stringify({ root: resolve("/isc") }), alias = { file: resolve("/x/home/state/opencode/service-local.json"), home: resolve("/x/home") }
+    // Another spelling: /x/home is /x/Home on disk, and nothing on the way is a link.
+    const onDisk = (p: string) => resolve(p).replace(resolve("/x/home"), resolve("/x/Home"))
+    const spelled = [resolve("/x/Home/state/opencode/service-local.json"), resolve("/x/Home/config/opencode/isc.jsonc")]
+    const ignoring: Files = { kind: (p) => spelled.includes(onDisk(p)) ? "file" : null, link: () => false, real: onDisk, read: (p) => onDisk(p) === spelled[1] ? own : null }
+    const where = settingsLocation(alias, undefined, ignoring)
+    if ("refused" in where) throw new Error(where.refused)
+    expect(readHomeSettings(alias.home, ignoring, where).root).toBe(resolve("/isc"))
+    // /x/home/state is a link to /x/HOME/state, another home whose name differs only in case: the service there is
+    // HOME's, so /x/home's own regular settings beside the link are not read, and the reason names the link.
+    const linkAt = resolve("/x/home/state"), through = (p: string) => resolve(p).replace(linkAt, resolve("/x/HOME/state"))
+    const present = [resolve("/x/HOME/state/opencode/service-local.json"), resolve("/x/home/config/opencode/isc.jsonc")]
+    const junction: Files = { kind: (p) => present.includes(through(p)) ? "file" : null, link: (p) => resolve(p) === linkAt, real: through, read: (p) => through(p) === present[1] ? JSON.stringify({ root: resolve("/wrong") }) : null }
+    expect(settingsLocation(alias, undefined, junction)).toEqual({ refused: `${alias.file} is redirected: ${linkAt} is a link, and this acf-opencode does not report where its service's settings are, so the settings beside it cannot be shown to be this service's` })
+    // A component that cannot be examined is not taken as no link.
+    expect(regularFile(alias.file, { ...ignoring, link: (p) => resolve(p) === resolve("/x/home/state") ? "unreadable" : false })).toBe(`${alias.file} could not be examined at ${resolve("/x/home/state")}`)
+  })
+  test.skipIf(!caseSensitiveFolder)("on a real Windows folder that tells case apart, a junction from home's state folder to HOME's is a link, so home's settings beside it are not read; the plain folder binds its own", () => {
+    const parent = join(caseSensitiveFolder!, `p${n++}`), lower = join(parent, "home"), upper = join(parent, "HOME")
+    register(join(upper, "state"), 4242); write(join(lower, "config", "opencode", "isc.jsonc"), JSON.stringify({ root: resolve(tmp, "wrong") }))
+    symlinkSync(join(upper, "state"), join(lower, "state"), "junction")
+    const file = join(lower, "state", "opencode", "service-local.json")
+    expect((settingsLocation({ file, home: lower }, undefined, realFiles) as { refused: string }).refused).toStartWith(`${file} is redirected: ${join(lower, "state")} is a link`)
+    expect(settingsLocation({ file: join(upper, "state", "opencode", "service-local.json"), home: upper }, undefined, realFiles)).toMatchObject({ scope: upper })
   })
   test("each ISC command is given the real file's own folder only when the exact name it opens there resolves to that same file: an ordinary case alias does; a case-distinct pair falls back to the name checked", () => {
     const H = resolve("/sh"), F = join(H, "config", "opencode", "isc.jsonc"), target = join(H, "alt", "OpenCode", "isc.jsonc"), lower = join(H, "alt", "opencode", "isc.jsonc")
@@ -378,7 +405,7 @@ describe("binding, in order", () => {
     const bSettings = write(join(b, "config", "opencode", "isc.jsonc"), JSON.stringify({ root: resolve(tmp, "b-root") }))
     const older = spied(), r = await bindHome(api(4242), undefined, { files: older.f, env: { XDG_STATE_HOME: alias }, argv: PLAIN }) as HomeBinding
     expect(r.registration).toMatchObject({ base: alias, pid: 4242 })
-    expect(r.settings.root).toBeNull(); expect(r.settings.rootMissing).toContain("is reached through a link, and this acf-opencode does not report where its service's settings are")
+    expect(r.settings.root).toBeNull(); expect(r.settings.rootMissing).toContain(`is redirected: ${alias} is a link, and this acf-opencode does not report where its service's settings are`)
     expect(r.settings.client.kind).toBe("unknown"); expect(older.reads).not.toContain(resolve(bSettings))
     const newer = spied(), n = await bindHome(reporting(4242, join(a.h, "config", "opencode")), undefined, { files: newer.f, env: { XDG_STATE_HOME: alias }, argv: PLAIN }) as HomeBinding
     expect(n.settings.root).toBe(resolve(tmp, "a-root")); expect(newer.reads).not.toContain(resolve(bSettings))

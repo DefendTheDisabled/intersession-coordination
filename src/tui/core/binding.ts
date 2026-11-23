@@ -18,23 +18,26 @@
  */
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path"
 import { stripJsonc } from "../../core/config.ts"
 import { loopbackHost } from "../../core/service-location.ts"
 
-/** The three reads binding needs, injectable for tests. `real` and `read` answer null when the path is missing or unreadable. */
+/** The reads binding needs, injectable for tests. `real` and `read` answer null when the path is missing or unreadable. */
 export type Files = {
   /**
    * `"file"` for a regular file, `"other"` for anything else (a link, a folder), `"unreadable"` when it cannot be
    * examined (no permission, for example), null only when it does not exist. Not followed.
    */
   kind(path: string): "file" | "other" | "unreadable" | null
+  /** Whether the path itself is a symbolic link or, on Windows, a junction; `"unreadable"` or null as for `kind`. Not followed. */
+  link(path: string): boolean | "unreadable" | null
   real(path: string): string | null
   read(path: string): string | null
 }
 const missing = (e: unknown) => { const code = (e as { code?: unknown } | null)?.code; return code === "ENOENT" || code === "ENOTDIR" }
 export const realFiles: Files = {
   kind: (path) => { try { const s = lstatSync(path); return s.isFile() && !s.isSymbolicLink() ? "file" : "other" } catch (e) { return missing(e) ? null : "unreadable" } },
+  link: (path) => { try { return lstatSync(path).isSymbolicLink() } catch (e) { return missing(e) ? null : "unreadable" } },
   real: (path) => { try { return realpathSync.native(path) } catch { return null } },
   read: (path) => { try { return readFileSync(path, "utf8") } catch { return null } },
 }
@@ -54,14 +57,24 @@ export const within = (p: string, dir: string) => {
   return outer.length <= inner.length && outer.every((part, i) => part === inner[i])
 }
 
-/** A regular file that is not a link and whose real path is its own: no redirected folder on the way either. */
+/**
+ * A regular file reached through no link: neither it nor any folder on its path is a symbolic link or junction.
+ * Each component is examined itself, never by comparing the path's spelling with its real path: another spelling of
+ * a folder whose names ignore case is no link, while a link to a folder whose name differs only in case is one.
+ */
 export function regularFile(path: string, files: Files): string | null {
   const kind = files.kind(path)
   if (kind === null) return `${path} was not found`
   if (kind === "unreadable") return `${path} could not be examined`
   if (kind !== "file") return `${path} is not a regular file`
-  const real = files.real(path)
-  if (real === null || !samePath(real, path)) return `${path} is redirected`
+  // From below the root (a drive, `/`, or a `\\server\share` share) down to the file itself.
+  const full = resolve(path), root = parse(full).root, names = full.slice(root.length).split(sep).filter(Boolean)
+  for (let i = 1; i <= names.length; i++) {
+    const step = join(root, ...names.slice(0, i))
+    const linked = files.link(step)
+    if (linked === true) return `${path} is redirected: ${step} is a link`
+    if (linked !== false) return `${path} could not be examined at ${step}`
+  }
   return null
 }
 
@@ -241,7 +254,8 @@ export function settingsLocation(registration: Pick<Registration, "file" | "home
     const folder = resolve(config), file = join(folder, "isc.jsonc"), configHome = dirname(folder)
     return { file, scope: sharedHome(folder, paths!.state, registration, files) ?? configHome, configHome, missing: `no ISC settings at ${file}, in the config folder this service reports` }
   }
-  if (regularFile(registration.file, files)) return { refused: `${registration.file} is reached through a link, and this acf-opencode does not report where its service's settings are, so the settings beside it cannot be shown to be this service's` }
+  const linked = regularFile(registration.file, files)
+  if (linked) return { refused: `${linked}, and this acf-opencode does not report where its service's settings are, so the settings beside it cannot be shown to be this service's` }
   return siblingSettings(registration.home)
 }
 

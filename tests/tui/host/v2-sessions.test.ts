@@ -888,7 +888,7 @@ test("the same registration with settings that could not be read this time: no r
 test("the same registration whose settings file is missing this time: no root and no ISC command until a bind reads them again, as for unreadable settings; then the root returns and its command runs; two mutations killed", async () => {
   const missing = (key: string) => reg(key, null, { settings: { file: PROOF.file, root: null, rootMissing: `no ISC settings at ${PROOF.file}`, launcher: "L1" } })
   // Each command's own settings check reads these stand-ins: the proved file is still there and still itself.
-  const files = { kind: () => "file" as const, real: (p: string) => p, read: () => "{}" }
+  const files = { kind: () => "file" as const, link: () => false, real: (p: string) => p, read: () => "{}" }
   const check = async (text: string) => {
     const x = presenceFixture(text); await x.bindTo(reg("A", "/rA"))
     const started: unknown[] = [], spawner = ((...args: unknown[]) => { started.push(args); throw new Error("not started in this test") }) as never
