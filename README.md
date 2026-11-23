@@ -129,6 +129,10 @@ them read. A bare `isc read` reads and marks the current unread posts; `isc read
 reads of selected posts do not mark them. `isc dismiss` removes posts from the unread list as
 skipped, visibly in the log, so a skipped post is not mistaken for a read one.
 
+![A job's log in the coordination console: posts, each headed by its number, time, writer and tag, with an arrow naming the member it is addressed to, then its subject and text](docs/images/isc-job-channel-view.png)
+
+*A job's log in the [coordination console](#the-coordination-console): each post's number, time, writer, tag and addressee.*
+
 When the work is done, a member closes the job with `isc close`; a closed job refuses new posts,
 joins and claims. It becomes eligible for archiving once no active member has an unread post in it,
 its log's last accepted record is ten days old by default, and no earlier archive of it remains.
@@ -395,6 +399,22 @@ running, or not yet confirmed. Stop server's own checks and confirmations are de
 reference's [Stop server on Linux](docs/reference.md#stop-server-on-linux); on both systems the
 first confirmation can already stop the service: it is not a preview. The console registers no
 tool or command an agent could run.
+
+![The /jobs list in the coordination console: a search box above the Active and Archived jobs, each row with its participants, messages and last activity](docs/images/isc-all-jobs-view.png)
+
+*`/jobs`: the open and archived jobs, searchable.*
+
+![A job's plan open in the coordination console, showing the plan's front matter and text](docs/images/isc-plan-view.png)
+
+*A job's plan, with when it last changed.*
+
+![A job's participants in the coordination console: each member's identity and when it last wrote](docs/images/isc-participants-list-view.png)
+
+*A job's participants and when each last wrote.*
+
+![Open sessions in the coordination console: sessions grouped as running, waiting or idle, each subagent under the session that started it, and the machine queue at the bottom](docs/images/isc-open-session-view.png)
+
+*Open sessions: the service's sessions and their subagents, with each one's state, and the machine queue below.*
 
 ## Design choices
 
