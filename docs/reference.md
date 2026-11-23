@@ -150,8 +150,8 @@ Use `--job <id>` for a job in the current repository's project namespace,
 `--job <project>/<id>` for another namespace, or an absolute job-directory path. The current
 repository's namespace is its main checkout's folder name, used exactly: a name outside the
 project-name form (ASCII letters, digits, `.`, `_` and `-`, starting with a letter, digit or `_`,
-up to 128 characters, so that it names the same folder on every system), such as `Team Tools` or
-`日本語`, refuses a bare `--job <id>` with that reason, and ISC does not rewrite it. Give such a repository's jobs a full `<project>/<id>` address. Two names are
+up to 128 characters), such as `Team Tools` or `日本語`, refuses a bare `--job <id>` with that
+reason, and ISC does not rewrite it. Give such a repository's jobs a full `<project>/<id>` address. Two names are
 separate: the `<project>` in a job's address is the job's namespace, the folder its files live
 in, and any session can work in any namespace; the project in an identity (`<agent>@<project>:<session>`)
 is a label for the caller, its originating project, which ISC does not compare with the job's
@@ -206,15 +206,17 @@ copy's service would be routed among the copy's sessions, not the original's.
   acf-opencode removes them, and are not guaranteed to remain in the model's active context.
 - acf-opencode does not store a notice it already holds. A notice is identified by everything it
   announces (every unread post and any queue update) together with the conversation's latest
-  compaction. After a compaction, or after acf-opencode removes the earlier notice from the history
-  (for example when an undo is committed), the same content can be announced again in a new
-  notice; otherwise an unchanged set is not announced twice. This is not a promise of a notice at
+  compaction, when the plugin can read it; if that read fails, the plugin uses the identity without
+  a compaction, which can differ from the one already stored. After a compaction, or after
+  acf-opencode removes the earlier notice from the history (for example when an undo is
+  committed), the same content can be announced again in a new notice; otherwise an unchanged set
+  is normally not announced twice. This is not a promise of a notice at
   every request: a notice appears only when the plugin finds unread posts or a queue update.
 - Leave when your participation ends. Close when the job is done; open edit or
   machine claims or a pending leftover-load warning prevent closure. A closed job refuses new
   posts, joins and claims, including edit claims: to change a closed job's plan, reopen it
-  first. Its active members can still read, dismiss and leave, and a member that has left can
-  still inspect it without marking anything read. A closed ordinary job can be reopened, but a
+  first. While the closed job is live (not archived), its active members can still read, dismiss
+  and leave, and a member that has left can still inspect it without marking anything read. A closed ordinary job can be reopened, but a
   numbered machine-queue job cannot.
 
 ### When a notice reaches a session
@@ -225,8 +227,9 @@ in the [machine queue](#the-machine-queue). It can add a notice at two points:
 - **When a prompt is prepared.** When acf-opencode prepares a prompt for the session (from the
   user, or for a subagent from the session that started it), the plugin can attach a notice to it,
   so the turn's first model request can see it once the prompt is delivered.
-- **During a turn.** The plugin looks again each time acf-opencode prepares a later model request
-  in the turn. Anything new it finds then is queued, not added to the request being prepared: it
+- **During a turn.** The plugin looks again each time acf-opencode prepares a model request in the
+  turn, the first included. Anything new it finds then is queued, not added to the request being
+  prepared: it
   can appear at a later model request in the turn, or, if the turn ends first, with the session's
   next prompt. acf-opencode can also drop a queued notice it no longer needs, for example one
   already stored.
@@ -375,18 +378,19 @@ Then:
   task and its answer. ISC looks up the chain of sessions above the subagent for the nearest one
   that is running or waiting on a subagent, and stores the pointer there, telling that session
   that its subagent has a post. If every session above is idle with nothing running below it, ISC
-  gives the pointer to the top-level session and asks the service to resume it. If ISC cannot read
-  the state of a session on the way, it sends nothing for that addressee (`not delivered`) rather
-  than skip that session. The session that receives the pointer can resume the subagent or answer
-  for it.
-- **For an idle subagent, two cases end with advice instead of a pointer.** If the sender is
-  itself that nearest running session, the report tells it to resume the subagent through its own
-  Task tool call. If the addressed subagent is one of the sessions above the sender, it is waiting
-  on the sender's own work, so the report tells the sender to return or checkpoint: to finish its
-  task, or return an interim result it can be resumed from, so that the session above runs and
-  reads the post.
+  gives the pointer to the top-level session. Whenever the session that receives the pointer is
+  the top-level one, as the nearest such session or as that fallback, ISC also asks the service to
+  resume it. If ISC cannot read the state of a session on the way, it sends nothing for that
+  addressee (`not delivered`) rather than skip that session. The session that receives the pointer
+  can resume the subagent or answer for it.
+- **For an idle subagent, two cases end with advice instead of a pointer.** If the session that
+  would receive the pointer is the sender itself, the report tells it to resume the subagent
+  through its own Task tool call. If the addressed subagent is one of the sessions above the
+  sender, so that the sender works beneath it, the report tells the sender to return or
+  checkpoint: to finish its task, or return an interim result it can be resumed from, so that the
+  session above runs and reads the post.
 
-The command reports what happened for each addressee:
+For each addressee selected for waking, the command reports what happened:
 
 - **Admitted:** the service has accepted the pointer. Admission is confirmed only by a message of
   ISC's own kind with the pointer's ID in the receiving session's pending input or history; it is
@@ -394,17 +398,18 @@ The command reports what happened for each addressee:
 - **No pointer sent:** the addressee is an active member and its session is running, so ISC relies
   on its ordinary notice; or the addressee is an idle subagent and the report gives one of the two
   pieces of advice above.
-- **`not delivered`**, with a reason: ISC sent nothing, because the route could not be read or was
-  refused before sending. For example, no service answers, or the session that would receive the
-  pointer has an undo in progress: its user has undone recent messages without yet confirming it,
-  and a new message would make the undo permanent. Only the pointer failed; the post is written.
-- **`admission unknown (message <id>): do not resend`:** the pointer may have arrived, where
-  `<id>` is the message ID ISC gave the pointer in the session it was sent to. An uncertain
-  admission is **not** permission to resend.
+- **`not delivered`**, with a reason: the route could not be read, or the pointer failed or was
+  refused before ISC prepared its message ID, so nothing was sent. For example, no service
+  answers, or the session that would receive the pointer has an undo in progress: its user has
+  undone recent messages without yet confirming it, and a new prompt would make the undo
+  permanent, so ISC refuses before preparing the pointer. Only the pointer failed; the post is
+  written.
+- **`admission unknown (message <id>): do not resend`:** ISC had prepared the pointer but could not
+  confirm admission, even if nothing was sent; `<id>` is the message ID ISC gave the pointer for
+  the session meant to receive it. The pointer may have arrived. An uncertain admission is **not**
+  permission to resend.
 
-Which failures give `not delivered` and which give `admission unknown` turns on whether ISC had
-prepared the pointer's message ID, as [Waking](#waking) states. ISC sends at most one pointer per
-addressee. Each lookup and each delivery has a time limit, but many slow addressees can make a
+ISC sends at most one pointer per addressee. Each lookup and each delivery has a time limit, but many slow addressees can make a
 wake command take minutes after the post is already committed.
 
 A home built from a copy of another home's data, or a test home that must not join real jobs,
@@ -463,17 +468,24 @@ session's `hold` or blocked `wait` records the lapse; if the holder's own `wait`
 wins the lock first, it can still obtain the grant. The same commands release
 claims whose recorded host PID is positively absent. A `release`, `hold` or `wait` that moves a
 different claim to the front then may tell its owner with a pointer, routed as a wake's would be
-([Waking](#waking) gives when it tries); that pointer is best effort and grants nothing. A started claim released on host exit, or by idle release, sets the queue's
-leftover-load warning: the work it covered may still be running. The next claim to start receives
-the warning, which its `wait` reports with the grant, and that records the warning as passed on;
-until then it is pending, and a pending warning prevents closing the queue job or replacing it
-with the next numbered one. The warning does not stop the new holder from working: it tells that
-holder to check for surviving work before starting heavy work. `isc queue` only displays state:
-the holder and the waiting claims with their owners, purposes, classes and estimates, and for each
-its observed state: from the log, whether its turn is unused or running and for how long; from
-this machine, whether its owner's host process and any `isc wait` for it are still running; and
-any pending transition. Its *pending* transitions are changes it has observed but not recorded, such as a lapse that is
-due or a release because the claim's host process has exited; the next `hold` or `wait` records
+([Waking](#waking) gives when it tries); that pointer is best effort and grants nothing. A started
+claim released on host exit, or by idle release, sets the queue's leftover-load warning: the work
+it covered may still be running. The next claim to start receives the warning, which its `wait`
+reports with the grant, and that records the warning as passed on; until then it is pending, and
+a pending warning prevents closing the queue job or replacing it with the next numbered one. The
+warning does not stop the new holder from working: it tells that holder to check for surviving
+work before starting heavy work.
+
+When the current queue job has more than 20,000 records, `isc hold` can close it and open the next
+numbered one, once no claims are open and no leftover-load warning is pending; nobody creates the
+next job by hand.
+
+`isc queue` only displays state: the holder and the waiting claims with their owners, purposes,
+classes and estimates; each claim's state (`queued`, its turn unused, running, or overdue, with
+the minutes); the observed status of its owner's recorded host process and of any `isc wait` for
+it, each of which can be unknown; and any pending transition. Its *pending* transitions are changes
+it has observed but not recorded, such as a lapse that is due or a release because the claim's
+host process has exited; the next `hold` or `wait` records
 them, while a lapse or release already recorded shows in the log and the claim is gone from the
 queue. A claim orders claimants; it cannot exclude unclaimed workloads or reserve physical
 resources. Releasing a record never stops the work. Observe the same OS/PID namespace as the
