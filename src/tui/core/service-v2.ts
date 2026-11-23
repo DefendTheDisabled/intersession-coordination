@@ -77,7 +77,8 @@ export async function selectedService(runner: Runner, expected: ExpectedService,
 export type Unconfirmed = { kind: "unknown"; reason: string; stoppingKept: boolean | null; ptyShutdownUnconfirmed: boolean | null }
 export type Retirement = { kind: "retired" } | { kind: "in-use"; accepted: Acceptance } | { kind: "not-started"; reason: string } | Unconfirmed
 // Only exact pre-intent refusals. A generic {error} is NOT proof: withLock's release can throw after retirement.
-const BEFORE_RETIRE = new Set(["generation/version/retirement state changed", "external-service lifecycle always refused", "creator ineligible or nonreleased client exists; reason alone required", "owner and reason are mutually exclusive", "eligible creator or user-approved/user-unavailable reason alone required"])
+// The terminal stop recipe lists these same refusals as stops that did nothing (stop-gate.ts).
+export const BEFORE_RETIRE: ReadonlySet<string> = new Set(["generation/version/retirement state changed", "external-service lifecycle always refused", "creator ineligible or nonreleased client exists; reason alone required", "owner and reason are mutually exclusive", "eligible creator or user-approved/user-unavailable reason alone required"])
 /**
  * The receipt's meaning, decoded from Interlink's tested shapes (its receipts carry no version field). Only two shapes
  * mean what they say, and both carry no `stoppingKept` at all, with `ptyShutdownUnconfirmed` true or false:

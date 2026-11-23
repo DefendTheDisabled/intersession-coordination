@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { retirement, type OwnedService } from "../../src/tui/core/service-v2.ts"
+import { BEFORE_RETIRE, retirement, type OwnedService } from "../../src/tui/core/service-v2.ts"
 import { hostPath, hostTest } from "./host/host.ts"
 import { posixQuote, sampleStreams, stopRoute, streamGate, unknownStopRoute, type StreamSample } from "../../src/tui/core/stop-gate.ts"
 
@@ -90,8 +90,15 @@ describe("the route the user can run himself", () => {
     const text = (stopRoute("r", service, inputs) as string[]).join("\n").replace(/\n\s*/g, " ")
     expect(text).toContain(`retired: false, state "listening", instanceId 'inst_a' and generation 'gen_a', the refusal "exact current acceptance required; stale/missing items refuse", the items under report, and no stoppingKept field. Only after exactly that reply, and only when no earlier stop of this service, from this window or a terminal, is unresolved, run the same command again`)
     // An earlier in-use refusal with another list stopped nothing, so it does not block a repeat; only an unresolved stop does.
-    expect(text).toContain("An earlier stop that got this kind of reply, whatever items it listed, stopped nothing and is resolved; one with any other reply, or none, is unresolved.")
-    expect(text).toContain('Any other reply (state "stopping" or another, a stoppingKept field, other handles, another refusal, or none) means a stop may already have acted: do not run the command again; go to step 4.')
+    expect(text).toContain("An earlier stop is resolved when it stopped nothing: it got the in-use reply above, whatever items it listed, or one of these refusals. One with any other reply, or none, is unresolved.")
+    // The refusals Interlink gives before it acts are listed from the decoder's own set: each one decodes as nothing started, and
+    // the confusable replies (another error text, an error beside receipt fields, an exit code 0, nothing at all) stay unknown.
+    const refused = (stdout: string, code = 1) => retirement({ ok: false, code, stdout, stderr: "", timedOut: false, aborted: false, error: `exit code ${code}`, elapsedMs: 1 }, service).kind
+    for (const reason of BEFORE_RETIRE) { expect(text).toContain(` ${reason} `); expect(refused(JSON.stringify({ error: reason }))).toBe("not-started") }
+    expect(BEFORE_RETIRE.size).toBe(5)
+    for (const stdout of [JSON.stringify({ error: "retire failed" }), JSON.stringify({ error: [...BEFORE_RETIRE][0], stoppingKept: true }), ""]) expect(refused(stdout)).toBe("unknown")
+    expect(refused(JSON.stringify({ error: [...BEFORE_RETIRE][0] }), 0)).toBe("unknown")
+    expect(text).toContain('Any other reply (state "stopping" or another, a stoppingKept field, other handles, any other refusal or error, or none) means a stop may already have acted: do not run the command again; go to step 4.')
     expect(text).toContain('A stop that does not finish may leave the service "stopping"')
     // The recipe's rule is the console's own decoder's: the same report is "nothing happened" only on a listening receipt of
     // this run with no stoppingKept; stopping, a post-intent flag or another run's handles are unknown, never a repeat.

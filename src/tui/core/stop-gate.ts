@@ -11,7 +11,7 @@
  * subscription's ID from its connection state, never from a listener, which would miss the `server.connected`
  * frame of a window that connected before the console loaded.
  */
-import type { OwnedService } from "./service-v2.ts"
+import { BEFORE_RETIRE, type OwnedService } from "./service-v2.ts"
 
 export type StreamSample = { ok: true; own: string; pid: number; count: number; ids: string[] } | { ok: false; reason: string }
 const RE_STREAM = /^evs_[0-9a-f]{32}$/
@@ -96,11 +96,16 @@ export function stopRoute(gateReason: string, service: OwnedService, inputs: Rou
     "   as reported:",
     "     --accept '<viewer>'  --accept-active '<session>'  --accept-incomplete '<folder>'",
     "   If the list has changed, it refuses that way again: repeat step 3.",
-    "   An earlier stop that got this kind of reply, whatever items it listed, stopped nothing",
-    "   and is resolved; one with any other reply, or none, is unresolved.",
+    "   Interlink also refuses some stops before it acts. Such a reply is exactly one field,",
+    "   error, holding one of these texts:",
+    ...[...BEFORE_RETIRE].map((reason) => `     ${reason}`),
+    "   That stop did nothing; put right what it names before you try again.",
+    "   An earlier stop is resolved when it stopped nothing: it got the in-use reply above,",
+    "   whatever items it listed, or one of these refusals. One with any other reply, or none,",
+    "   is unresolved.",
     "   Any other reply (state \"stopping\" or another, a stoppingKept field, other handles,",
-    "   another refusal, or none) means a stop may already have acted: do not run the",
-    "   command again; go to step 4.",
+    "   any other refusal or error, or none) means a stop may already have acted: do not run",
+    "   the command again; go to step 4.",
     "4. A stop that does not finish may leave the service \"stopping\"; Interlink does not force it.",
     "   If the result is unclear, do not run the command again; check first with:",
     `   ${diagnostic(cli, service)}`,
