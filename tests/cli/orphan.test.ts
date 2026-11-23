@@ -3,7 +3,8 @@
  * Each command runs detached under a parent process (orphan-parent.ts), so killing the parent orphans it
  * the way an ended shell does; the controls keep the parent alive. The command's output and exit code
  * reach files that outlive the parent. No test signals a command's PID: teardown ends it through its own
- * exit paths (release the claim, move the job), and a command still running after SELF_EXIT_MS exits by\n * itself with code 97 (exit-sink.ts). The fixture is removed only once every command's exit is recorded.
+ * exit paths (release the claim, move the job), and a command still running after SELF_EXIT_MS exits by
+ * itself with code 97 (exit-sink.ts). The fixture is removed only once every command's exit is recorded.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -112,6 +113,28 @@ test("watch stops when the process that started it exits", async () => {
   expect(await exitCode(c)).toBe("0");
   expect(await read(join(c.sink, "stderr"))).toBe(`isc: watch stopped: the process that started it (PID ${c.parent.pid}) exited\n`);
 }, 30_000);
+
+test("--keep-running: a watch detached on purpose outlives its starter and still delivers a later event to its reader; the same exit stops a default watch", async () => {
+  const kept = await underParent(["watch", "--job", "demo/job", "--new", "--keep-running"]);
+  const plain = await underParent(["watch", "--job", "demo/job", "--new"]);
+  await following(kept); await following(plain);
+  await killParent(kept); await killParent(plain);
+  expect(await ended(plain, 5000)).toBe(true);
+  expect(await exitCode(plain)).toBe("0");
+  expect(await read(join(plain.sink, "stderr"))).toBe(`isc: watch stopped: the process that started it (PID ${plain.parent.pid}) exited\n`);
+  // After both starters are gone: the kept watch's reader (its output file) still gets the next event.
+  expect((await run(["write", "--job", "demo/job", "--uuid", A, "--tag", "NOTE", "--subject", "after the starter exited", "--", "body"])).code).toBe(0);
+  expect(await within(5000, async () => (await read(join(kept.sink, "stdout"))).includes("after the starter exited"))).toBe(true);
+  expect(await exitCode(kept)).toBeUndefined(); expect(await read(join(kept.sink, "stderr"))).toBe("");
+  // Its ordinary end still applies: the job leaving the live set.
+  await rename(join(root, "demo", "job"), join(root, "demo", "moved"));
+  expect(await ended(kept, 5000)).toBe(true); expect(await exitCode(kept)).toBe("3");
+}, 40_000);
+
+test("wait has no --keep-running: an abandoned wait would hold the machine's turn with no worker", async () => {
+  const r = await run(["wait", "--job", QUEUE, "--uuid", B, "--timeout", "1", "--keep-running"]);
+  expect(r.code).toBe(2); expect(r.stdout).toBe("");
+});
 
 test("control: watch keeps following while the process that started it lives", async () => {
   const c = await underParent(["watch", "--job", "demo/job", "--new"]);

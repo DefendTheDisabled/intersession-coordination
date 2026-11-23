@@ -53,7 +53,7 @@ const COMMANDS: Record<string, CmdSpec> = {
   leave: { purpose: "Depart the active roster; --as-user, from a non-agent terminal or console, clears user membership left by an interrupted post without retrying it.", flags: { "--job": true, "--uuid": true, "--as-user": false } },
   status: { purpose: "Report one job, every live job, or --archived jobs under the root.", flags: { "--job": true, "--json": false, "--archived": false } },
   view: { purpose: "Render plan/events as markdown; JSON adds roster; --archive reads in place.", flags: { "--job": true, "--out": true, "--json": false, "--archive": false } },
-  watch: { purpose: "Follow events; --new skips the existing history.", flags: { "--job": true, "--group": true, "--new": false } },
+  watch: { purpose: "Follow events; --new skips the existing history. Stops when the process that started it exits, unless --keep-running.", flags: { "--job": true, "--group": true, "--new": false, "--keep-running": false } },
   close: { purpose: "End the job; refuses open file/machine claims or a pending load warning.", flags: { "--job": true, "--uuid": true, "--note": true } },
   reopen: { purpose: "Resume a closed job, restoring its archive if needed; not queue-family jobs.", flags: { "--job": true, "--uuid": true, "--reason": true } },
   archive: { purpose: "Compress terminal, dormant jobs.", flags: { "--job": true, "--check": false } },
@@ -76,7 +76,7 @@ const USAGE_LINES: Record<string, string> = {
   leave: "leave --job <id|project/id|abs-path> [--uuid <uuid|session> | --as-user]",
   status: "status [--job <id|project/id|abs-path> | --archived] [--json]",
   view: "view --job <id|project/id|abs-path> [--out <file>] [--json] [--archive]",
-  watch: "watch --job <id|project/id|abs-path> [--group <g>] [--new]",
+  watch: "watch --job <id|project/id|abs-path> [--group <g>] [--new] [--keep-running]",
   close: "close --job <id|project/id|abs-path> [--uuid <uuid|session>] [--note \"…\"]",
   reopen: "reopen --job <id|project/id|abs-path> --uuid <agent@project:session> --reason \"<why>\"",
   archive: "archive [--job <id|project/id|abs-path>] [--check]",
@@ -760,12 +760,14 @@ async function cmdWatch(p: Parsed, resolver: Resolver): Promise<void> {
     process.stdout.write(`${row(e)}\n`);
   };
   if (!has(p, "--new")) for (const e of state.events) show(e);
+  // --keep-running: a reader detached on purpose (nohup, a log file) outlives the shell that started it.
+  const keep = has(p, "--keep-running");
 
   let seen = state.events.length;
   for (;;) {
     await new Promise((r) => setTimeout(r, 300));
     // With its starter gone nobody reads this follow; it would otherwise run until the job leaves.
-    const gone = starterGone();
+    const gone = keep ? null : starterGone();
     if (gone) { warn(`isc: watch stopped: ${gone}`); return; }
     try {
       const nextMeta = await stat(eventsPath);
