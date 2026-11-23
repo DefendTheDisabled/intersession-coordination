@@ -1,8 +1,8 @@
 # ISC reference
 
 This page covers what the [README](../README.md) leaves out: configuration, the shell variables,
-identities and addressing, output and exit codes, waking, the machine queue, archives and
-recovery, and the coordination console. Every
+identities and addressing, when a notice reaches a session, output and exit codes, waking and its
+routing, the machine queue, archives and recovery, and the coordination console. Every
 command also has `--help`, and agents learn ISC from the `sub-intersession-coordination` skill
 the plugin registers. Terms the README defines (session, subagent, service, home, managed service,
 registration, member, active member, pointer, compaction, test service Interlink owns, and a
@@ -150,8 +150,8 @@ Use `--job <id>` for a job in the current repository's project namespace,
 `--job <project>/<id>` for another namespace, or an absolute job-directory path. The current
 repository's namespace is its main checkout's folder name, used exactly: a name outside the
 project-name form (ASCII letters, digits, `.`, `_` and `-`, starting with a letter, digit or `_`,
-up to 128 characters), such as `Team Tools` or `日本語`, refuses a bare `--job <id>`, and ISC does
-not rewrite it. Give such a repository's jobs a full `<project>/<id>` address. Two names are
+up to 128 characters, so that it names the same folder on every system), such as `Team Tools` or
+`日本語`, refuses a bare `--job <id>` with that reason, and ISC does not rewrite it. Give such a repository's jobs a full `<project>/<id>` address. Two names are
 separate: the `<project>` in a job's address is the job's namespace, the folder its files live
 in, and any session can work in any namespace; the project in an identity (`<agent>@<project>:<session>`)
 is a label for the caller, its originating project, which ISC does not compare with the job's
@@ -159,7 +159,11 @@ namespace. Using the same name in both, such as `team-tools`, keeps them easy to
 `isc status` discovers live jobs under the selected root. A CLI `--root` or
 absolute job path does not change which root the plugin scans for notices.
 
-An ISC identity is `<agent>@<originating-project>:<session-id>`. Use the real
+An ISC identity is `<agent>@<originating-project>:<session-id>`. The agent part is the agent's
+name in acf-opencode. The project part is, by convention, the name ISC uses for the project the
+session works in (its repository's main checkout folder name, also from a linked worktree), and it
+stays the same when the session joins another project's job; outside Git, ISC derives no project
+name, so use the name you give the project in its job addresses. Use the real
 session ID from `OPENCODE_SESSION_ID` in your agent shell. `init`, `join`, `hold` and `reopen`
 require that full identity with `--uuid`. The other commands that act as a member (`write`,
 `list`, `read`, `dismiss`, `leave`, `close`, `edit`, `edit-done`, `wait` and `release`) take the
@@ -196,9 +200,9 @@ copy's service would be routed among the copy's sessions, not the original's.
   set, if nonempty, and needs an active member. `read --ids`, `--seq`, `--group` and
   `--no-advance` do not advance the cursor, and a member that has left can still use them and
   `list`. `dismiss` records a skip through a sequence rather than claiming those posts were read.
-- acf-opencode stores ISC notices; ISC does not insert request-only notice text. The README's
-  [Unread notices](../README.md#unread-notices) gives when a notice reaches a session. Notices do
-  not wake idle sessions or advance their cursors. Older notices remain snapshots in history unless
+- acf-opencode stores ISC notices; ISC does not insert request-only notice text.
+  [When a notice reaches a session](#when-a-notice-reaches-a-session) gives when a notice reaches
+  a session and what it shows. Notices do not wake idle sessions or advance their cursors. Older notices remain snapshots in history unless
   acf-opencode removes them, and are not guaranteed to remain in the model's active context.
 - acf-opencode does not store a notice it already holds. A notice is identified by everything it
   announces (every unread post and any queue update) together with the conversation's latest
@@ -209,7 +213,39 @@ copy's service would be routed among the copy's sessions, not the original's.
 - Leave when your participation ends. Close when the job is done; open edit or
   machine claims or a pending leftover-load warning prevent closure. A closed job refuses new
   posts, joins and claims, including edit claims: to change a closed job's plan, reopen it
-  first. A closed ordinary job can be reopened, but a numbered machine-queue job cannot.
+  first. Its active members can still read, dismiss and leave, and a member that has left can
+  still inspect it without marking anything read. A closed ordinary job can be reopened, but a
+  numbered machine-queue job cannot.
+
+### When a notice reaches a session
+
+From the job logs, the plugin works out each session's unread posts and any update about its claim
+in the [machine queue](#the-machine-queue). It can add a notice at two points:
+
+- **When a prompt is prepared.** When acf-opencode prepares a prompt for the session (from the
+  user, or for a subagent from the session that started it), the plugin can attach a notice to it,
+  so the turn's first model request can see it once the prompt is delivered.
+- **During a turn.** The plugin looks again each time acf-opencode prepares a later model request
+  in the turn. Anything new it finds then is queued, not added to the request being prepared: it
+  can appear at a later model request in the turn, or, if the turn ends first, with the session's
+  next prompt. acf-opencode can also drop a queued notice it no longer needs, for example one
+  already stored.
+
+These are opportunities, not a delivery schedule: a notice appears only when one of them comes,
+and a notice does not cause one. So a session that is running when a post arrives can see a notice
+of it at a later model request in its current turn, or with its next prompt, not necessarily at
+its next request, and an idle session can see one with its next prompt. With notices turned off
+(`notice.enabled`, [Configuration](#configuration)), no notice is added at all; a session then
+learns of new posts by reading the job, or from a pointer if a wake reaches it ([Waking](#waking)).
+
+For each job, a notice shows up to `notice.maxItems` unread posts, five by default: it selects the
+newest addressed to the session, then the newest of the rest, and lists each of those two batches
+in sequence order. It counts any it leaves out, so an unread post, even an addressed one, may
+appear only in the count. When posts are unread, that job's part of the notice ends with the
+command that reads all of the job's unread posts, shown or not. In a post's line, the addressees
+read `→you` when the post is addressed to this session, `→` and up to two agent names, with a count
+of any others, when it is addressed to others (a session still receives such a post if it is in a
+group it receives), and nothing when the post is for everyone who receives its group.
 
 ## Output and exit codes
 
@@ -245,11 +281,13 @@ The coordination console's message box makes the same post. See:
 `--wake`, queue-turn pointers and `queue.idleRelease` use ISC's own client of the
 acf-opencode service its sessions run on. Only the command-line tool uses it; the
 plugin never does. The client reads which sessions are running or idle. `--wake` and the turn
-pointer request a pointer as the README's
-[Addressing and waking](../README.md#addressing-and-waking) describes; idle release reads the
-state of the front claim's session and, when it releases that claim, routes a pointer to its owner
-saying so. The client reads which service to use from its environment, never falls back from one
-rule to the other, and never starts a service:
+pointer request a pointer, routed as this section's [routing](#routing-and-the-report) describes;
+idle release reads the state of the front claim's session and, when it releases that claim, routes
+a pointer to its owner saying so. The client finds the service through its *registration*, the
+file acf-opencode writes when its managed service starts, which records the service's ID, its
+process ID, its local address and, when present, its version and the password its clients use. It
+reads which registration to use from its environment, never falls back from one rule to the other,
+and never starts a service:
 
 - **With a nonempty `ISC_HOST_PID`** (a shell acf-opencode's service started, where ISC's plugin sets it to
   the service's process ID): the file in `OPENCODE_SERVICE_FILE`. acf-opencode, run as a
@@ -315,24 +353,59 @@ queue's log and check the recorded process on this machine. A turn pointer that 
 or `wait` then tries to send, because that lapse or release moved another claim to the front, is
 a separate step that does.
 
+### Routing and the report
+
 From an agent shell, `isc write --job <project>/<job> --tag NEED --to <session> --wake -- "body"`
 requests a pointer after the post is committed. To request wakes for only a subset,
-put those session IDs after `--wake`, followed by `--` before the body. The routing for each
-addressee is the README's [Addressing and waking](../README.md#addressing-and-waking): in short, a running
-active member gets no pointer and relies on its notice; a running session that has left the job
-gets a stored pointer; an idle top-level session gets a pointer and a request to resume it, which
-can start a turn; an idle subagent's pointer goes to the nearest session above it that is running
-or waiting on a subagent, else to the top-level session. A session on that chain whose state the
-service cannot give makes the route `not delivered`; ISC never skips past it. When the subagent is
-waiting on the sender, or the sender is its nearest running caller, ISC sends no pointer and the
-report tells the sender to return or checkpoint, or to resume the subagent through its own Task
-tool call. Admission is confirmed only by a message of ISC's own kind with the pointer's ID in the
-receiving session's pending input or history; it is not proof of reading, action or a started
-turn. ISC sends at most one pointer per addressee and reports one it cannot confirm as
-`admission unknown (message <id>): do not resend`, where `<id>` is the message ID ISC gave the
-pointer in the session it was sent to. An uncertain admission is **not** permission to resend.
-Each lookup and each delivery has a time limit, but many slow addressees can make a wake command
-take minutes after the post is already committed.
+put those session IDs after `--wake`, followed by `--` before the body. A wake is a request: ISC
+first reads from the service whether each addressee's session, and each session above it, is
+running, idle, or idle while a subagent somewhere below it is still running (which ISC calls
+*waiting on a subagent*: it sees the running session below, not which task call is waiting).
+Then:
+
+- **An active member whose session is running** gets no pointer, whether or not its notices are
+  turned on: ISC relies on that member's ordinary notice
+  ([When a notice reaches a session](#when-a-notice-reaches-a-session)). With that member's
+  notices turned off, nothing tells it until it reads the job.
+- **An idle top-level session** gets a pointer, and ISC asks the service to resume the session,
+  which can start a turn in it. This holds with notices turned off as well.
+- **A running session that has left the job** gets a pointer admitted to its pending input or
+  history, which it can read at a later model request, not necessarily its next one.
+- **An idle subagent** is never started directly, because the session that started it holds its
+  task and its answer. ISC looks up the chain of sessions above the subagent for the nearest one
+  that is running or waiting on a subagent, and stores the pointer there, telling that session
+  that its subagent has a post. If every session above is idle with nothing running below it, ISC
+  gives the pointer to the top-level session and asks the service to resume it. If ISC cannot read
+  the state of a session on the way, it sends nothing for that addressee (`not delivered`) rather
+  than skip that session. The session that receives the pointer can resume the subagent or answer
+  for it.
+- **For an idle subagent, two cases end with advice instead of a pointer.** If the sender is
+  itself that nearest running session, the report tells it to resume the subagent through its own
+  Task tool call. If the addressed subagent is one of the sessions above the sender, it is waiting
+  on the sender's own work, so the report tells the sender to return or checkpoint: to finish its
+  task, or return an interim result it can be resumed from, so that the session above runs and
+  reads the post.
+
+The command reports what happened for each addressee:
+
+- **Admitted:** the service has accepted the pointer. Admission is confirmed only by a message of
+  ISC's own kind with the pointer's ID in the receiving session's pending input or history; it is
+  not proof of reading, action or a started turn.
+- **No pointer sent:** the addressee is an active member and its session is running, so ISC relies
+  on its ordinary notice; or the addressee is an idle subagent and the report gives one of the two
+  pieces of advice above.
+- **`not delivered`**, with a reason: ISC sent nothing, because the route could not be read or was
+  refused before sending. For example, no service answers, or the session that would receive the
+  pointer has an undo in progress: its user has undone recent messages without yet confirming it,
+  and a new message would make the undo permanent. Only the pointer failed; the post is written.
+- **`admission unknown (message <id>): do not resend`:** the pointer may have arrived, where
+  `<id>` is the message ID ISC gave the pointer in the session it was sent to. An uncertain
+  admission is **not** permission to resend.
+
+Which failures give `not delivered` and which give `admission unknown` turns on whether ISC had
+prepared the pointer's message ID, as [Waking](#waking) states. ISC sends at most one pointer per
+addressee. Each lookup and each delivery has a time limit, but many slow addressees can make a
+wake command take minutes after the post is already committed.
 
 A home built from a copy of another home's data, or a test home that must not join real jobs,
 needs its own absolute `root`; see [Copied and test homes](#copied-and-test-homes).
@@ -363,7 +436,9 @@ All claim classes share **one FIFO queue**. Use it for GPU work, timing
 measurements, and tests with recorded false failures under load (cite that
 evidence in the purpose). Agree a short quiet window for timing or load-sensitive
 work with the owners of any work that would disturb it. Class labels are `gpu`,
-`timing`, `memory`, `disk` and `load`; neither a label nor a copy's size justifies
+`timing`, `memory`, `disk` (work whose load is mainly disk input and output, such as a disk
+benchmark) and `load` (tests that fail under load); a label tells other agents what is waiting
+and does not change the order. Neither a label nor a copy's size justifies
 a claim. Routine suites, typechecks, installs and copies run unclaimed when a
 per-run check shows they fit. On Windows, compare expected peak private commit over
 the run's processes with commit headroom, not just working set. On Linux, compare
@@ -387,15 +462,17 @@ An unused turn becomes eligible to lapse after ten minutes at the front. Another
 session's `hold` or blocked `wait` records the lapse; if the holder's own `wait`
 wins the lock first, it can still obtain the grant. The same commands release
 claims whose recorded host PID is positively absent. A `release`, `hold` or `wait` that moves a
-different claim to the front then tries to tell its owner, as the README's
-[machine queue](../README.md#the-machine-queue) describes; that pointer is best effort and grants
-nothing. A started claim released on host exit, or by idle release, sets the queue's
+different claim to the front then may tell its owner with a pointer, routed as a wake's would be
+([Waking](#waking) gives when it tries); that pointer is best effort and grants nothing. A started claim released on host exit, or by idle release, sets the queue's
 leftover-load warning: the work it covered may still be running. The next claim to start receives
 the warning, which its `wait` reports with the grant, and that records the warning as passed on;
 until then it is pending, and a pending warning prevents closing the queue job or replacing it
 with the next numbered one. The warning does not stop the new holder from working: it tells that
-holder to check for surviving work before starting heavy work. `isc queue` only displays state.
-Its *pending* transitions are changes it has observed but not recorded, such as a lapse that is
+holder to check for surviving work before starting heavy work. `isc queue` only displays state:
+the holder and the waiting claims with their owners, purposes, classes and estimates, and for each
+its observed state: from the log, whether its turn is unused or running and for how long; from
+this machine, whether its owner's host process and any `isc wait` for it are still running; and
+any pending transition. Its *pending* transitions are changes it has observed but not recorded, such as a lapse that is
 due or a release because the claim's host process has exited; the next `hold` or `wait` records
 them, while a lapse or release already recorded shows in the log and the claim is gone from the
 queue. A claim orders claimants; it cannot exclude unclaimed workloads or reserve physical
