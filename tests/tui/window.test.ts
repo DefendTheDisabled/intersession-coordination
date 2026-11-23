@@ -130,11 +130,19 @@ test("the outside-the-home rule is the daily launcher's own: the public launcher
     expect(asData.outsideHomeOnly).toBe(false); expect(m.folderRefusal(`${PUB}\\projects\\demo`, asData)).toBeNull()
     const pwshData = [PWSH, "-NoProfile", "-File", `${PUB}\\launch\\other.ps1`, "-Note", `${PUB}\\launch\\Start-OcV2Daily.ps1`, "-Project", "{folder}", "-OpenSession", "{session}"]
     expect((m.launcherOf(pwshData, `${PUB}\\state`, "win32") as real.Launcher).outsideHomeOnly).toBe(false)
+    // A -File PowerShell hands to another script or command is that script's data, not PowerShell's own operand.
+    const dailyScript = `${PUB}\\launch\\Start-OcV2Daily.ps1`, tail = ["-Project", "{folder}", "-OpenSession", "{session}"]
+    for (const handed of [[PWSH, "-NoProfile", `${PUB}\\launch\\other.ps1`, "-File", dailyScript, ...tail], [PWSH, "-NoProfile", "-Command", `& '${PUB}\\launch\\other.ps1'`, "-File", dailyScript, ...tail]])
+      expect((m.launcherOf(handed, `${PUB}\\state`, "win32") as real.Launcher).outsideHomeOnly).toBe(false)
+    // PowerShell's own parameters before -File, with and without a value, still reach the operand.
+    expect((m.launcherOf([PWSH, "-NoLogo", "-ExecutionPolicy", "Bypass", "-File", dailyScript, ...tail], `${PUB}\\state`, "win32") as real.Launcher).outsideHomeOnly).toBe(true)
   }
   check(real); check(build())
   await killed(() => check(build(once(text, "return launcher.outsideHomeOnly && inside(directory, launcher.home) ?", "return inside(directory, launcher.home) ?"))))
   await killed(() => check(build(once(text, 'outsideHomeOnly: DAILY_LAUNCHER.test(win32.basename(powerShellScript(argv) ?? ""))', "outsideHomeOnly: true"))))
   await killed(() => check(build(once(text, 'outsideHomeOnly: DAILY_LAUNCHER.test(win32.basename(powerShellScript(argv) ?? ""))', "outsideHomeOnly: argv.some((a) => DAILY_LAUNCHER.test(win32.basename(a)))"))))
+  // The earlier rule, the first -File anywhere in the list, takes the -File handed to another script.
+  await killed(() => check(build(once(text, "    return null\n  }\n  return null\n}", "  }\n  const i = argv.findIndex((a, n) => n > 0 && /^-(?:f|file)$/i.test(a)), script = argv[i + 1]\n  return i > 0 && script !== undefined && !placeholder(script) ? script : null\n}"))))
 })
 
 test("Windows Terminal quotes only an argument holding an ASCII space (WT 1.25.3131.0 AppCommandlineArgs.cpp:674-692), so a tab is refused in the list and the folder; mutation killed", async () => {
@@ -308,11 +316,14 @@ test.skipIf(process.platform !== "win32")("real process, no window: the public c
     expect(typeof real.launcherOf(option(spacedHome), join(spacedHome, "state"), "win32")).toBe("string")
     expect(run(tab(spaced, "C:\\proj dir")).code).not.toBe(0)
     expect(typeof real.folderRefusal("C:\\a&b", plain)).toBe("string")
-    expect(run(tab({ ...plain, cmd: false }, "C:\\a&b")).out).toBe("1=[C:\\a] 2=[] 3=[]")
+    // Calibrated with cmd's own comment command after the &, so the split shows and nothing else can run: rem is built in, never looked up on PATH.
+    expect(run(tab({ ...plain, cmd: false }, "C:\\a&rem")).out).toBe("1=[C:\\a] 2=[] 3=[]")
     // The session ID is substituted the same way: a host-issued ses_R&D is refused under cmd.exe, which would cut it at &; a hyphenated one passes intact.
+    // The calibration uses ses_R&rem, whose remainder is cmd's built-in comment, never a program looked up on PATH.
     const idTab = (l: real.Launcher, sessionID: string) => { const list = real.terminalCommand("wt.exe", l, { sessionID, directory: "C:\\proj" }); return list.slice(list.indexOf("--") + 1) }
     expect(real.sessionRefusal("ses_R&D", plain)).toContain("cmd.exe")
-    expect(run(idTab({ ...plain, cmd: false }, "ses_R&D")).out).toBe("1=[C:\\proj] 2=[--session] 3=[ses_R]")
+    expect(real.sessionRefusal("ses_R&rem", plain)).toContain("cmd.exe")
+    expect(run(idTab({ ...plain, cmd: false }, "ses_R&rem")).out).toBe("1=[C:\\proj] 2=[--session] 3=[ses_R]")
     expect(run(idTab(plain, "ses_review-2"))).toEqual({ code: 0, out: "1=[C:\\proj] 2=[--session] 3=[ses_review-2]" })
     // A command path cmd splits at punctuation: refused, and calibrated against the real break; @ is kept and runs intact.
     for (const name of ["p(q)", "c,d", "e=f"]) {

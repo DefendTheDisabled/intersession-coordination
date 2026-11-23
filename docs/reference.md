@@ -784,7 +784,9 @@ change them. Otherwise Details says why there are none. The commands say to run 
 listing what Interlink reported in use, only after the reply the console itself counts as nothing
 having happened: `retired: false`, state `listening`, the instance ID and generation in the command,
 the refusal `exact current acceptance required; stale/missing items refuse`, the report, and no
-`stoppingKept` field, and only when every earlier stop of that run had exactly that reply. A later
+`stoppingKept` field, and only when no earlier stop of that run is unresolved. An earlier stop
+whose reply was of this kind, whatever items it listed, stopped nothing and does not block a
+repeat; one with any other reply, or none, is unresolved and does. A later
 stop can find a run already stopping and refuse the same way without `stoppingKept`; its state
 then shows `stopping`, so it does not qualify. After any other reply they direct to the read-only
 check and the agent that owns the test service, never to the stop again; an unconfirmed stop may

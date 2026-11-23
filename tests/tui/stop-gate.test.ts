@@ -88,7 +88,9 @@ describe("the route the user can run himself", () => {
   })
   test("the same command is repeated only after the reply the console itself counts as nothing happened: listening, this run, the exact refusal and report, no stoppingKept, and no earlier stop otherwise answered", () => {
     const text = (stopRoute("r", service, inputs) as string[]).join("\n").replace(/\n\s*/g, " ")
-    expect(text).toContain(`retired: false, state "listening", instanceId 'inst_a' and generation 'gen_a', the refusal "exact current acceptance required; stale/missing items refuse", the items under report, and no stoppingKept field. Only after exactly that reply, and only when every earlier stop of this service, from this window or a terminal, also had exactly that reply, run the same command again`)
+    expect(text).toContain(`retired: false, state "listening", instanceId 'inst_a' and generation 'gen_a', the refusal "exact current acceptance required; stale/missing items refuse", the items under report, and no stoppingKept field. Only after exactly that reply, and only when no earlier stop of this service, from this window or a terminal, is unresolved, run the same command again`)
+    // An earlier in-use refusal with another list stopped nothing, so it does not block a repeat; only an unresolved stop does.
+    expect(text).toContain("An earlier stop that got this kind of reply, whatever items it listed, stopped nothing and is resolved; one with any other reply, or none, is unresolved.")
     expect(text).toContain('Any other reply (state "stopping" or another, a stoppingKept field, other handles, another refusal, or none) means a stop may already have acted: do not run the command again; go to step 4.')
     expect(text).toContain('A stop that does not finish may leave the service "stopping"')
     // The recipe's rule is the console's own decoder's: the same report is "nothing happened" only on a listening receipt of

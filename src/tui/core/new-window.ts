@@ -26,16 +26,30 @@ const nativeSession = (id: string) => id.startsWith("ses")
 /**
  * The daily home's PowerShell launcher, `Start-OcV2Daily.ps1`, opens only existing project folders outside its home and refuses any
  * other. acf-opencode's public launcher (`acf.cmd`, or its Bun-direct `launcher.ts run`) takes any existing folder, the home's own
- * included, so the rule follows the launcher the home's setting runs, not every launcher: it applies when PowerShell runs that script
- * as its `-File` operand, not when the name only appears as another argument's value.
+ * included, so the rule follows the launcher the home's setting runs, not every launcher: it applies when PowerShell itself runs that
+ * script as its `-File` operand, not when the name, or a `-File`, only appears among the arguments PowerShell hands to something else.
  */
 const DAILY_LAUNCHER = /^start-ocv2daily\.ps1$/i
 const isPowerShell = (program: string) => /^(?:pwsh|powershell)(?:\.exe)?$/i.test(win32.basename(program))
-/** The script a PowerShell list runs, the operand of its first `-File` (or `-f`) parameter, or null. */
+/** PowerShell's own leading parameters: switches, and those that take one value. */
+const PS_SWITCH = /^-(?:noprofile|nop|noninteractive|noni|nologo|nol|noexit|noe|sta|mta|login|l|interactive|i|noprofileloadtime)$/i
+const PS_VALUE = /^-(?:executionpolicy|ex|ep|windowstyle|w|workingdirectory|wd|configurationname|config|outputformat|o|of|inputformat|inp|if|settingsfile|settings|custompipename)$/i
+/**
+ * The script PowerShell itself runs: the operand of a `-File` (or `-f`) reached through PowerShell's own leading parameters, or null.
+ * Anything else first (a script given by position, `-Command`, an unknown parameter) ends PowerShell's own part of the list, and every
+ * later argument is that script's or command's data. A null answer only drops the console's copy of the daily script's folder rule;
+ * that script still applies the rule itself.
+ */
 function powerShellScript(argv: readonly string[]): string | null {
   if (!isPowerShell(argv[0]!)) return null
-  const i = argv.findIndex((a, n) => n > 0 && /^-(?:f|file)$/i.test(a)), script = argv[i + 1]
-  return i > 0 && script !== undefined && !placeholder(script) ? script : null
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i]!
+    if (/^-(?:f|file)$/i.test(a)) { const script = argv[i + 1]; return script !== undefined && !placeholder(script) ? script : null }
+    if (PS_SWITCH.test(a)) continue
+    if (PS_VALUE.test(a)) { i++; continue }
+    return null
+  }
+  return null
 }
 const safe = (s: string) => !/["\r\n\0]/.test(s)
 /**
