@@ -126,6 +126,23 @@ test("a state home kept through a folder link binds on both routes; a registrati
   }
 });
 
+test("a registration whose real path differs only in letter case binds when the path is the file itself, and refuses when the path is a link to it; the checked file is what is read", async () => {
+  const s = serve(), { state, file } = await sourceHome(s); add(s, "ses_b");
+  const { realpath, lstat } = await import("node:fs/promises");
+  // In a case-sensitive folder, SERVICE-LOCAL.json is another file; in an ordinary one, the casing the system reports.
+  const recased = join(dirname(file), "SERVICE-LOCAL.json"), reads: string[] = [];
+  const files = (link: boolean): HostFiles => ({
+    readFile: (p) => { reads.push(resolve(p)); return readFile(resolve(p) === resolve(recased) ? file : p, "utf8"); },
+    realpath: async (p) => resolve(p) === resolve(file) ? recased : realpath(p),
+    lstat: async (p) => resolve(p) === resolve(file) ? { isFile: () => !link, isSymbolicLink: () => link } : lstat(p),
+  });
+  expect((await createHost({ XDG_STATE_HOME: state }, { files: files(false) }).chain("ses_b", call())).complete).toBe(true);
+  expect(reads[0]).toBe(resolve(recased)); // the physical file it was checked to be, not the selected path read again
+  const before = s.requests.length;
+  expect((await createHost({ XDG_STATE_HOME: state }, { files: files(true) }).chain("ses_b", call())).reason).toBe(`the service registration ${file} is a link to another file`);
+  expect(s.requests.length).toBe(before);
+});
+
 test("only a credential-free loopback HTTP endpoint is contacted, and the service must confirm PID and version", async () => {
   const s = serve(), { state, file } = await sourceHome(s); add(s, "ses_b");
   let fetches = 0; const fetcher = async (u: string, i: RequestInit) => { fetches++; return fetch(u, i); };

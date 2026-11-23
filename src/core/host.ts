@@ -10,7 +10,7 @@
  * a digest of its password, compared in memory and never printed.
  */
 import { createHash } from "node:crypto";
-import { readFile, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Chain, Delivery, ReachSession } from "./reach.js";
@@ -22,10 +22,16 @@ export interface Host {
   deliver(session: string, text: string, mode: "turn" | "store", onPrepared: (messageId: string) => void, call: HostCall): Promise<Delivery>;
 }
 /** Filesystem reads the selection makes; injectable so tests can count them. */
-export interface HostFiles { readFile(path: string): Promise<string>; realpath(path: string): Promise<string> }
+/** File access, injectable for tests. `lstat` describes the path itself, never what a link there leads to. */
+export interface HostFiles {
+  readFile(path: string): Promise<string>;
+  realpath(path: string): Promise<string>;
+  lstat?(path: string): Promise<{ isFile(): boolean; isSymbolicLink(): boolean }>;
+}
 type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 type Bag = Record<string, unknown>;
-interface Registration { file: string; id: string; pid: number; url: string; version?: string; password?: string }
+/** `file` is the path selected and shown; `physical` is the file it was checked to be, which is what is read. */
+interface Registration { file: string; physical: string; id: string; pid: number; url: string; version?: string; password?: string }
 interface Binding { reg: Registration; key: string; signal: AbortSignal; deadline: number; files: HostFiles; fetcher: Fetcher }
 interface Session { id: string; parentID?: string; agent?: string; revert?: unknown; directory: string }
 
@@ -43,6 +49,7 @@ class HttpFailure extends Error {
 const SYSTEM_FILES: HostFiles = {
   readFile: (path) => readFile(path, "utf8"),
   realpath: (path) => realpath(path),
+  lstat: (path) => lstat(path),
 };
 const record = (v: unknown): Bag | undefined => typeof v === "object" && v !== null && !Array.isArray(v) ? v as Bag : undefined;
 /** A millisecond time a `Date` can represent: the only times ISC formats or ages. */
@@ -84,13 +91,13 @@ const enc = encodeURIComponent;
 const LINE_BREAK = /[\r\n\u0085\u2028\u2029]/;
 const sameFile = (a: string, b: string) => process.platform === "win32" ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
 
-function decodeRegistration(text: string, file: string): Registration | undefined {
+function decodeRegistration(text: string, file: string, physical: string): Registration | undefined {
   let item: Bag | undefined;
   try { item = record(JSON.parse(text)); } catch { return undefined; }
   if (!item || typeof item.id !== "string" || !item.id.trim() || !Number.isSafeInteger(item.pid) || (item.pid as number) <= 0
     || typeof item.url !== "string" || (item.version !== undefined && typeof item.version !== "string")
     || (item.password !== undefined && typeof item.password !== "string")) return undefined;
-  return { file, id: item.id, pid: item.pid as number, url: item.url,
+  return { file, physical, id: item.id, pid: item.pid as number, url: item.url,
     ...(item.version === undefined ? {} : { version: item.version as string }),
     ...(item.password === undefined ? {} : { password: item.password as string }) };
 }
@@ -111,11 +118,17 @@ const incarnation = (reg: Registration, origin: string) => JSON.stringify([resol
  * different home's service. The folders above it may be links (a state home kept on another disk, for example): the
  * service writes through the same path, so both see the same file.
  */
-async function noRedirect(files: HostFiles, file: string): Promise<void> {
-  const real = await files.realpath(file).catch(() => { throw new Refusal(`no service registration at ${file}; ISC never starts a service`); });
+async function checkedPath(files: HostFiles, file: string): Promise<string> {
+  const missing = () => new Refusal(`no service registration at ${file}; ISC never starts a service`);
+  // The path itself first: a link there is refused even when its target differs only in letter case.
+  const leaf = await (files.lstat ?? lstat)(file).catch(() => { throw missing(); });
+  if (leaf.isSymbolicLink() || !leaf.isFile()) throw new Refusal(`the service registration ${file} is a link to another file`);
+  const real = await files.realpath(file).catch(() => { throw missing(); });
   const folder = await files.realpath(dirname(file)).catch(() => null);
   if (folder === null || !sameFile(real, join(folder, basename(file))))
     throw new Refusal(`the service registration ${file} is a link to another file`);
+  // Read what was checked: the physical file, not the path again, which a rename could point elsewhere meanwhile.
+  return real;
 }
 
 /**
@@ -132,16 +145,16 @@ async function select(env: NodeJS.ProcessEnv, files: HostFiles, home: () => stri
     let file: string | null;
     try { file = shellRegistration(env); } catch (e) { throw new Refusal(detail(e)); }
     if (!file) throw new Refusal("this shell's service did not say where it registers");
-    await noRedirect(files, file);
-    const reg = await files.readFile(file).then((text) => decodeRegistration(text, file), () => undefined);
+    const physical = await checkedPath(files, file);
+    const reg = await files.readFile(physical).then((text) => decodeRegistration(text, file, physical), () => undefined);
     if (!reg) throw new Refusal(`the service registration at ${file} is unreadable or malformed`);
     if (reg.pid !== pid) throw new Refusal(`the service registration at ${file} is not this shell's service (PID ${pid}); it may have restarted`);
     return reg;
   }
   let file: string;
   try { file = declaredRegistration(env, home); } catch (e) { throw new Refusal(detail(e)); }
-  await noRedirect(files, file);
-  const reg = await files.readFile(file).then((text) => decodeRegistration(text, file), () => undefined);
+  const physical = await checkedPath(files, file);
+  const reg = await files.readFile(physical).then((text) => decodeRegistration(text, file, physical), () => undefined);
   if (!reg) throw new Refusal(`the service registration at ${file} is unreadable or malformed`);
   return reg;
 }
@@ -185,8 +198,8 @@ async function verifyInfo(b: Binding): Promise<void> {
 }
 /** Re-read the selected file; a removed, unreadable or different registration is a change. */
 async function sameIncarnation(b: Binding): Promise<boolean> {
-  const text = await b.files.readFile(b.reg.file).catch(() => undefined);
-  const reg = text === undefined ? undefined : decodeRegistration(text, b.reg.file);
+  const text = await b.files.readFile(b.reg.physical).catch(() => undefined);
+  const reg = text === undefined ? undefined : decodeRegistration(text, b.reg.file, b.reg.physical);
   if (!reg) return false;
   try { return incarnation(reg, loopback(reg)) === b.key; } catch { return false; }
 }

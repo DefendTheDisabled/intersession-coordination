@@ -12,11 +12,11 @@ test("constructing Reach and its built-in host performs no I/O; only a call read
   let io = 0;
   const count = async (): Promise<never> => { io++; throw Object.assign(new Error("absent"), { code: "ENOENT" }); };
   // Absolute on every OS: a drive path is relative on POSIX and refuses before any read.
-  const host = createHost({ XDG_STATE_HOME: resolve("/isc-fake-state") }, { files: { readFile: count, realpath: count }, fetcher: count });
+  const host = createHost({ XDG_STATE_HOME: resolve("/isc-fake-state") }, { files: { readFile: count, realpath: count, lstat: count }, fetcher: count });
   const reach = new Reach(host);
   expect(io).toBe(0);
   expect((await reach.chain("ses_b")).reason).toContain("no service registration at");
-  expect(io).toBe(1); // one canonical-path check of the one selected file, then refusal; no request
+  expect(io).toBe(1); // one look at the one selected file itself, then refusal; no request
 });
 
 test("every mandatory chain and node field rejects missing and confusable mistyped values", async () => {
