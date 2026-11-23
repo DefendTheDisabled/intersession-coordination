@@ -17,6 +17,8 @@ const gate_ = gate
 import * as service from "../../../src/tui/core/service-v2.ts"
 import { folderRefusal, sessionRefusal } from "../../../src/tui/core/new-window.ts"
 import { Coalesce } from "../../../src/tui/core/flight.ts"
+import { configOf } from "../../../src/tui/v2/binding.ts"
+import { run } from "../../../src/tui/core/run.ts"
 const source = (name: string) => readFileSync(join(SRC, name), "utf8")
 function compile(text: string, names: string[], deps: Record<string, any> = {}) {
   const code = ts.transpileModule(text.replace(/^import .*$/gm, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "h" } }).outputText.replace(/^export /gm, "")
@@ -816,7 +818,9 @@ function presenceFixture(text: string, platform = "linux") {
   const bindTo = async (next: any) => { const p = f.rebind(c); binds.at(-1)!.resolve(next); await p }
   return { c, f, binds, bindTo, gate: () => gate, setHome: (h: any) => { home = h } }
 }
-const reg = (key: string, root: string | null, over: Record<string, unknown> = {}) => ({ key, endpoint: { mode: "attach", url: "http://127.0.0.1:28920" }, registration: { file: "/s/opencode/service-local.json" }, settings: { root, rootMissing: root ? null : "no root", launcher: "L1" }, client: { driver: "/d1" }, clientMissing: null, launcher: "L1", ...over })
+/** Settings read this bind: the file, its real path and the folder it had to be inside, which each ISC command checks again. */
+const PROOF = { file: "/s/config/opencode/isc.jsonc", real: "/s/config/opencode/isc.jsonc", scope: "/s" }
+const reg = (key: string, root: string | null, over: Record<string, unknown> = {}) => ({ key, endpoint: { mode: "attach", url: "http://127.0.0.1:28920" }, registration: { file: "/s/opencode/service-local.json" }, settings: { ...PROOF, root, rootMissing: root ? null : "no root", launcher: "L1" }, client: { driver: "/d1" }, clientMissing: null, launcher: "L1", ...over })
 const rebindCode = slice(presence, "export async function rebind", "/** Reads the service while Open sessions")
 test("rebinding: the latest bind started wins; a reconnect to the same registration keeps its root and adopts the console settings; a new root drops the old one's views; four mutations killed", async () => {
   const check = async (text: string) => {
@@ -829,7 +833,7 @@ test("rebinding: the latest bind started wins; a reconnect to the same registrat
     expect(x.c.home()).toMatchObject({ key: "A", rev: 3 }); expect(x.c.roots).toEqual(["/rA", "/rB", "/rA"]); expect(x.c.resets).toBe(2); expect(x.c.refreshes).toBe(3)
     const same = presenceFixture(text) // the same registration again, with isc.jsonc edited and the console settings changed
     await same.bindTo(reg("A", "/rA")); same.c.setStopGate({ key: "k", rev: 1, gate: { open: true }, at: AT }); same.c.setService(ownedL)
-    await same.bindTo(reg("A", "/edited", { settings: { root: "/edited", rootMissing: null, launcher: "L2" }, client: { driver: "/d2" }, launcher: "L2" }))
+    await same.bindTo(reg("A", "/edited", { settings: { ...PROOF, root: "/edited", rootMissing: null, launcher: "L2" }, client: { driver: "/d2" }, launcher: "L2" }))
     expect(same.c.home()).toMatchObject({ rev: 2, settings: { root: "/rA", launcher: "L2" }, client: { driver: "/d2" }, launcher: "L2" })
     expect(same.gate()).toBeNull(); expect(same.c.service()).toEqual({ kind: "unknown", reason: "not read" }); expect(same.c.resets).toBe(0); expect(same.c.roots).toEqual(["/rA"])
     const control = presenceFixture(text) // unchanged values: still a new revision, nothing about the root changes
@@ -839,7 +843,7 @@ test("rebinding: the latest bind started wins; a reconnect to the same registrat
     // and nothing of the old root is dropped. Against it, a genuinely new registration after the refusal brings its own root.
     const back = presenceFixture(text); await back.bindTo(reg("A", "/rA")); await back.bindTo({ refused: "server could not be read" })
     expect(back.c.roots).toEqual(["/rA"]); expect(back.c.resets).toBe(0)
-    await back.bindTo(reg("A", "/edited", { settings: { root: "/edited", rootMissing: null, launcher: "L1" } }))
+    await back.bindTo(reg("A", "/edited", { settings: { ...PROOF, root: "/edited", rootMissing: null, launcher: "L1" } }))
     expect(back.c.home()).toMatchObject({ key: "A", rev: 3, settings: { root: "/rA" } }); expect(back.c.roots).toEqual(["/rA"]); expect(back.c.resets).toBe(0)
     const moved = presenceFixture(text); await moved.bindTo(reg("A", "/rA")); await moved.bindTo({ refused: "server could not be read" }); await moved.bindTo(reg("B", "/rB"))
     expect(moved.c.home()).toMatchObject({ key: "B", settings: { root: "/rB" } }); expect(moved.c.roots).toEqual(["/rA", "/rB"]); expect(moved.c.resets).toBe(1)
@@ -878,7 +882,28 @@ test("the same registration with settings that could not be read this time: no r
   await check(rebindCode)
   for (const [from, to] of [["sameRegistration && !withheld ? { settings:", "sameRegistration ? { settings:"],
     ["if (withheld) { if (options.refresh !== false) c.refreshService?.(); return }", ""],
-    ['recovering = !!previous && ("refused" in previous || !!previous.settings.unread)', 'recovering = !!previous && "refused" in previous']] as const)
+    ['recovering = !!previous && ("refused" in previous || !previous.settings.real)', 'recovering = !!previous && "refused" in previous']] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
+})
+test("the same registration whose settings file is missing this time: no root and no ISC command until a bind reads them again, as for unreadable settings; then the root returns and its command runs; two mutations killed", async () => {
+  const missing = (key: string) => reg(key, null, { settings: { file: PROOF.file, root: null, rootMissing: `no ISC settings at ${PROOF.file}`, launcher: "L1" } })
+  // Each command's own settings check reads these stand-ins: the proved file is still there and still itself.
+  const files = { kind: () => "file" as const, real: (p: string) => p, read: () => "{}" }
+  const check = async (text: string) => {
+    const x = presenceFixture(text); await x.bindTo(reg("A", "/rA"))
+    const started: unknown[] = [], spawner = ((...args: unknown[]) => { started.push(args); throw new Error("not started in this test") }) as never
+    const attempt = () => run({ tool: "isc", op: "status" }, configOf(x.c.home(), { bun: process.execPath, iscCli: "/pkg/src/cli/isc.ts" }), { spawner, files })
+    expect((await attempt()).error).toStartWith("spawn failed"); expect(started).toHaveLength(1) // read with its proof: the command starts
+    await x.bindTo(missing("A"))
+    expect(x.c.home()).toMatchObject({ key: "A", rev: 2, settings: { root: null, rootMissing: `no ISC settings at ${PROOF.file}` } })
+    expect(x.c.roots).toEqual(["/rA"]); expect(x.c.resets).toBe(0); expect(x.c.activation).toMatchObject({ key: "A", root: "/rA" })
+    expect((await attempt()).error).toBe(`refused: no ISC settings at ${PROOF.file}`); expect(started).toHaveLength(1) // missing: nothing starts
+    await x.bindTo(reg("A", "/rA"))
+    expect(x.c.home()).toMatchObject({ rev: 3, settings: { root: "/rA" } }); expect(x.c.starts).toBe(2)
+    expect((await attempt()).error).toStartWith("spawn failed"); expect(started).toHaveLength(2) // read again: it starts
+  }
+  await check(rebindCode)
+  for (const [from, to] of [["&& !next.settings.real", "&& !!next.settings.unread"], ["sameRegistration && !withheld ? { settings:", "sameRegistration ? { settings:"]] as const)
     await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
 })
 test("a classification or sample a rebind spanned is never kept; Windows keeps no sample; three mutations killed", async () => {

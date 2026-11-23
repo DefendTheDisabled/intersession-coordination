@@ -18,7 +18,7 @@
  */
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
 import { stripJsonc } from "../../core/config.ts"
 import { loopbackHost } from "../../core/service-location.ts"
 
@@ -39,13 +39,19 @@ export const realFiles: Files = {
   read: (path) => { try { return readFileSync(path, "utf8") } catch { return null } },
 }
 
+// Two kinds of comparison. samePath compares paths as given (by settings, the environment or a registration), where
+// Windows folds case as its default folders do. sameReal and within compare real paths, as the filesystem resolved
+// them, exactly: a real path carries the spelling on disk, and in a Windows folder that tells case apart, two names
+// differing only in case are two files. Neither uses path.relative, which ignores case on Windows.
 // resolve() already drops a trailing separator; on POSIX a backslash is part of a name, never a separator.
 const norm = (p: string, platform = process.platform) => { const r = resolve(p); return platform === "win32" ? r.toLowerCase() : r }
 export const samePath = (a: string, b: string, platform = process.platform) => norm(a, platform) === norm(b, platform)
-/** True when `p` is `dir` or inside it, by whole path components: `<dir>/..settings` is inside, `<dir>/../x` is not. */
-export const within = (p: string, dir: string, platform = process.platform) => {
-  const rel = relative(norm(dir, platform), norm(p, platform))
-  return rel === "" || (!isAbsolute(rel) && rel.split(sep)[0] !== "..")
+export const sameReal = (a: string, b: string) => resolve(a) === resolve(b)
+const components = (p: string) => resolve(p).split(sep).filter((part, i) => part !== "" || i === 0)
+/** True when real path `p` is real path `dir` or inside it, by whole components: `<dir>/..settings` is inside, `<dir>/../x` is not. */
+export const within = (p: string, dir: string) => {
+  const inner = components(p), outer = components(dir)
+  return outer.length <= inner.length && outer.every((part, i) => part === inner[i])
 }
 
 /** A regular file that is not a link and whose real path is its own: no redirected folder on the way either. */
@@ -211,7 +217,8 @@ export type SettingsLocation = { file: string; scope: string; configHome: string
 export const siblingSettings = (home: string): SettingsLocation => ({ file: settingsFile(home), scope: home, configHome: join(home, "config"),
   missing: `no ISC settings at ${settingsFile(home)}, the config folder beside this service's state folder; a home whose config and state are not side by side shows no jobs with this acf-opencode` })
 
-const named = (path: string, name: string) => process.platform === "win32" ? basename(path).toLowerCase() === name : basename(path) === name
+// The exact name ISC's command line appends (src/core/config.ts): where a folder tells case apart, another spelling is another file.
+const named = (path: string, name: string) => basename(path) === name
 
 /**
  * Where this service's settings are. The config folder the proved server reports (`opencode` under the service's
@@ -245,9 +252,10 @@ export function settingsLocation(registration: Pick<Registration, "file" | "home
 function sharedHome(config: string, state: unknown, registration: Pick<Registration, "file">, files: Files): string | null {
   if (typeof state !== "string" || !isAbsolute(state)) return null
   const home = dirname(dirname(config))
-  if (!samePath(home, dirname(dirname(resolve(state))))) return null
+  const realHome = files.real(home), stateHome = files.real(dirname(dirname(resolve(state))))
+  if (realHome === null || stateHome === null || !sameReal(realHome, stateHome)) return null
   const reported = files.real(state), registered = files.real(dirname(registration.file))
-  return reported !== null && registered !== null && samePath(reported, registered) ? home : null
+  return reported !== null && registered !== null && sameReal(reported, registered) ? home : null
 }
 
 /** Settings that were not read, with the reason: no root, and a client selection that is unknown, never absent. */
@@ -259,18 +267,19 @@ export type ProvedSettings = { file: string; real: string; scope: string }
  * Checks the window's settings again just before an ISC command runs, and gives the `XDG_CONFIG_HOME` it reads them
  * through. The command opens `<XDG_CONFIG_HOME>/opencode/isc.jsonc` itself, so the file must still lead, inside its
  * folder, to the same real file the window read: a file edited in place still does; one now leading to another file
- * refuses until the console reads its settings again. Where that real file is itself `<folder>/opencode/isc.jsonc`,
- * the command is given `<folder>`, its physical path, so no link on the way is followed again; a settings file that
- * is a link to another file in the home is followed through the link just checked. A change between this check and
- * the command's own read is not detected.
+ * refuses until the console reads its settings again. The command is given the real file's own folder only when
+ * `<that folder>/opencode/isc.jsonc`, spelled exactly as the command opens it, is a regular file resolving to that same
+ * real file, so no link on the way is followed again; otherwise it is given the name the window checked, followed
+ * through the link just checked. A change between this check and the command's own read is not detected.
  */
 export function settingsForChild(proved: ProvedSettings, files: Files): { configHome: string } | { refused: string } {
   const configHome = dirname(dirname(proved.file))
   if (!named(proved.file, "isc.jsonc") || !named(dirname(proved.file), "opencode")) return { refused: `ISC's command line cannot be given ${proved.file}` }
   const now = settingsTarget(proved.file, proved.scope, files)
   if ("refused" in now) return { refused: `ISC's settings are not read: ${now.refused}` }
-  if (!samePath(now.real, proved.real)) return { refused: `${proved.file} now leads to another file than the one this window read; the console reads its settings again when this window next binds` }
-  return named(now.real, "isc.jsonc") && named(dirname(now.real), "opencode") ? { configHome: dirname(dirname(now.real)) } : { configHome }
+  if (!sameReal(now.real, proved.real)) return { refused: `${proved.file} now leads to another file than the one this window read; the console reads its settings again when this window next binds` }
+  const physical = dirname(dirname(now.real)), opened = join(physical, "opencode", "isc.jsonc"), openedReal = files.kind(opened) === "file" ? files.real(opened) : null
+  return openedReal !== null && sameReal(openedReal, now.real) ? { configHome: physical } : { configHome }
 }
 
 /** The home's `isc.jsonc`: `root` and the optional `console` key. The window part never writes it. */
@@ -370,7 +379,7 @@ export function ownedClientRefusal(client: Client, creatingDriver: string | unde
   if (client.origin !== "settings") return null
   if (client.legacy) return "an older Interlink client is accepted only for a home Interlink does not own"
   const a = files.real(client.driver), b = creatingDriver ? files.real(creatingDriver) : null
-  return a && b && samePath(a, b) ? null : "'console.interlinkV2' is not the Interlink driver that created this test service"
+  return a && b && sameReal(a, b) ? null : "'console.interlinkV2' is not the Interlink driver that created this test service"
 }
 
 /** This package's own ISC command line, from this module's folder (`src/tui/core`). Always the same ISC version as the window part. */

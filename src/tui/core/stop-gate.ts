@@ -94,7 +94,7 @@ function command(service: OwnedService, inputs: RouteInputs): string | { none: s
 const NO_CONTROL_ROOT = [
   "   This window does not know this service's Interlink control root, so these commands name none:",
   "   run them, the read-only check below included, in the terminal that created the service, whose",
-  "   environment sets it. From another, Interlink refuses rather than acting on another service.",
+  "   environment sets it. Under a different control root, Interlink refuses rather than acting on another service.",
 ]
 /** The read-only check: which generation the home serves now. It takes no handles and can name a successor. */
 const diagnostic = (cli: string, service: OwnedService) => `${cli} instance-address --home ${posixQuote(service.home)} --json`

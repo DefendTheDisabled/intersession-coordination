@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
 import { bundledClient, candidates, loopbackOrigin, matchRegistration, ownedClientRefusal, ownFile, readHomeSettings, realFiles, regularFile, runtimeRefusal, samePath, selectClient, settingsForChild, settingsLocation, windowEndpoint, within, type Files, type HomeSettings } from "../../src/tui/core/binding.ts"
@@ -12,6 +13,13 @@ import { INTERLINK_REFUSED } from "../../src/tui/core/service-v2.ts"
 
 const tmp = mkdtempSync(join(tmpdir(), "isc-tui-binding-"))
 afterAll(() => rmSync(tmp, { recursive: true, force: true }))
+/** A Windows folder that tells case apart (fsutil's per-folder flag), or null where none can be made here. */
+const caseSensitiveFolder = (() => {
+  if (process.platform !== "win32") return null
+  const d = join(tmp, "case-sensitive"); mkdirSync(d)
+  const r = spawnSync("fsutil", ["file", "setCaseSensitiveInfo", d, "enable"], { encoding: "utf8", windowsHide: true })
+  return r.status === 0 ? d : null
+})()
 let n = 0
 const dir = (...parts: string[]) => { const d = join(tmp, `t${n++}`, ...parts); mkdirSync(d, { recursive: true }); return d }
 const write = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); return path }
@@ -232,6 +240,44 @@ describe("the home's ISC settings", () => {
     expect((settingsForChild({ file: F, real: F, scope: H }, fake({ [F]: own, "/o/isc.jsonc": own }, { moved: { [F]: "/o/isc.jsonc" } })) as { refused: string }).refused).toContain("is not inside the home")
     expect(settingsForChild({ file: join(H, "config", "other", "isc.jsonc"), real: F, scope: H }, fake({ [F]: own }))).toEqual({ refused: `ISC's command line cannot be given ${join(H, "config", "other", "isc.jsonc")}` })
   })
+  test("identity and containment compare real paths exactly: names differing only in case are two folders; a path given in another spelling resolves to the one on disk and is inside", () => {
+    // Containment, by whole components and exact names (path.relative would ignore case on Windows).
+    expect(within(resolve("/x/home/f"), resolve("/x/home"))).toBe(true)
+    expect(within(resolve("/x/Home/f"), resolve("/x/home"))).toBe(false)
+    // The scope given in another spelling of a folder that ignores case: its real path is the one on disk, and the settings inside it are read.
+    const F = resolve("/x/home/config/opencode/isc.jsonc"), onDisk = resolve("/x/Home/config/opencode/isc.jsonc"), own = JSON.stringify({ root: resolve("/isc") })
+    const folding: Files = { kind: (p) => resolve(p) === F || resolve(p) === onDisk ? "file" : null, real: (p) => resolve(p).replace(resolve("/x/home"), resolve("/x/Home")), read: (p) => resolve(p) === onDisk ? own : null }
+    expect(readHomeSettings(resolve("/x/home"), folding, { file: F, scope: resolve("/x/home"), configHome: dirname(dirname(F)), missing: "none" }).root).toBe(resolve("/isc"))
+    // A link out to a sibling folder whose name differs only in case: outside the home.
+    const sibling = resolve("/x/HOME/isc.jsonc"), apart = fake({ [F]: own, [sibling]: own }, { moved: { [F]: sibling } })
+    expect(readHomeSettings(resolve("/x/home"), apart, { file: F, scope: resolve("/x/home"), configHome: dirname(dirname(F)), missing: "none" }).rootMissing).toContain("is not inside the home")
+  })
+  test("each ISC command is given the real file's own folder only when the exact name it opens there resolves to that same file: an ordinary case alias does; a case-distinct pair falls back to the name checked", () => {
+    const H = resolve("/sh"), F = join(H, "config", "opencode", "isc.jsonc"), target = join(H, "alt", "OpenCode", "isc.jsonc"), lower = join(H, "alt", "opencode", "isc.jsonc")
+    const proved = { file: F, real: target, scope: H }
+    // A folder that ignores case: <alt>/opencode/isc.jsonc is the same file on disk.
+    expect(settingsForChild(proved, fake({ [F]: "{}", [target]: "{}", [lower]: "{}" }, { moved: { [F]: target, [lower]: target } }))).toEqual({ configHome: join(H, "alt") })
+    // A folder that tells case apart: <alt>/opencode/isc.jsonc is another file, so the command is given the name checked.
+    expect(settingsForChild(proved, fake({ [F]: "{}", [target]: "{}", [lower]: "{}" }, { moved: { [F]: target } }))).toEqual({ configHome: join(H, "config") })
+    // A real file under another name (settings.jsonc): nothing there to open, so the name checked.
+    const other = join(H, "alt", "opencode", "settings.jsonc")
+    expect(settingsForChild({ ...proved, real: other }, fake({ [F]: "{}", [other]: "{}" }, { moved: { [F]: other } }))).toEqual({ configHome: join(H, "config") })
+  })
+  test.skipIf(!caseSensitiveFolder)("on a real Windows folder that tells case apart, the command is given the name checked, and opening it reads the proved file; a folder that ignores case gives the physical folder", () => {
+    const run = (root: string) => {
+      const home = join(root, `h${n++}`), alt = join(home, "alt"); mkdirSync(join(alt, "OpenCode"), { recursive: true })
+      write(join(alt, "OpenCode", "isc.jsonc"), '{"root":"/proved"}')
+      let distinct = false
+      try { mkdirSync(join(alt, "opencode")); write(join(alt, "opencode", "isc.jsonc"), '{"root":"/other"}'); distinct = true } catch { /* the same folder where case is ignored */ }
+      mkdirSync(join(home, "config")); symlinkSync(join(alt, "OpenCode"), join(home, "config", "opencode"), "junction")
+      const F = join(home, "config", "opencode", "isc.jsonc"), checked = settingsForChild({ file: F, real: realpathSync.native(F), scope: home }, realFiles)
+      if ("refused" in checked) throw new Error(checked.refused)
+      return { distinct, checked, opens: readFileSync(join(checked.configHome, "opencode", "isc.jsonc"), "utf8"), home }
+    }
+    const sensitive = run(caseSensitiveFolder!), ignoring = run(dir("case-ignoring"))
+    expect(sensitive.distinct).toBe(true); expect(sensitive.checked.configHome).toBe(join(sensitive.home, "config")); expect(sensitive.opens).toBe('{"root":"/proved"}')
+    expect(ignoring.distinct).toBe(false); expect(ignoring.checked.configHome).toBe(realpathSync.native(join(ignoring.home, "alt"))); expect(ignoring.opens).toBe('{"root":"/proved"}')
+  })
   test("realFiles: only a path that does not exist is missing", () => {
     const d = dir("kinds"), file = write(join(d, "f.txt"), "x")
     expect(realFiles.kind(join(d, "none.txt"))).toBeNull(); expect(realFiles.kind(join(file, "below"))).toBeNull() // ENOENT, ENOTDIR
@@ -450,6 +496,10 @@ describe("binding, in order", () => {
     expect(configOf({ ...b, rev: 1 }, { bun: "B", iscCli: "I" })).toEqual({ bun: "B", iscCli: "I", iscConfigHome: join(x.h, "config"), iscRoot: resolve(tmp, "isc-root"),
       iscSettings: { file: x.settingsFile, real: realpathSync.native(x.settingsFile), scope: x.h } })
     expect(configOf({ refused: "why" }, { bun: "B", iscCli: "I" })).toEqual({ bun: "B", iscCli: "I", iscRootMissing: "why" })
+    // A root without the proof of the settings it came from (missing or unread this bind) gives no ISC command a root.
+    const { real: _r, scope: _s, ...unproved } = b.settings
+    expect(configOf({ ...b, settings: unproved, rev: 1 }, { bun: "B", iscCli: "I" })).toMatchObject({ iscRootMissing: `ISC's settings in ${b.settings.file} were not read for this binding, so no ISC command runs` })
+    expect(configOf({ ...b, settings: unproved, rev: 1 }, { bun: "B", iscCli: "I" }).iscRoot).toBeUndefined()
     // The same home from an attach-only window on its URL.
     expect(await bind(x, realFiles, ATTACHED())).toMatchObject({ endpoint: ATTACH(), registration: { url: URL_A } })
   })
