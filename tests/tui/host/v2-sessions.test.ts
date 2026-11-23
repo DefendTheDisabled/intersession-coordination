@@ -708,7 +708,7 @@ test("Linux route: the control root is named only when Interlink's viewer hint n
   for (const env of [{ ...viewer, OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME: "/elsewhere/state" }, LINUX.env as Record<string, string>]) {
     const text = route(env)
     expect(text).toContain("OPENCODE_INTERLINK_V2_SCRATCH_ROOT='/home/fixture' '/opt/bun/bun'"); expect(text).not.toContain("OPENCODE_INTERLINK_V2_STATE_ROOT=")
-    expect(text).toContain("run it in the terminal that created the service")
+    expect(text).toContain("in the terminal that created the service, whose")
   }
 })
 

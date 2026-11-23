@@ -11,7 +11,7 @@
  * subscription's ID from its connection state, never from a listener, which would miss the `server.connected`
  * frame of a window that connected before the console loaded.
  */
-import { isAbsolute } from "node:path"
+import { dirname, isAbsolute } from "node:path"
 import { BEFORE_RETIRE, pathSame, type OwnedService } from "./service-v2.ts"
 
 export type StreamSample = { ok: true; own: string; pid: number; count: number; ids: string[] } | { ok: false; reason: string }
@@ -69,7 +69,7 @@ export type RouteInputs = { bun: string; scratchRoot: string; controlRoot: strin
  * says to run it where the service was created.
  */
 export function routeInputs(service: OwnedService, stateBase: string | null, env: Readonly<Record<string, string | undefined>>, bun: string): RouteInputs {
-  const scratchRoot = service.home.replace(/[\\/][^\\/]*$/, "")
+  const scratchRoot = dirname(service.home)
   const hint = env.OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME, control = env.OPENCODE_INTERLINK_V2_STATE_ROOT, scratch = env.OPENCODE_INTERLINK_V2_SCRATCH_ROOT
   const viewerOfThis = !!stateBase && !!hint && isAbsolute(hint) && pathSame(hint, stateBase) && (scratch === undefined || (isAbsolute(scratch) && pathSame(scratch, scratchRoot)))
   return { bun, scratchRoot, controlRoot: viewerOfThis && control && isAbsolute(control) ? control : null }
@@ -86,8 +86,15 @@ function command(service: OwnedService, inputs: RouteInputs): string | { none: s
   const control = inputs.controlRoot ? `OPENCODE_INTERLINK_V2_STATE_ROOT=${posixQuote(inputs.controlRoot)} ` : ""
   return `${control}OPENCODE_INTERLINK_V2_SCRATCH_ROOT=${posixQuote(inputs.scratchRoot)} ${posixQuote(inputs.bun)} ${posixQuote(`--config=${dir}/bunfig.toml`)} --no-env-file --no-install ${posixQuote(service.driver)}`
 }
-/** Where a command with no control root must run: where the service was created, whose environment names it. */
-const NO_CONTROL_ROOT = "   This window does not know this service's Interlink control root, so the command names none: run it in the terminal that created the service, whose environment sets it."
+/**
+ * Where commands with no control root must run: where the service was created, whose environment names it. Interlink
+ * refuses a stop or a check from another control root; it does not act on another service instead.
+ */
+const NO_CONTROL_ROOT = [
+  "   This window does not know this service's Interlink control root, so these commands name none:",
+  "   run them, the read-only check below included, in the terminal that created the service, whose",
+  "   environment sets it. From another, Interlink refuses rather than acting on another service.",
+]
 /** The read-only check: which generation the home serves now. It takes no handles and can name a successor. */
 const diagnostic = (cli: string, service: OwnedService) => `${cli} instance-address --home ${posixQuote(service.home)} --json`
 
@@ -102,7 +109,7 @@ export function stopRoute(gateReason: string, service: OwnedService, inputs: Rou
     "   scripts and viewers.",
     "2. In the terminal that owns it, run this, replacing <REASON>:",
     `   ${cli} retire-instance --home ${posixQuote(service.home)} --instance ${i} --generation ${g} --reason '<REASON>'`,
-    ...(inputs.controlRoot ? [] : [NO_CONTROL_ROOT]),
+    ...(inputs.controlRoot ? [] : NO_CONTROL_ROOT),
     "   <REASON> is user-approved: followed by your own words, for example",
     "   'user-approved: finished testing'. Interlink refuses a missing or empty reason.",
     "3. If nothing is in use, it stops the service and reports retired: true, state \"released\".",
@@ -143,6 +150,7 @@ export function unknownStopRoute(service: OwnedService, inputs: RouteInputs): st
   return [
     "The last Stop server's outcome is unknown, so it is not offered again for this service.",
     ...(typeof cli === "string" ? ["To check, without changing anything:", `  ${diagnostic(cli, service)}`,
+      ...(inputs.controlRoot ? [] : ["Run it in the terminal that created the service: this window does not know its Interlink control root."]),
       `Compare its "instanceId" and "generation" with ${posixQuote(service.instance)} and ${posixQuote(service.generation)}. Matching values only show the address still names this service; different values or no reply are unclear too.`] : []),
     "Ask the agent that owns the test service to reconcile it. Do not run a stop again on that basis.",
   ]

@@ -122,7 +122,9 @@ describe("the route the user can run himself", () => {
     const lines = stopRoute("r", service, { ...inputs, controlRoot: null }) as string[], text = lines.join("\n")
     expect(text).toContain(`   OPENCODE_INTERLINK_V2_SCRATCH_ROOT='/tmp/scratch' '/opt/bun/bun' '--config=/opt/acf/skills/sub-instance-interlink/bunfig.toml' --no-env-file --no-install '/opt/acf/skills/sub-instance-interlink/oc-interlink-v2.ts' retire-instance`)
     expect(text).not.toContain("OPENCODE_INTERLINK_V2_STATE_ROOT")
-    expect(lines).toContain("   This window does not know this service's Interlink control root, so the command names none: run it in the terminal that created the service, whose environment sets it.")
+    expect(text).toContain("This window does not know this service's Interlink control root, so these commands name none:\n   run them, the read-only check below included, in the terminal that created the service")
+    expect(unknownStopRoute(service, { ...inputs, controlRoot: null })).toContain("Run it in the terminal that created the service: this window does not know its Interlink control root.")
+    expect(unknownStopRoute(service, inputs).join("\n")).not.toContain("does not know its Interlink control root")
     expect((stopRoute("r", service, inputs) as string[]).join("\n")).not.toContain("does not know this service's Interlink control root")
   })
   test("the roots come from evidence about this service: its home's folder, and the control root only from Interlink's viewer hint for this window's own state home", () => {
