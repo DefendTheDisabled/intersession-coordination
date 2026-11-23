@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { BEFORE_RETIRE, retirement, type OwnedService } from "../../src/tui/core/service-v2.ts"
 import { hostPath, hostTest } from "./host/host.ts"
-import { posixQuote, sampleStreams, stopRoute, streamGate, unknownStopRoute, type StreamSample } from "../../src/tui/core/stop-gate.ts"
+import { posixQuote, routeInputs, sampleStreams, stopRoute, streamGate, unknownStopRoute, type StreamSample } from "../../src/tui/core/stop-gate.ts"
 
 // Linux Stop server's gate: count 1 AND live IDs exactly [own ID], from one sample whose two own-ID reads agree, taken
 // from the server that was classified (its PID), in an attach-only window; otherwise the route the user can run
@@ -73,7 +73,7 @@ describe("the gate: count 1 AND [own ID], from the classified server, attach-onl
 describe("the route the user can run himself", () => {
   const service: OwnedService = { kind: "owned", home: "/home/fixture/test home", serviceFile: "/home/fixture/test home/state/opencode/service-local.json", instance: "inst_a", generation: "gen_a",
     nativeID: "native_a", pid: 7, port: 5200, directory: "/work/project", driver: "/opt/acf/skills/sub-instance-interlink/oc-interlink-v2.ts" }
-  const inputs = { bun: "/opt/bun/bun", stateRoot: "/home/fixture/.interlink state", scratchRoot: "/tmp/scratch" }
+  const inputs = { bun: "/opt/bun/bun", controlRoot: "/home/fixture/.interlink state", scratchRoot: "/tmp/scratch" }
   test("the exact handles, the creating driver and both roots; no reason, acceptance or token", () => {
     const lines = stopRoute("1 other event-stream client attached; close them first", service, inputs) as string[]
     expect(lines[0]).toBe("Stop server is not offered in this window: 1 other event-stream client attached; close them first.")
@@ -117,9 +117,25 @@ describe("the route the user can run himself", () => {
     expect(lifecycle.slice(0, before)).toContain('["starting", "listening", "stopping"].includes(current.state)') // a run already stopping reaches the same refusal
     expect(lifecycle.slice(intent)).toContain('stoppingKept: latest?.state !== "released"')
   })
-  test("no route without the creating driver or without the roots", () => {
+  test("no route without the creating driver; without a known control root, a command that names none and says where to run it", () => {
     expect(stopRoute("r", { ...service, driver: undefined }, inputs)).toBe("Interlink's receipt does not name the driver that created this test service")
-    expect(stopRoute("r", service, { bun: "/b" })).toBe("this window has no Interlink roots")
+    const lines = stopRoute("r", service, { ...inputs, controlRoot: null }) as string[], text = lines.join("\n")
+    expect(text).toContain(`   OPENCODE_INTERLINK_V2_SCRATCH_ROOT='/tmp/scratch' '/opt/bun/bun' '--config=/opt/acf/skills/sub-instance-interlink/bunfig.toml' --no-env-file --no-install '/opt/acf/skills/sub-instance-interlink/oc-interlink-v2.ts' retire-instance`)
+    expect(text).not.toContain("OPENCODE_INTERLINK_V2_STATE_ROOT")
+    expect(lines).toContain("   This window does not know this service's Interlink control root, so the command names none: run it in the terminal that created the service, whose environment sets it.")
+    expect((stopRoute("r", service, inputs) as string[]).join("\n")).not.toContain("does not know this service's Interlink control root")
+  })
+  test("the roots come from evidence about this service: its home's folder, and the control root only from Interlink's viewer hint for this window's own state home", () => {
+    const base = "/home/fixture/test home/state"
+    const viewer = { OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME: base, OPENCODE_INTERLINK_V2_STATE_ROOT: "/ctl", OPENCODE_INTERLINK_V2_SCRATCH_ROOT: "/home/fixture" }
+    // Interlink keeps each owned home directly in its scratch root, so the home's folder is that root, whatever this window's environment says.
+    expect(routeInputs(service, base, viewer, "/b")).toEqual({ bun: "/b", scratchRoot: "/home/fixture", controlRoot: "/ctl" })
+    expect(routeInputs(service, base, { ...viewer, OPENCODE_INTERLINK_V2_SCRATCH_ROOT: undefined }, "/b").controlRoot).toBe("/ctl")
+    // Roots this window merely holds, a hint for another home, or a hint whose scratch root is not this home's: no control root is named.
+    for (const env of [{ OPENCODE_INTERLINK_V2_STATE_ROOT: "/ctl", OPENCODE_INTERLINK_V2_SCRATCH_ROOT: "/home/fixture" }, { ...viewer, OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME: "/other/state" },
+      { ...viewer, OPENCODE_INTERLINK_V2_SCRATCH_ROOT: "/tmp/scratch" }, { ...viewer, OPENCODE_INTERLINK_V2_STATE_ROOT: "relative" }, {}])
+      expect(routeInputs(service, base, env, "/b")).toEqual({ bun: "/b", scratchRoot: "/home/fixture", controlRoot: null })
+    expect(routeInputs(service, null, viewer, "/b").controlRoot).toBeNull() // an unbound window proves no state home
   })
   test("after an unconfirmed stop: only what is unknown, the read-only check and the owner; never a retire command", () => {
     const lines = unknownStopRoute(service, inputs)

@@ -11,7 +11,8 @@
  * subscription's ID from its connection state, never from a listener, which would miss the `server.connected`
  * frame of a window that connected before the console loaded.
  */
-import { BEFORE_RETIRE, type OwnedService } from "./service-v2.ts"
+import { isAbsolute } from "node:path"
+import { BEFORE_RETIRE, pathSame, type OwnedService } from "./service-v2.ts"
 
 export type StreamSample = { ok: true; own: string; pid: number; count: number; ids: string[] } | { ok: false; reason: string }
 const RE_STREAM = /^evs_[0-9a-f]{32}$/
@@ -57,7 +58,22 @@ export function streamGate(sample: StreamSample, attached: boolean, pid: number)
 /** POSIX single quotes, `'` written as `'\''`. */
 export const posixQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`
 
-export type RouteInputs = { bun: string; stateRoot?: string; scratchRoot?: string }
+/** The Interlink roots a printed command names; a null control root is not known for this service, so none is named. */
+export type RouteInputs = { bun: string; scratchRoot: string; controlRoot: string | null }
+/**
+ * The roots for this service, from evidence about it alone, never from defaults or from whatever this window's
+ * environment happens to hold. The scratch root is the owned home's own folder: Interlink keeps each home it owns
+ * directly inside its scratch root and refuses a stop under any other. The control root is known only when Interlink
+ * opened this window as a viewer of this service: its viewer hint names this window's own state home, and the roots
+ * beside it are the ones it recorded for that service. Otherwise the command names no control root, and the route
+ * says to run it where the service was created.
+ */
+export function routeInputs(service: OwnedService, stateBase: string | null, env: Readonly<Record<string, string | undefined>>, bun: string): RouteInputs {
+  const scratchRoot = service.home.replace(/[\\/][^\\/]*$/, "")
+  const hint = env.OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME, control = env.OPENCODE_INTERLINK_V2_STATE_ROOT, scratch = env.OPENCODE_INTERLINK_V2_SCRATCH_ROOT
+  const viewerOfThis = !!stateBase && !!hint && isAbsolute(hint) && pathSame(hint, stateBase) && (scratch === undefined || (isAbsolute(scratch) && pathSame(scratch, scratchRoot)))
+  return { bun, scratchRoot, controlRoot: viewerOfThis && control && isAbsolute(control) ? control : null }
+}
 /**
  * The route the user can run himself when Stop server is not offered, or why there is none. Only for a proved
  * owned home whose receipt names the creating driver, and only while no dispatch for this generation could have
@@ -66,10 +82,12 @@ export type RouteInputs = { bun: string; stateRoot?: string; scratchRoot?: strin
  */
 function command(service: OwnedService, inputs: RouteInputs): string | { none: string } {
   if (!service.driver) return { none: "Interlink's receipt does not name the driver that created this test service" }
-  if (!inputs.stateRoot || !inputs.scratchRoot) return { none: "this window has no Interlink roots" }
   const dir = service.driver.replace(/[\\/][^\\/]*$/, "")
-  return `OPENCODE_INTERLINK_V2_STATE_ROOT=${posixQuote(inputs.stateRoot)} OPENCODE_INTERLINK_V2_SCRATCH_ROOT=${posixQuote(inputs.scratchRoot)} ${posixQuote(inputs.bun)} ${posixQuote(`--config=${dir}/bunfig.toml`)} --no-env-file --no-install ${posixQuote(service.driver)}`
+  const control = inputs.controlRoot ? `OPENCODE_INTERLINK_V2_STATE_ROOT=${posixQuote(inputs.controlRoot)} ` : ""
+  return `${control}OPENCODE_INTERLINK_V2_SCRATCH_ROOT=${posixQuote(inputs.scratchRoot)} ${posixQuote(inputs.bun)} ${posixQuote(`--config=${dir}/bunfig.toml`)} --no-env-file --no-install ${posixQuote(service.driver)}`
 }
+/** Where a command with no control root must run: where the service was created, whose environment names it. */
+const NO_CONTROL_ROOT = "   This window does not know this service's Interlink control root, so the command names none: run it in the terminal that created the service, whose environment sets it."
 /** The read-only check: which generation the home serves now. It takes no handles and can name a successor. */
 const diagnostic = (cli: string, service: OwnedService) => `${cli} instance-address --home ${posixQuote(service.home)} --json`
 
@@ -84,6 +102,7 @@ export function stopRoute(gateReason: string, service: OwnedService, inputs: Rou
     "   scripts and viewers.",
     "2. In the terminal that owns it, run this, replacing <REASON>:",
     `   ${cli} retire-instance --home ${posixQuote(service.home)} --instance ${i} --generation ${g} --reason '<REASON>'`,
+    ...(inputs.controlRoot ? [] : [NO_CONTROL_ROOT]),
     "   <REASON> is user-approved: followed by your own words, for example",
     "   'user-approved: finished testing'. Interlink refuses a missing or empty reason.",
     "3. If nothing is in use, it stops the service and reports retired: true, state \"released\".",

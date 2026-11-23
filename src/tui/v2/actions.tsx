@@ -10,7 +10,7 @@ import { oneToast, postToasts, stopConfirmOne, stopConfirmTwo, stopMessage, stop
 import { openInDefaultApp } from "../core/shell.ts"
 import { EMPTY_ACCEPTANCE, retirement, sameService, serviceKey, sameBinding, pathSame, interruption, type Acceptance, type OwnedService, type WindowBinding } from "../core/service-v2.ts"
 import { nativeRows, nativeTree, rootOf, sessionGone, validSession, type NativeNode } from "../core/session-v2.ts"
-import { sampleStreams, stopRoute, streamGate, unknownStopRoute } from "../core/stop-gate.ts"
+import { routeInputs, sampleStreams, stopRoute, streamGate, unknownStopRoute } from "../core/stop-gate.ts"
 import { folderRefusal, sessionRefusal, type Launcher } from "../core/new-window.ts"
 import { freshBinding, revOf } from "./binding.ts"
 import { showCursorMenu } from "./context-menu.tsx"
@@ -181,7 +181,9 @@ export function stopDetails(c: Console): string[] {
   const key = serviceKey(s)
   if (c.stopPending.has(key)) return ["A Stop server for this service has been sent and has not answered yet, so nothing else is offered for it until it does."]
   if (process.platform === "win32") return []
-  const inputs = { bun: process.execPath, stateRoot: process.env.OPENCODE_INTERLINK_V2_STATE_ROOT, scratchRoot: process.env.OPENCODE_INTERLINK_V2_SCRATCH_ROOT }
+  // The printed command's roots come from evidence about this service, not from this window's environment alone.
+  const h = c.home(), base = h && !("refused" in h) ? h.registration?.base ?? null : null
+  const inputs = routeInputs(s, base, process.env, process.execPath)
   if (c.stopUnknown.has(key)) return unknownStopRoute(s, inputs)
   const g = c.stopGate()
   if (!g || g.key !== key || g.rev !== revOf(c.home()) || g.gate.open) return []

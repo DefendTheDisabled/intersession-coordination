@@ -696,6 +696,22 @@ test("Linux: Stop server only while the gate is open for this service and bindin
     ["if (c.stopUnknown.has(key)) return unknownStopRoute(s, inputs)", ""], ["|| c.stopPending.has(serviceKey(s))) return []", ") return []"]] as const) diesByAssertion(check, mutateOnce(actionText, from, to))
 })
 
+test("Linux route: the control root is named only when Interlink's viewer hint names this window's bound state home; the scratch root is always the home's folder", () => {
+  const route = (env: Record<string, string>) => {
+    const a = actionFixture(actionText, { ...LINUX, env }), key = service.serviceKey(ownedL)
+    a.c.setService(ownedL); a.c.bound = boundHome({ registration: { base: "/home/fixture/test/state" } })
+    a.c.gate = { key, rev: 1, gate: { open: false, reason: "1 other event-stream client attached; close them first" }, at: AT }
+    return a.f.stopDetails(a.c).join("\n")
+  }
+  const viewer = { OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME: "/home/fixture/test/state", OPENCODE_INTERLINK_V2_STATE_ROOT: "/ctl", OPENCODE_INTERLINK_V2_SCRATCH_ROOT: "/home/fixture" }
+  expect(route(viewer)).toContain("OPENCODE_INTERLINK_V2_STATE_ROOT='/ctl' OPENCODE_INTERLINK_V2_SCRATCH_ROOT='/home/fixture' '/opt/bun/bun'")
+  for (const env of [{ ...viewer, OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME: "/elsewhere/state" }, LINUX.env as Record<string, string>]) {
+    const text = route(env)
+    expect(text).toContain("OPENCODE_INTERLINK_V2_SCRATCH_ROOT='/home/fixture' '/opt/bun/bun'"); expect(text).not.toContain("OPENCODE_INTERLINK_V2_STATE_ROOT=")
+    expect(text).toContain("run it in the terminal that created the service")
+  }
+})
+
 /** One Linux stop through the compiled flow: own-ID reads and server-info replies in order, Interlink's replies in order, the dialogs' answers. */
 async function linuxStop(text: string, opts: { own?: (string | undefined)[]; replies?: unknown[]; answers?: unknown[]; confirm?: (q: any, a: any) => boolean; proc?: Proc; bound?: Record<string, unknown>; enforce?: boolean } = {}) {
   const a = actionFixture(text, opts.proc ?? LINUX), calls: any[] = []; let i = 0, r = 0
