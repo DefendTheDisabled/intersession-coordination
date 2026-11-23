@@ -88,7 +88,8 @@ export function stripJsonc(src: string): string {
     }
     if (c === "}" || c === "]") {
       let j = out.length;
-      while (j > 0 && /\s/.test(out[j - 1] as string)) j--;
+      // Only JSON's own whitespace: `\s` would also pass over a byte-order mark or other Unicode space inside the file.
+      while (j > 0 && /[ \t\n\r]/.test(out[j - 1] as string)) j--;
       if (j > 0 && out[j - 1] === ",") out = out.slice(0, j - 1);
     }
     out += c;

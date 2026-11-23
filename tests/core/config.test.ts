@@ -173,6 +173,9 @@ describe("boundaries fail closed (§9.1, §9.2)", () => {
     expect(await codeOf('\uFEFF{ "notice": { "maxItems": 4 } /* unterminated')).toBe("VALIDATION");
     expect(await codeOf('\uFEFF{ not json }')).toBe("VALIDATION");
     expect(await codeOf('\uFEFF\uFEFF{}')).toBe("VALIDATION"); // one mark is the encoding; a second is content
+    // Inside the file a mark is content, not whitespace: a trailing comma before one is not a trailing comma.
+    expect(await codeOf('{ "notice": { "maxItems": 4, \uFEFF} }')).toBe("VALIDATION");
+    expect(await codeOf('\uFEFF{ "notice": { "maxItems": 4,\u00A0} }')).toBe("VALIDATION");
   });
 
   test("a comment separates tokens: a value split by one is refused, with or without a byte-order mark; a comment between tokens is read", async () => {
