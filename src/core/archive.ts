@@ -477,15 +477,15 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
   const occupied = () =>
     fail("VALIDATION", `the live destination ${dest} already exists; restore never overwrites or merges a live job`, { job: dest });
   if (await destinationPresent(dest)) throw occupied();
-  const archiveDir = dirname(archivePath);
-  await reportOtherRestores(archiveDir, id, warn);
+  await reportOtherRestores(namespace, id, warn);
 
-  // --- 3. Atomic restore: extract into a hidden temporary inside `_archive`, publish it with one rename ---
-  // (CP-int-015) A failed or interrupted restore never leaves a partly restored job where readers look.
-  // Job enumeration never looks inside `_archive`, so readers see either no job or the
-  // whole verified job, never an extraction in progress. The archive's sole top-level
-  // member is `<id>/`, so extracting with the temporary as tar's directory stages `<temp>/<id>/`.
-  const temp = join(archiveDir, `.${id}.isc-tmp-restore-${process.pid}-${randomBytes(6).toString("hex")}`);
+  // --- 3. Atomic restore: extract into a hidden temporary beside the destination, publish it with one rename ---
+  // A failed or interrupted restore never leaves a partly restored job where readers look. The temporary sits in
+  // the destination's own folder, so the final rename never crosses filesystems, wherever `_archive` is mounted.
+  // Its reserved name is never a job ID, so job enumeration skips it: readers see either no job or the whole
+  // verified job, never an extraction in progress. The archive's sole top-level member is `<id>/`, so extracting
+  // with the temporary as tar's directory stages `<temp>/<id>/`.
+  const temp = join(namespace, `.${id}.isc-tmp-restore-${process.pid}-${randomBytes(6).toString("hex")}`);
   try {
     await mkdir(temp);
   } catch (err) {
@@ -552,12 +552,12 @@ async function destinationPresent(dest: string): Promise<boolean> {
  * PID namespace on a shared root) or that restorer's extractor has stopped writing. ISC never
  * removes it; restore names it, for its owner to remove once both are known to have stopped.
  */
-async function reportOtherRestores(archiveDir: string, id: string, warn: Warn): Promise<void> {
+async function reportOtherRestores(namespace: string, id: string, warn: Warn): Promise<void> {
   const pattern = new RegExp(`^\\.${id}\\.isc-tmp-restore-[1-9][0-9]{0,15}-[0-9a-f]+$`);
   let entries;
-  try { entries = await readdir(archiveDir, { withFileTypes: true }); } catch { return; }
+  try { entries = await readdir(namespace, { withFileTypes: true }); } catch { return; }
   for (const entry of entries) {
     if (!pattern.test(entry.name) || !entry.isDirectory()) continue;
-    warn(`isc: ${join(archiveDir, entry.name)} is another restore's staging folder for ${id}, still in use or left by an interrupted restore; ISC ignores it. Remove it by hand only once no restore of ${id} is running and its extraction has ended.`);
+    warn(`isc: ${join(namespace, entry.name)} is another restore's staging folder for ${id}, still in use or left by an interrupted restore; ISC ignores it. Remove it by hand only once no restore of ${id} is running and its extraction has ended.`);
   }
 }

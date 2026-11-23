@@ -409,12 +409,12 @@ describe("restore safety (§10.3, AC16)", () => {
     expect(lost).toHaveLength(1);
     expect(((lost[0] as PromiseRejectedResult).reason as IscError).code).toBe("VALIDATION");
     expect(await exists(join(dir, "events.jsonl"))).toBe(true);
-    expect(await readdir(join(root, "proj", "_archive"))).toEqual(["job-a.tar.gz"]); // neither temporary remains
+    expect((await readdir(join(root, "proj"))).sort()).toEqual(["_archive", "job-a"]); // neither temporary remains
   });
 });
 
 // ===========================================================================
-// Atomic restore (CP-int-015): a restore stages out of sight and publishes in one rename, so
+// Atomic restore: a restore stages out of sight beside its destination and publishes in one rename, so
 // no failure, interruption or concurrent reader ever meets a partly restored job
 // ===========================================================================
 
@@ -424,7 +424,8 @@ describe("restore staging (CP-int-015 Part R)", () => {
     { name: "job-a/events.jsonl", content: terminalLog(5) },
     { name: "job-a/plan.md", content: "# plan\n" },
   ];
-  const visible = async (root: string) => (await readdir(join(root, "proj"))).sort();
+  // What a reader lists in the namespace: a restore's reserved staging name is never a job.
+  const visible = async (root: string) => (await readdir(join(root, "proj"))).filter((n) => !n.startsWith(".")).sort();
 
   test("an archive that lists cleanly but fails to extract leaves no job and no temporary", async () => {
     const root = await newRoot();
@@ -461,17 +462,17 @@ describe("restore staging (CP-int-015 Part R)", () => {
     async () => {
       const root = await newRoot();
       const dir = join(root, "proj", "job-a");
-      const archiveDir = join(root, "proj", "_archive");
+      const namespace = join(root, "proj");
       await writeArchive(dir, tarball(job(), "0000644"));
       const logs: string[] = [];
       const err = await restoreJob(dir, collect(logs)).catch((e) => e);
       expect((err as IscError).code).toBe("VALIDATION");
       expect(await exists(dir)).toBe(false);
       expect(await visible(root)).toEqual(["_archive"]);
-      const left = (await readdir(archiveDir)).filter((n) => n.startsWith(".job-a.isc-tmp-restore-"));
+      const left = (await readdir(namespace)).filter((n) => n.startsWith(".job-a.isc-tmp-restore-"));
       expect(left).toHaveLength(1);
       expect(logs.some((l) => l.includes(left[0]!) && /could not remove the restore temporary/.test(l))).toBe(true);
-      await chmod(join(archiveDir, left[0]!, "job-a"), 0o755); // so the test's own cleanup can remove it
+      await chmod(join(namespace, left[0]!, "job-a"), 0o755); // so the test's own cleanup can remove it
     },
   );
 
@@ -479,11 +480,11 @@ describe("restore staging (CP-int-015 Part R)", () => {
     const root = await newRoot();
     const dir = await makeJob(root, terminalLog(5));
     await archiveJob(dir, 1, noop);
-    const archiveDir = join(root, "proj", "_archive");
+    const namespace = join(root, "proj");
     // A locally absent PID may be a live restorer in another PID namespace on a shared root,
     // or a dead restorer whose extractor still writes: neither leftover is ISC's to delete.
-    const dead = join(archiveDir, `.job-a.isc-tmp-restore-${await deadPid()}-0a1b2c`);
-    const live = join(archiveDir, `.job-a.isc-tmp-restore-${process.pid}-3d4e5f`);
+    const dead = join(namespace, `.job-a.isc-tmp-restore-${await deadPid()}-0a1b2c`);
+    const live = join(namespace, `.job-a.isc-tmp-restore-${process.pid}-3d4e5f`);
     for (const t of [dead, live]) {
       await mkdir(join(t, "job-a"), { recursive: true });
       await writeFile(join(t, "job-a", "events.jsonl"), terminalLog(5).slice(0, 40), "utf8"); // a partial log
@@ -507,21 +508,21 @@ describe("restore staging (CP-int-015 Part R)", () => {
     const { randomBytes } = await import("node:crypto");
     for (let i = 0; i < 6; i++) await writeFile(join(dir, `payload-${i}.bin`), randomBytes(4 << 20)); // incompressible
     await archiveJob(dir, 1, noop);
-    const archiveDir = join(root, "proj", "_archive");
+    const namespace = join(root, "proj");
     const child = spawn(process.execPath, ["-e",
       `const { restoreJob } = await import(${JSON.stringify(join(import.meta.dir, "../../src/core/archive.ts"))}); await restoreJob(${JSON.stringify(dir)}, () => {});`],
       { stdio: "ignore" });
     const staging = new RegExp(`^\\.job-a\\.isc-tmp-restore-${child.pid}-`);
     let killedTemp: string | undefined, stagedAtKill = -1;
     for (const until = Date.now() + 20_000; Date.now() < until && !killedTemp;) {
-      const temp = (await readdir(archiveDir)).find((n) => staging.test(n));
-      const tree = temp && join(archiveDir, temp, "job-a");
+      const temp = (await readdir(namespace)).find((n) => staging.test(n));
+      const tree = temp && join(namespace, temp, "job-a");
       const names = tree ? await readdir(tree).catch(() => undefined) : undefined;
       // Kill only while extraction is visibly incomplete, so publication cannot yet have happened.
       if (names && names.filter((n) => n.endsWith(".bin")).length < 6 && !(await exists(dir))) {
         stagedAtKill = names.length;
         child.kill("SIGKILL");
-        killedTemp = join(archiveDir, temp!);
+        killedTemp = join(namespace, temp!);
       } else if (child.exitCode !== null) break;
       else await new Promise((r) => setTimeout(r, 2));
     }
@@ -566,14 +567,15 @@ describe("restore staging (CP-int-015 Part R)", () => {
     for (let i = 0; i < 6; i++) await writeFile(join(dir, `payload-${i}.bin`), randomBytes(payload)); // incompressible
     const expected = (await readdir(dir)).sort();
     await archiveJob(dir, 1, noop);
-    const archiveDir = join(root, "proj", "_archive");
+    const archiveDir = join(root, "proj", "_archive"), namespace = join(root, "proj");
     const staging = /^\.job-a\.isc-tmp-restore-/;
-    let done = false;
+    let done = false, stagedInArchive = 0;
     const restored = restoreJob(dir, noop).finally(() => { done = true; });
     let overlapped = 0; // samples taken while extraction was under way
     const partial: string[] = [];
     while (!done) {
-      const inProgress = (await readdir(archiveDir)).some((n) => staging.test(n));
+      const inProgress = (await readdir(namespace)).some((n) => staging.test(n));
+      if ((await readdir(archiveDir)).some((n) => staging.test(n))) stagedInArchive++;
       if (await exists(dir)) {
         const names = (await readdir(dir)).sort();
         if (JSON.stringify(names) !== JSON.stringify(expected)) partial.push(`names ${names.join(",")}`);
@@ -587,10 +589,38 @@ describe("restore staging (CP-int-015 Part R)", () => {
     }
     expect(await restored).toBe(dir);
     expect(partial).toEqual([]);
-    expect(overlapped).toBeGreaterThan(0); // the reader really ran during extraction
+    expect(overlapped).toBeGreaterThan(0); // the reader really ran during extraction, staged beside the destination
+    expect(stagedInArchive).toBe(0); // never inside `_archive`, which may be another filesystem
     expect((await readdir(dir)).sort()).toEqual(expected);
     expect((await checkLiveJob(dir)).ok).toBe(true);
   }, 60_000);
+
+  // A second filesystem needs a mount, which only root can make (the final-tag Linux run includes it as root). Staging
+  // inside `_archive` would need a rename across filesystems, which fails (EXDEV) and restores nothing.
+  test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)(
+    "with `_archive` on another filesystem, a restore still publishes the whole job and keeps the archive",
+    async () => {
+      const { spawnSync } = await import("node:child_process");
+      const root = await newRoot();
+      const log = terminalLog(5);
+      const dir = await makeJob(root, log);
+      const archiveDir = join(root, "proj", "_archive");
+      await mkdir(archiveDir);
+      expect(spawnSync("mount", ["-t", "tmpfs", "-o", "size=64m", "isc-test-archive", archiveDir]).status).toBe(0);
+      try {
+        expect((await stat(archiveDir)).dev).not.toBe((await stat(join(root, "proj"))).dev);
+        await archiveJob(dir, 1, noop);
+        expect(await exists(dir)).toBe(false);
+        expect(await restoreJob(dir, noop)).toBe(dir);
+        expect(await readFile(join(dir, "events.jsonl"), "utf8")).toBe(log);
+        expect((await checkLiveJob(dir)).ok).toBe(true);
+        expect(await readdir(archiveDir)).toEqual(["job-a.tar.gz"]);
+        expect((await readdir(join(root, "proj"))).sort()).toEqual(["_archive", "job-a"]);
+      } finally {
+        spawnSync("umount", [archiveDir]);
+      }
+    },
+  );
 
   test("a directory rename refuses a nonempty destination, which the loser of a concurrent restore relies on", async () => {
     const root = await newRoot();

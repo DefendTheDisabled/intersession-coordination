@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fail, internal } from "./errors.js";
 import { run } from "./exec.js";
 import { isValidJobId, isValidProject } from "./model.js";
+import { RESERVED_TMP } from "./plan.js";
 import { type JobState, replayFile } from "./replay.js";
 
 export interface JobAddress {
@@ -215,7 +216,8 @@ export async function enumerateJobDirs(root: string, log: (m: string) => void): 
       continue;
     }
     for (const je of jobs) {
-      if (!je.isDirectory() || je.name === "_archive") continue;
+      // A restore stages a job under a reserved temporary name beside its destination; it is no job, so no warning.
+      if (!je.isDirectory() || je.name === "_archive" || RESERVED_TMP.test(je.name)) continue;
       if (!isValidJobId(je.name)) {
         log(`isc: skipping '${join(pdir, je.name)}': not a valid job ID`);
         continue;
