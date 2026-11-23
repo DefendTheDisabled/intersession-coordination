@@ -1,5 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 /** Job/channel and console-owned input. */
+// The message box and its `@` list are adapted from OpenCode's packages/tui/src/component/prompt/index.tsx and autocomplete.tsx; see THIRD_PARTY_NOTICES.
 import { SyntaxStyle, type BoxRenderable, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { join } from "node:path"

@@ -1,6 +1,7 @@
 Third-party notices
 
-ISC includes the following third-party code. Its own licence is in LICENSE.
+ISC includes the following third-party code. Its own licence is in LICENSE; every
+file not named below is ISC's own and covered by LICENSE alone.
 
 ------------------------------------------------------------------------------
 
@@ -29,3 +30,63 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+------------------------------------------------------------------------------
+
+OpenCode
+https://github.com/anomalyco/opencode
+Parts of the files below are adapted from OpenCode's source at release v2.2.5
+(commit 9bbb8ce18c80f099e0e448775f59d965ead40a21), or from an earlier revision
+of the same upstream file. Each file names its source in a comment.
+
+  src/tui/core/clipboard.ts      packages/tui/src/clipboard.ts
+  src/tui/core/context-menu.ts   packages/tui/src/component/session-tabs.tsx
+  src/tui/core/filter.ts         packages/tui/src/ui/dialog-select.tsx
+  src/tui/core/mention.ts        packages/tui/src/prompt/display.ts
+  src/tui/v2/context-menu.tsx    packages/tui/src/component/session-tabs.tsx
+  src/tui/v2/job.tsx             packages/tui/src/component/prompt/index.tsx,
+                                 packages/tui/src/component/prompt/autocomplete.tsx
+  src/tui/v2/jobs.tsx            packages/tui/src/ui/dialog-select.tsx
+  src/tui/v2/mention.ts          packages/tui/src/prompt/display.ts
+  src/tui/v2/shared.tsx          packages/tui/src/util/scroll.ts,
+                                 packages/tui/src/ui/border.ts
+  src/core/host.ts               packages/schema/src/identifier.ts
+
+MIT License
+
+Copyright (c) 2025 opencode
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+
+open 10.1.2
+https://github.com/sindresorhus/open
+The Windows branch of src/tui/core/shell.ts follows its index.js: the PowerShell
+program, its arguments and a Base64 UTF-16LE encoded command.
+
+MIT License
+
+Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

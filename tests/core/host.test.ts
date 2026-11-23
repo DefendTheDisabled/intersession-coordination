@@ -413,6 +413,7 @@ test("S1: a replacement between the inbox and exact reads discards the exact pro
 });
 
 test("message IDs keep the historical bridge's vectors and default sources", () => {
+  // Synthetic vectors: each ID is generateMessageId's output for the fixed times below and the fixed bytes `random` returns.
   const random = (n: number) => Uint8Array.from({ length: n }, (_, i) => [0, 1, 61, 62, 127, 255][i % 6]!);
   expect([1_700_000_000_000, 1_700_000_000_000, 1_700_000_000_001, 1_699_999_999_999, 0, 0].map((t) => generateMessageId(t, random))).toEqual([
     "msg_bcfe5680000101z03701z03701", "msg_bcfe5680000201z03701z03701", "msg_bcfe5680100101z03701z03701",

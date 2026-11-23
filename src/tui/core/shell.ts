@@ -1,6 +1,7 @@
 /**
  * Open a file in its default app: the console's one effect outside ISC and Interlink besides copying, which uses
- * OpenTUI's clipboard (core/clipboard.ts). On Windows it copies `open` 10.1.2's PowerShell `Start` (index.js), from a
+ * OpenTUI's clipboard (core/clipboard.ts). On Windows it copies `open` 10.1.2's PowerShell `Start` (sindresorhus/open
+ * index.js; see THIRD_PARTY_NOTICES), from a
  * hidden child: the path is a PowerShell single-quoted literal inside an encoded command, so spaces, `'`, `&` and `%`
  * are inert. On Linux it runs `xdg-open <path>` as a plain argument list, in a desktop-scoped environment. Other
  * platforms answer `unsupported: <platform>`. Nothing is ever killed: an open request may still act after the

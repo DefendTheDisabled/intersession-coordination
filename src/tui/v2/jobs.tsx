@@ -1,5 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 /** Live /jobs: supported dialog.show, not dialog.select's frozen array. Native list spacing, keys and focus. */
+// The list is adapted from OpenCode's DialogSelect, packages/tui/src/ui/dialog-select.tsx; see THIRD_PARTY_NOTICES.
 import { type InputRenderable, type ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"

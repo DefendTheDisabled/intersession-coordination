@@ -1,4 +1,5 @@
 /** OpenTUI 0.8 editor offsets use the renderer's negotiated width method, not Bun's process-global width. */
+// Adapted from OpenCode's packages/tui/src/prompt/display.ts (offsets and mentionTriggerIndex); see THIRD_PARTY_NOTICES.
 import { measureEditText } from "@opentui/core"
 import type { Mention } from "../core/mention.ts"
 export function offsets(widthMethod: Parameters<typeof measureEditText>[1]["widthMethod"]) {

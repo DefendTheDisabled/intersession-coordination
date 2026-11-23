@@ -219,6 +219,7 @@ function activityOf(row: Bag | undefined): ReachSession["activity"] {
 let lastMessageTimestamp = 0, messageCounter = 0;
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 /** Core's ascending message ID: 12 hex digits of time and a per-millisecond counter, then 14 random base-62 characters. */
+// Adapted from OpenCode's packages/schema/src/identifier.ts (create); see THIRD_PARTY_NOTICES.
 export function generateMessageId(timestamp = Date.now(), random: (length: number) => Uint8Array = (length) => crypto.getRandomValues(new Uint8Array(length))): string {
   if (timestamp !== lastMessageTimestamp) { lastMessageTimestamp = timestamp; messageCounter = 0; }
   messageCounter++;

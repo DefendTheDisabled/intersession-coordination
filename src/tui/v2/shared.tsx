@@ -239,6 +239,7 @@ export function Guard(props: { api: Context; label: string; children: JSX.Elemen
   return <ErrorBoundary fallback={(error) => <box paddingLeft={1}><text fg={colors(props.api).error}>Failed to show this page ({String(error?.message ?? error)})</text></box>}>{props.children}</ErrorBoundary>
 }
 export const RE_JOB = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
+// OpenCode's EmptyBorder and SplitBorder characters, packages/tui/src/ui/border.ts; see THIRD_PARTY_NOTICES.
 export const EMPTY_BORDER = { topLeft: "", bottomLeft: "", vertical: "", topRight: "", bottomRight: "", horizontal: " ", bottomT: "", topT: "", cross: "", leftT: "", rightT: "" }
 export const SPLIT_BORDER = { ...EMPTY_BORDER, vertical: "┃" }
 export const PLACE = "info" as const

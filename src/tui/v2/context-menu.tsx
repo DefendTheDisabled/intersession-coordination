@@ -1,5 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 /** Native ff09 TabContextMenu pattern: terminal coordinates through a root Portal, never sidebar-clipped. */
+// Adapted from OpenCode's TabContextMenu, packages/tui/src/component/session-tabs.tsx; see THIRD_PARTY_NOTICES.
 import { BoxRenderable, type ScrollBoxRenderable } from "@opentui/core"
 import { Portal, useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js"
