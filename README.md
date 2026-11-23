@@ -480,7 +480,7 @@ sessions are coordinating, inside the window the user already works in:
 Interrupt session and Stop server run Interlink's command-line client, which comes with
 acf-opencode. The console asks the user to confirm first where an action needs it: Stop server
 always, and Interrupt session when the console shows subagents under the session, since
-interrupting a session can also interrupt its running subagents. Then it runs the client. For
+interrupting a session also interrupts its running subagents, in one step. Then it runs the client. For
 Interrupt session, the client checks that the service's registration still names the same service
 and reads whether the session and its subagents are running; if the registration has changed or
 that read fails, it sends nothing. It then asks acf-opencode to interrupt the session, waits up to
