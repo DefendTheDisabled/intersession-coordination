@@ -428,6 +428,9 @@ and [Install on acf-opencode](#install-on-acf-opencode), step 2). The console sh
 sessions are coordinating, inside the window the user already works in:
 
 - **Jobs**: the sidebar's recent jobs and `/jobs`, a searchable list of open and archived jobs.
+- **User Tasks**: a sidebar link that opens acf-opencode's User Tasks list, the open tasks agents
+  have sent the user; it shows only where acf-opencode offers that list in the window. See:
+  [User Tasks](docs/reference.md#user-tasks).
 - **A job's page**: its log, the plan and its participants. The user can post there as `user`,
   the same post `isc write --as-user` makes. Typing `@` and choosing a participant, or choosing
   Mention in the participant's menu, addresses the post to that participant, as `--to` does;

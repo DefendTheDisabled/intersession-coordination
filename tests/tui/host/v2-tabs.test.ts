@@ -145,9 +145,11 @@ hostTest("openJob closes the menu and dialog, then opens the job in its own tab 
 
 hostTest("sidebar click and its menu's Open both open the job in a tab; the other sidebar links are not job opens; two mutants killed", () => {
   const sidebar = between(tuiText, "function Sidebar(", "export default Plugin.define")
-  const code = `${sidebar}\n${between(source("shared.tsx"), "export const clicked", "export type Crumb")}\n${between(source("context-menu.tsx"), "export function claimRight")}\n${hostText}\n${between(jobsText, "export function openJob", "/** A coalesced archive")}`
+  const code = `${sidebar}\n${between(source("shared.tsx"), "export const clicked", "export type Crumb")}\n${between(source("context-menu.tsx"), "export function claimRight")}\n${hostText}\n${between(source("host.ts"), "export const USER_TASKS", "/** Raw, read-only preference.")}\n${between(jobsText, "export function openJob", "/** A coalesced archive")}`
   const check = (text: string) => {
     const r = rig("opens"), menus: any[] = [], links: string[] = [], jobs = [job("p/a"), job("p/b")], expectedIds = present.sidebarJobs(jobs).map((x) => x.id)
+    // The window offers acf-opencode's User Tasks command, so its link is shown too (v2-user-tasks.test.ts covers when it is not).
+    r.api.keymap.commands = () => [{ id: "session.user_tasks" }]; r.api.keymap.dispatch = (id: string) => links.push(id)
     const c: any = { api: r.api, closeMenu() {}, refreshJobs: async () => {}, jobs: () => ok({ jobs }), goodJobs: () => ok({ jobs }), home: () => null }
     const make = compile(text, ["Sidebar"], { ...solid, h, For, Show, ID, ROUTES, colors: () => ({}), fire: (f: any) => void f(), onRootChange() {}, sidebarJobs: present.sidebarJobs, sidebarNote: present.sidebarNote,
       sidebarTime: present.sidebarTime, noRoot: () => null, showCursorMenu: (_c: any, at: any, items: any, pick: any) => menus.push({ at, items, pick }), JobId: () => null, Lines: () => null,
@@ -160,8 +162,8 @@ hostTest("sidebar click and its menu's Open both open the job in a tab; the othe
     rows[1].props.onMouseUp({ button: 2, x: 4, y: 7, preventDefault() {}, stopPropagation() {} }) // a right click shows the one-item menu, and picking it opens
     expect(menus.length).toBe(1); expect(menus[0].items).toEqual([{ id: "open", title: "Open" }]); expect(menus[0].at).toEqual({ x: 4, y: 7 }); expect(r.opens.length).toBe(1)
     menus[0].pick("open"); expect([r.opens.length, r.navs.length]).toEqual([2, 0]); expect(r.opens[1].data.job).toBe(expectedIds[1])
-    for (const text of ["All jobs", "Open sessions"]) subtree(out).find((n) => n.type === "text" && n.props.children === text)!.props.onMouseUp({ button: 0 }) // the dialog and the sessions page
-    expect(links).toEqual(["jobs", "open"]); expect([r.opens.length, r.navs.length]).toEqual([2, 0]) // neither is a job open
+    for (const text of ["All jobs", "Open sessions", "User Tasks"]) subtree(out).find((n) => n.type === "text" && n.props.children === text)!.props.onMouseUp({ button: 0 }) // the dialog, the sessions page and the host's list
+    expect(links).toEqual(["jobs", "open", "session.user_tasks"]); expect([r.opens.length, r.navs.length]).toEqual([2, 0]) // none is a job open
     rr.dispose()
   }
   check(code)

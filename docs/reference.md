@@ -465,6 +465,18 @@ In Open sessions, each top-level session's agent and model are bold, in the colo
 that agent in its conversation, taken from acf-opencode's own resolver; subagent rows are grey. An
 acf-opencode without that resolver leaves the identities plain bold.
 
+### User Tasks
+
+The sidebar's ISC section ends with the links All jobs and Open sessions. A third link, User Tasks,
+shows only while acf-opencode offers its own User Tasks command, `session.user_tasks`, in this
+window: that command must be among the commands the window's keymap reports as currently
+reachable (`keymap.commands()` in acf-opencode's plugin interface) and must not be disabled.
+acf-opencode enables the command while its service offers User Tasks. The console reads that list
+reactively, so the link appears and disappears with the command. Clicking the link dispatches the
+command, and acf-opencode opens its own list of open User Tasks across the service in this window.
+The console reads no User Task itself and shows no count. A window whose acf-opencode has no such
+command, or whose plugin interface has no `keymap.commands`, shows no link.
+
 ### What each feature needs
 
 A window can load the console only when ISC's plugin is active for the window's default location,
@@ -486,6 +498,8 @@ loading can still fail. Once loaded, each part of the console has its own requir
   ([Settings](#settings)).
 - **Stop server on Linux** needs acf-opencode's event-stream count, the stream IDs and the window's
   own stream ID ([Stop server on Linux](#stop-server-on-linux)).
+- **The User Tasks link** needs acf-opencode's `session.user_tasks` command, reachable and enabled
+  in the window ([User Tasks](#user-tasks)).
 
 ### What it reads, and how each is proved
 

@@ -21,6 +21,20 @@ export function ownStream(api: Context): (() => string | undefined) | undefined 
   return typeof stream?.id === "function" ? () => stream.id!() : undefined
 }
 
+/** The command that opens acf-opencode's own User Tasks list in the window it runs in. */
+export const USER_TASKS = "session.user_tasks"
+/**
+ * Whether this window offers that list: the command is among the keymap's currently reachable commands and is enabled.
+ * Reactive when read in a Solid computation. A host whose plugin interface has no `keymap.commands`, or whose Core has
+ * no such command, offers none, so the console shows no link there.
+ */
+export function userTasksOffered(api: Context): boolean {
+  if (typeof (api.keymap as Partial<Context["keymap"]>).commands !== "function") return false
+  const command = api.keymap.commands().find((c) => c.id === USER_TASKS)
+  if (!command) return false
+  return typeof command.enabled === "function" ? command.enabled() === true : command.enabled !== false
+}
+
 /** Raw, read-only preference. Called by shared formatting INSIDE Solid computations, never snapshotted at setup. */
 export const clockSetting = (context: Context): Context["clock"] => context.clock
 
