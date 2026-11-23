@@ -467,15 +467,18 @@ acf-opencode without that resolver leaves the identities plain bold.
 
 ### User Tasks
 
-The sidebar's ISC section ends with the links All jobs and Open sessions. A third link, User Tasks,
-shows only while acf-opencode offers its own User Tasks command, `session.user_tasks`, in this
-window: that command must be among the commands the window's keymap reports as currently
-reachable (`keymap.commands()` in acf-opencode's plugin interface) and must not be disabled.
-acf-opencode enables the command while its service offers User Tasks. The console reads that list
-reactively, so the link appears and disappears with the command. Clicking the link dispatches the
-command, and acf-opencode opens its own list of open User Tasks across the service in this window.
-The console reads no User Task itself and shows no count. A window whose acf-opencode has no such
-command, or whose plugin interface has no `keymap.commands`, shows no link.
+The sidebar's ISC section has a row with the links All jobs and Open sessions. Below it, on a row
+of its own, a User Tasks link shows only while acf-opencode offers its own User Tasks command,
+`session.user_tasks`, in this window: that command must be in the window's list of currently
+reachable commands (`keymap.commands()` in acf-opencode's plugin interface) and must not be
+disabled. acf-opencode enables the command while its service offers User Tasks. The console
+watches that command list, not any task data, so the link appears and disappears with the
+command. Clicking the link asks acf-opencode to run the command: if the window still offers it,
+acf-opencode opens its own User Tasks dialog, listing the open User Tasks across the service; if
+the command has since been disabled or removed, nothing opens. acf-opencode decides which tasks
+the dialog lists and what it shows; the console reads no User Task and shows no count. A window
+whose acf-opencode has no such command, or whose plugin interface has no `keymap.commands`, shows
+no link.
 
 ### What each feature needs
 

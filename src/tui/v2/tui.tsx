@@ -35,7 +35,9 @@ function Sidebar(props: { c: Console }) {
       onRightClick(c, (at) => showCursorMenu(c, at, [{ id: "open", title: "Open" }], () => openJob(c, r)))(e)
     }}><JobId api={api} id={r.id} /><text fg={theme().textMuted} flexShrink={0} wrapMode="none"> {sidebarTime(r)}</text></box>}</For>
     <Show when={sidebarNote(c.jobs(), c.goodJobs(), recent().length, c.home() ? noRoot(c) : null)}>{(l) => <box paddingLeft={2}><Lines api={api} lines={[l()]} /></box>}</Show>
-    <box flexDirection="row" paddingLeft={2}><text fg={theme().primary} onMouseUp={clicked(api, () => showJobs(c))}>All jobs</text><text fg={theme().textMuted}> · </text><text fg={theme().primary} onMouseUp={clicked(api, () => openSessionsPage(c))}>Open sessions</text><Show when={userTasks()}><text fg={theme().textMuted}> · </text><text fg={theme().primary} onMouseUp={clicked(api, () => api.keymap.dispatch(USER_TASKS))}>User Tasks</text></Show></box>
+    <box flexDirection="row" paddingLeft={2}><text fg={theme().primary} onMouseUp={clicked(api, () => showJobs(c))}>All jobs</text><text fg={theme().textMuted}> · </text><text fg={theme().primary} onMouseUp={clicked(api, () => openSessionsPage(c))}>Open sessions</text></box>
+    {/* Its own row: a third link on the row above does not fit the host's 42-column sidebar. */}
+    <Show when={userTasks()}><box flexDirection="row" paddingLeft={2}><text fg={theme().primary} onMouseUp={clicked(api, () => api.keymap.dispatch(USER_TASKS))}>User Tasks</text></box></Show>
   </box>
 }
 export default Plugin.define({
