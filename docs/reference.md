@@ -321,7 +321,8 @@ and never starts a service:
 ISC refuses a registration that is itself a link to another file: the service renames each new
 registration into place, so a link there was put by someone else and can name another home's
 service. The folders above it may be links or junctions (a state folder kept on another disk, for
-example), since the service writes the file and ISC reads it through the same path. ISC also
+example), since the service writes the file and ISC reads it through the same path; ISC then reads
+the physical file it checked, not the path again. ISC also
 refuses a registration that does not name a local loopback `http:`
 address (any address in 127.0.0.0/8, `[::1]` or `localhost`, with no credentials, path, query or
 fragment), and a service whose `/api/info` does not report the registered process ID (and version,
@@ -512,8 +513,10 @@ checks that the result is
 a valid job: a folder named with a valid job ID, holding readable regular `events.jsonl` and
 `plan.md` files, whose log replays with an accepted opening record and its creator's founding
 join. Later records are not part of that check: an invalid one is skipped with a warning whenever
-the job is read, as in a live job. Only then does the restore rename the folder into place in one
-step: until then no job is visible, so readers and writers never see a partial one. A damaged
+the job is read, as in a live job. Only then does the restore rename the verified folder into
+place, one rename that fails if anything is at the job's path: until then no job is visible, so
+readers and writers never see a partial one. If the project folder cannot be listed for other
+restores' staging folders, the restore warns and goes on. A damaged
 archive, a failed check or an interruption before the rename leaves no job behind, and the archive
 is kept; an interruption after the rename leaves the complete job. After a failure the restore
 tries to remove its staging folder; that removal is best effort: if it fails (a scanner holding a
@@ -608,13 +611,14 @@ opted out, as the opening of [The coordination console](#the-coordination-consol
 window that can read the package directory but cannot resolve that export shows no console, and
 loading can still fail. Once loaded, each part of the console has its own requirements:
 
-- **Job views** need the bound home to keep its `config` and `state` folders side by side and its
-  `isc.jsonc` to give an absolute `root`
-  ([What it reads, and how each is proved](#what-it-reads-and-how-each-is-proved)). acf-opencode
-  does not tell a window where its service's settings are, or which root ISC derives for a
-  session when `isc.jsonc` names none, so the console uses only the settings it can prove are this
-  service's: those beside the proved state folder. Another layout shows no jobs, and says where it
-  looked; the `isc` command line works in any layout.
+- **Job views** need an absolute `root` in the `isc.jsonc` of the service's config folder, which
+  acf-opencode's server info reports, so any layout works
+  ([What it reads, and how each is proved](#what-it-reads-and-how-each-is-proved)). With an
+  acf-opencode that does not report it, the console reads the settings beside the proved state
+  folder instead, so the home must keep its `config` and `state` folders side by side, with no link
+  on the registration's path; another layout shows no jobs and says where it looked. The console
+  never uses a root ISC derives when `isc.jsonc` names none. The `isc` command line works in any
+  layout.
 - **Interrupt session and Stop server** need Interlink's command-line client: the one bundled with
   acf-opencode, or one named in `console.interlinkV2` ([Settings](#settings)).
 - **Copy** needs either one of two routes, as acf-opencode's own Copy does: the host clipboard,
@@ -650,8 +654,8 @@ input itself, and proves it before using it:
 | ISC's command-line tool | This package's own `src/cli/isc.ts` | The same package, so the same ISC version |
 | The window's endpoint | How acf-opencode reached its server: the one `--server <url>` an attach-only window was started with, or, in a default-mode window, the registration in its own state folder, which it connects through | A local loopback HTTP address (any address in 127.0.0.0/8, `[::1]` or `localhost`). A remote `--server`, two of them, or `--standalone` binds the window to no home |
 | The window's service | The registration, `<state>/opencode/service-local.json`, that names that endpoint and the PID the window's server reports. `<state>` is tried in order: `XDG_STATE_HOME` (or `~/.local/state`); the `state` folder beside `XDG_CONFIG_HOME`; Interlink's viewer hint, `OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME`. Interlink puts that hint in the environment of a *viewer*, a window it opens on a test service it owns, and its attach command for such a service supplies it too. A default-mode window takes only the first | A regular file in its own folder, not a link to another file; the folders above it may be links or junctions (a state folder kept on another disk, say), since the service writes the file and the window reads it through the same path. Interlink's own client refuses a registration reached through any link, so with a linked state folder Interrupt session and Stop server show Interlink's refusal; set `XDG_STATE_HOME` to the real folder for them. It must name the window's endpoint and the server's PID; the same PID at another endpoint is another service. The viewer hint counts only in an attach-only window, and only once Interlink, with the client bundled with this window's acf-opencode, classifies that home as a test service it owns, describing that same registration (its file, the service's native ID and its endpoint), and the registration is unchanged afterwards; until then none of that home's settings are read. The *native ID* is the ID acf-opencode gives the service when it starts and records in the registration; unlike the process ID it names one start of the service, and unlike the endpoint it is not reused by a later service at the same address |
-| ISC's root and the console settings | `<home>/config/opencode/isc.jsonc`, where `<home>` holds that registration's `state` folder | A regular file inside that home by its real path: the file itself, or a link to another file in that same home. A link out of the home is never read, since the settings choose a program the console runs. Missing: the console says `no ISC settings at <file>, the config folder beside this service's state folder; …`; without `root`: `ISC has no root in <file>`. Either way it shows no jobs and posts nothing |
-| Interlink's command-line client | `console.interlinkV2`, else, when that setting is absent, the client bundled with the acf-opencode checkout the window runs from | A regular file, or a link to one, run by its real path with the `bunfig.toml` beside that file, unless `interlinkV2Legacy` is `true` (then an older client without one is accepted, but only for a service Interlink does not own). For a test service Interlink owns, a `console.interlinkV2` client must be the one that created it, by real path: Interlink's answer names that client, and the console sends that home's lifecycle actions only through it, because the creating client's code wrote the home's ownership records and another copy, even a nearly identical one, may read them under different rules. Only a missing `isc.jsonc`, or one without `console.interlinkV2`, counts as absent. An invalid setting, or an `isc.jsonc` that exists but cannot be read (no permission, a parse error, a link out of the home, not an object), never falls back to the bundled client. Without a client, Interrupt session and Stop server are hidden and Details says why; Open sessions still lists the sessions |
+| ISC's root and the console settings | `isc.jsonc` in the config folder the window's server reports in its info (`experimental.paths.config`), from the same answer that proved its PID. An acf-opencode that reports none: `<home>/config/opencode/isc.jsonc`, where `<home>` holds that registration's `state` folder, and only when no folder or file on the registration's path is a link, since a linked state folder can sit beside another home's settings | A regular file by its real path, inside the reported config folder's parent (or that home): the file itself, or a link to another file there. A link out of it is never read, since the settings choose a program the console runs, and the console reads the file it checked, never the name again. Missing: the console says `no ISC settings at <file>, …` with where it looked; without `root`: `ISC has no root in <file>`. Either way it shows no jobs and posts nothing |
+| Interlink's command-line client | `console.interlinkV2`, else, when that setting is absent, the client bundled with the acf-opencode checkout the window runs from | A regular file, or a link to one, run by its real path with the `bunfig.toml` beside that file, which must itself be a regular file, not a link, since it chooses what Bun loads first, unless `interlinkV2Legacy` is `true` (then an older client without one is accepted, but only for a service Interlink does not own). For a test service Interlink owns, a `console.interlinkV2` client must be the one that created it, by real path: Interlink's answer names that client, and the console sends that home's lifecycle actions only through it, because the creating client's code wrote the home's ownership records and another copy, even a nearly identical one, may read them under different rules. Only a missing `isc.jsonc`, or one without `console.interlinkV2`, counts as absent. An invalid setting, or an `isc.jsonc` that exists but cannot be read (no permission, a parse error, a link out of the home, not an object), never falls back to the bundled client. Without a client, Interrupt session and Stop server are hidden and Details says why; Open sessions still lists the sessions |
 
 The console reads the window's server through the client acf-opencode gives its plugins, taking it
 afresh at each call and keeping no copy. Two things can follow a reconnect separately: the
@@ -714,8 +718,7 @@ shown afresh before it could save its scroll position, so that position is lost,
 message box was still about to send is not sent; the draft text stays unless the root changed. A
 menu or dialog left open across a new epoch or revision does nothing for a stale item when it is
 chosen but say `This menu is out of date; open it again`. A root change also closes the console's
-own menu; a dialog acf-opencode itself shows can stay open. A home keeps its `config` and `state`
-folders side by side.
+own menu; a dialog acf-opencode itself shows can stay open.
 
 ### Settings
 
@@ -874,8 +877,9 @@ window. The commands name Interlink's folders only from evidence about this serv
 folder, since Interlink keeps each home directly in it and refuses a stop under any other;
 `OPENCODE_INTERLINK_V2_STATE_ROOT` (where it keeps its records) is named only when Interlink opened
 this window as a viewer of this service, whose hint names this window's own state folder. Otherwise
-the commands name no records folder and say to run them in the terminal that created the service,
-whose environment sets it. A *run* is one
+the commands name no records folder and say to run them, the read-only check included, in the
+terminal that created the service, whose environment sets it; from another, Interlink refuses
+rather than acting on another service. A *run* is one
 start of the test service by Interlink, named by two IDs Interlink gives it, an instance ID and a
 generation, both new each time Interlink starts the service; a reconnect of the window does not
 change them. Otherwise Details says why there are none. The commands say to run the stop again,

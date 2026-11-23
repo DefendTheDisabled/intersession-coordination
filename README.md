@@ -497,8 +497,8 @@ systems, the acf-opencode and Bun versions and the test counts for each release 
   window was started in, the window itself resolves the package's `./tui` export on its own
   filesystem, and its `cli.json` has not opted out (See:
   [Install on acf-opencode](#install-on-acf-opencode), step 2); loading can still fail. The
-  console's features each have further requirements, such as, for its job views and posts, a home
-  with its `config` and `state` folders side by side and an absolute `root` in its `isc.jsonc`; a
+  console's features each have further requirements, such as, for its job views and posts, an
+  absolute `root` in the `isc.jsonc` of the service's config folder; a
   compatible Interlink command-line client, the one bundled with acf-opencode or one validly named in `console.interlinkV2`, for both
   Interrupt session and Stop server, and, for Open in new window only, a `console.launcher` setting
   and Windows Terminal reached through its WindowsApps alias. The reference's
