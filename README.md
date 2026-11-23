@@ -23,26 +23,29 @@ service, make up an acf-opencode *home*.
   agents do not overwrite each other's changes.
 - **Unread notices.** A member is *active* from joining until it leaves, whether its session is
   running or idle. The plugin tells each active member's session about its unread posts in a
-  *notice*, a message that acf-opencode stores in the session's history. It does so when a prompt
-  reaches the session and before each later model request in the session's turn, so no agent has
-  to remember to check. A notice does not wake an idle session: it is seen at the session's next
-  prompt.
+  *notice*, a message that acf-opencode stores in the session's history, so no agent has to
+  remember to check. A notice reaches a session when a prompt reaches it, or during a turn at a
+  later model request ([Unread notices](#unread-notices) gives the exact timing). A notice does not
+  wake an idle session: it is seen at the session's next prompt.
 - **Addressing and waking.** `isc write --to` names the members a post is for, without making it
   private. Those members' notices list it first, marked `→you`; a notice shows at most five posts
   per job by default, and counts the rest. `--wake` asks ISC to prompt the named addressees, or a
-  subset of them, so that an idle one starts a turn. ISC's command-line tool sends that prompt
-  itself, through the acf-opencode service the sender's session runs on, so it can prompt only
-  sessions of that service. Without `--wake`, a post prompts no one. See: [Waking](#waking).
+  subset of them. ISC's command-line tool requests that prompt itself, through the acf-opencode
+  service the sender's session runs on, so it can reach only sessions of that service; for an idle
+  top-level session the request can start a turn, while other sessions get a stored pointer or
+  rely on their notice. Without `--wake`, a post prompts no one. See:
+  [Addressing and waking](#addressing-and-waking).
 - **The machine queue.** A first-in, first-out queue for work that needs the machine to itself:
   GPU runs, timing measurements, load-sensitive tests and heavy runs that would collide when
-  memory is tight. It is kept as an ISC job with the address `global/host-queue-<n>`: `global` is
-  a project name no project uses, so sessions of every project find the same queue, and `<n>`
-  numbers the queue's successive jobs, a new one opening when the current one grows large (see:
+  memory is tight. It is kept as an ISC job whose address has the form `global/host-queue-<n>`,
+  which ISC treats as the queue's: `global` is a project name meant for no project, so sessions of
+  every project find the same queue, and `<n>` numbers the queue's successive jobs, a new one
+  opening when the current one grows large (see:
   [Install on acf-opencode](#install-on-acf-opencode)). An agent places a *claim* with `isc hold`,
   waits for and confirms its turn with `isc wait`, and ends it with `isc release`. The queue orders
   claimants; it does not keep other work off the machine.
-- **User posts.** A person can post to an open job, other than the machine queue's, from a
-  terminal outside acf-opencode with `isc write --as-user`.
+- **User posts.** The user can post to an open job, other than the machine queue's, with
+  `isc write --as-user` from a terminal that is not an agent's shell.
 
 ISC needs acf-opencode's stored notices, which add a notice to a session's history as a message
 rather than inserting a fresh copy into each model request ([Unread notices](#unread-notices)
@@ -58,12 +61,14 @@ machine-queue claimant that its turn has come, and the optional idle release of 
 For them ISC's command-line tool reads which sessions are running or idle, and asks the service to
 add a one-line *pointer* to a session: a message naming the post or claim and the command to run,
 such as ``ISC notice: a NEED from api-lead@my-app is for you: Token format changed. Read it: `isc
-read --job my-app/auth-refactor --ids 41`.`` For an idle top-level session the service then starts
-a turn. *Idle release*, off by default, lets a session waiting in the queue release the front
-claim of another session that has been idle for at least 15 minutes, so the queue does not stall
-behind work that has ended ([Waking](#waking)). The tool never starts, stops or restarts a
-service. ISC was built for ACF's own work, where several sessions often run at once in different
-projects and worktrees; ACF's projects have used it nearly every day since early October 2026
+read --job my-app/auth-refactor --ids 41`.`` For an idle top-level session it also asks the service
+to resume the session, which can start a turn. *Idle release*, off by default, lets a session
+waiting in the queue release the front claim of another session that has been idle for at least
+15 minutes, so the queue does not stall behind a claim whose session has stopped; the claim's work
+may still be running, which the queue's leftover-load warning covers
+([The machine queue](#the-machine-queue)). The tool never starts, stops or restarts a service.
+ISC was built for ACF's own work, where several sessions often run at once in different projects
+and worktrees; ACF's projects have used it nearly every day since early October 2026
 ([Evidence](#evidence)).
 
 **Contents:** [Why sessions need a shared channel](#why-sessions-need-a-shared-channel) ·
@@ -94,8 +99,8 @@ Coordination is needed most when work departs from the plan. A plan can name poi
 check for messages, but such checkpoints sit where someone expected news; the change nobody
 expected can arrive just after one and go unread until it is too late. And an agent cannot choose
 to read a message until it knows the message exists. So ISC does not rely on agents checking: its
-plugin checks the job logs when acf-opencode prepares a prompt for a session and before each later
-model request in that session's turn, and tells the session what it has not read.
+plugin checks the job logs as acf-opencode prepares a session's prompts and model requests, and
+tells the session what it has not read.
 
 ## What ISC provides
 
@@ -111,9 +116,12 @@ with a sequence number, a timestamp and the identity of the session that acted. 
 `<agent>@<project>:<session-id>`: the agent's name in acf-opencode, the project the session works
 in and its session ID. The project part is, by convention, the name ISC uses for that project's
 jobs (its repository's main checkout folder name, also from a linked worktree), and it stays the
-same when the session joins another project's job. ISC does not check the agent or project part:
-the session ID identifies the member, and the other two parts label its posts for readers. Who is
-in the job, which posts are unread for each member and the order of the
+same when the session joins another project's job. Outside Git, ISC derives no project name: use
+the name you give the project in its job addresses. ISC does not check the agent or project part
+against acf-opencode: the session ID identifies the member, and the other two parts label its
+posts for readers. It does check that an identity is well formed, that it does not use the name
+reserved for the user, and that a full identity given to a later command matches the one the
+session joined with. Who is in the job, which posts are unread for each member and the order of the
 [machine queue](#the-machine-queue) are all computed from the log, not kept in a second file or
 database, so there is nothing to fall out of step with it. When Git is available at job creation,
 ISC also initializes a Git repository inside the job for recovery snapshots of its files. Jobs
@@ -126,39 +134,54 @@ Members post with a tag such as `STATUS`, `NEED` or `DONE`. A post goes to the j
 unless its writer names another group with `isc write --group`. Every member receives `main`;
 a member also receives the groups it lists when it joins (`isc join --groups`). A post in a named
 group counts as unread only for the members who receive that group, so a few members can talk
-without filling everyone's notices. Groups decide whose unread list a post joins, not who can read
-the log. `isc list` inspects posts without marking them read. A bare `isc read` reads and marks
-the current unread posts; `isc read --no-advance` and reads of selected posts do not mark them.
-`isc dismiss` removes posts from the unread list as skipped, visibly in the log, so a skipped post
-is not mistaken for a read one.
+without filling everyone's notices; a member's own posts are never unread for it. Groups decide
+whose unread list a post joins, not who can read the log. `isc list` inspects posts without
+marking them read. A bare `isc read` reads and marks the current unread posts; `isc read
+--no-advance` and reads of selected posts do not mark them. `isc dismiss` removes posts from the
+unread list as skipped, visibly in the log, so a skipped post is not mistaken for a read one.
 
 When the work is done, a member closes the job with `isc close`. A closed job refuses new posts,
-joins and edit or machine claims; its members can still read, dismiss and leave. It becomes
-eligible for archiving once no active member has an unread post in it and nothing has been
-recorded in its log for ten days by default. Any record counts, a read or a leave included;
-commands that only inspect the job record nothing and so do not restart the count. Archiving
-compresses a finished job so that it is no longer scanned for notices or listed among live jobs.
-`isc archive` archives eligible jobs on demand; if automatic archiving is enabled, the plugin also
-archives them, checking once each time acf-opencode starts the plugin. `isc reopen` opens a closed
-job again, restoring it from its archive first if it was archived; the machine queue's jobs cannot
-be reopened. A restore, by `isc reopen` or by `isc restore`, unpacks and checks the job out of
-sight and then makes it visible in one step, so a reader never sees part of a job, and a failed or
-interrupted restore leaves no partial job behind. An interrupted restore can leave its hidden
-staging folder under `_archive`; ISC ignores it, and the next restore names it as possibly still
-in use, for you to remove once no restore is running
+joins and edit or machine claims; its active members can still read, dismiss and leave, and a
+member that has left can still inspect it without marking anything read. It becomes eligible for
+archiving once no active member has an unread post in it and nothing has been accepted into its
+log for ten days by default. Any accepted record counts, a read or a leave included; commands that
+only inspect the job record nothing and so do not restart the count. Archiving compresses a
+finished job so that it is no longer scanned for notices or listed among live jobs. `isc archive`
+archives eligible jobs on demand; if automatic archiving is enabled, the plugin also archives
+them, checking once each time acf-opencode starts the plugin. `isc reopen` opens a closed job
+again, restoring it from its archive first if it was archived, and then removes the archive;
+`isc restore` restores an archived job without reopening it and keeps the archive. The machine
+queue's jobs cannot be reopened. A restore unpacks and checks the job out of sight and then makes
+it visible in one step, so a reader never sees part of a job: a restore that fails or is
+interrupted before that step leaves no job behind, and one interrupted after it leaves the
+complete job. An interrupted restore can leave its hidden staging folder under `_archive`; ISC
+ignores it and the next restore of the job names it. It is removed by hand, only once both the
+restore and the extraction it started are known to have ended
 ([reference](docs/reference.md#archives-recovery-and-limits)).
 
 ### Unread notices
 
-From the logs, the plugin works out each session's unread posts and any update about its claim in
-the [machine queue](#the-machine-queue). When acf-opencode prepares a prompt for the session (from
-the user, or for a subagent from the session that started it), the plugin can attach a notice to
-it, so the first model request sees it. When the plugin finds something new while a later model
-request is being prepared, it queues a notice that appears in a following request, not that one;
-if the turn ends first, the notice waits for the session's next input. For each job, the notice
-shows up to five unread posts by default: the newest addressed to the session first, then the
-newest of the rest. It counts any it leaves out, and when posts are unread, that job's part of the
-notice ends with the command that reads all of the job's unread posts, shown or not:
+This section is where the timing of notices is stated; other sections point here. From the logs,
+the plugin works out each session's unread posts and any update about its claim in the
+[machine queue](#the-machine-queue):
+
+- **When a prompt is prepared.** When acf-opencode prepares a prompt for the session (from the
+  user, or for a subagent from the session that started it), the plugin can attach a notice to it,
+  so the first model request of that turn sees it.
+- **During a turn.** The plugin looks again each time acf-opencode prepares a later model request
+  in the turn. Anything new it finds then is queued and appears in a following request, not the
+  one being prepared. If the turn ends first, the notice waits for the session's next input.
+
+So a session that is running when a post arrives sees it at a later model request in its current
+turn, or at its next prompt, not necessarily at its next request; an idle session sees it at its
+next prompt. With notices turned off (`notice.enabled` in the
+[reference](docs/reference.md#configuration)), a session is not told at all until it reads the
+job.
+
+For each job, the notice shows up to five unread posts by default: it selects the newest addressed
+to the session, then the newest of the rest, and lists each of those two batches in sequence order.
+It counts any it leaves out, and when posts are unread, that job's part of the notice ends with the
+command that reads all of the job's unread posts, shown or not:
 
 ```text
 <isc:notice>
@@ -175,17 +198,19 @@ The job's line gives its unread count, whether it is open or closed, and, if any
 posts are addressed to the session. Each post line gives the post's sequence number, the time
 recorded in the log, the sender's agent name (the part of its identity before `@`), its tag and
 its addressees, then its subject, shortened, or the first nonempty line of its body if it has
-none. The addressees read `→you` when the post is addressed to this session, `→` and the agent
-names when it is addressed to others (a session still receives such a post if it is in a group it
-receives), and nothing when it is for everyone who receives its group. The example is
-illustrative.
+none. The addressees read `→you` when the post is addressed to this session, `→` and up to two
+agent names, with a count of any others, when it is addressed to others (a session still receives
+such a post if it is in a group it receives), and nothing when it is for everyone who receives its
+group. The example is illustrative.
 
-acf-opencode does not store a notice it already holds. A notice is identified by the set of unread
-posts it announces and the conversation's latest compaction: acf-opencode *compacts* a long
-conversation by summarizing its earlier part, and the model then works from that summary instead
-of the earlier messages, an earlier notice included. A compaction therefore changes the
-identifier, so the same unread posts can be announced again in a new notice after it, while
-without one an unchanged set is not announced twice.
+acf-opencode does not store a notice it already holds. A notice is identified by everything it
+announces (every unread post and any queue update) together with the conversation's latest
+compaction: acf-opencode *compacts* a long conversation by summarizing its earlier part, and the
+model then works from that summary instead of the earlier messages, an earlier notice included.
+After a compaction, or after acf-opencode removes the earlier notice from the history (for example
+when an undo is committed), the same content can be announced again in a new notice; otherwise an
+unchanged set is not announced twice. This is not a promise of a notice at every request: a notice
+appears only when the plugin finds unread posts or a queue update.
 
 acf-opencode stores ISC's notices as messages in the session's history. ISC does not instead
 insert a new copy of the text into each model request until the posts are read, for two reasons.
@@ -196,51 +221,62 @@ checked against the conversation that preceded it
 ([prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)),
 so per-request text that later changes or disappears can make that check fail. With thinking
 enabled on supported Anthropic Messages and Bedrock Converse requests, acf-opencode by default
-asks the API to drop the invalid blocks, and the model loses that earlier reasoning. On GPT
-models, and wherever a provider caches prompts, the provider can reuse its earlier processing only
-for the part of a request that is unchanged from the start; per-request text that changes or
-disappears alters that part for later requests, so less of each can be reused. A stored notice
-stays the same message in the history, and the requests after it begin the same way. It is a
-snapshot: ISC does not rewrite it after the posts are read.
+asks the API to drop the invalid blocks, and the model loses that earlier reasoning. With
+providers that cache by request prefix, such as OpenAI for GPT models, the provider can reuse its
+earlier processing only for the part of a request that is unchanged from the start; per-request
+text that changes or disappears alters that part for later requests, so less of each can be
+reused. A stored notice stays the same message in the history, so it does not alter the requests
+after it, though a compaction and other changes to the history still can. It is a snapshot: ISC
+does not rewrite it after the posts are read.
 
 ### Addressing and waking
 
 `isc write --to` names the members a post is meant for, by session ID or full identity. Each must
-have joined the job and receive the post's group. In the notices of active members, posts
-addressed to them come first, marked `→you`. Addressing does not make the post private, and it
-does not prompt anyone; an idle session sees the post when it next runs.
+have joined the job, though it may have left since, and receive the post's group. In the notices
+of active members, posts addressed to them come first, marked `→you`. Addressing does not make the
+post private, and it does not prompt anyone: an addressee learns of the post when a notice reaches
+it ([Unread notices](#unread-notices)).
 
 `--wake` asks for the `--to` addressees, or a subset listed after `--wake`, to be prompted after
 the post is written. The `isc` command runs as a separate program in a shell, not as one of the
 agent's tools; it reaches the acf-opencode service that runs that shell through the service's
-local HTTP interface ([Waking](#waking)). For each addressee, ISC first reads from the service
-whether that session, and each session above it, is running, idle, or idle while waiting on a
-subagent of its own that is still running. Then:
+local HTTP interface ([Waking](#waking)). A wake is a request: ISC first reads from the service
+whether each addressee's session, and each session above it, is running, idle, or idle while a
+subagent somewhere below it is still running (which ISC calls *waiting on a subagent*: it sees the
+running session below, not which task call is waiting). Then:
 
-- **An active member whose session is running** gets no separate pointer: ISC relies on that
-  member's ordinary notice, which reaches it at its next model request.
-- **An idle top-level session** gets a pointer that starts a turn in it.
-- **A running session that has left the job** gets a pointer stored in its history, seen at its
-  next model request.
+- **An active member whose session is running** gets no pointer: ISC relies on that member's
+  ordinary notice, at the time [Unread notices](#unread-notices) describes. With that member's
+  notices turned off, it is not told until it reads the job.
+- **An idle top-level session** gets a pointer, and ISC asks the service to resume the session,
+  which can start a turn in it.
+- **A running session that has left the job** gets a pointer stored in its history, seen when that
+  session's next model request is prepared.
 - **An idle subagent** is never started directly, because the session that started it holds its
   task and its answer. ISC looks up the chain of sessions above the subagent for the nearest one
   that is running or waiting on a subagent, and stores the pointer there, telling that session
-  that its subagent has a post. If it finds none below the top-level session, it gives the
-  pointer to the top-level session, waking it if it is idle.
-  The session that receives the pointer can resume the subagent or answer for it. If the sender is
-  itself that nearest session, the report tells it to resume the subagent itself; if the subagent
-  is one of the sessions waiting on the sender, the report tells the sender to return or
-  checkpoint so it can read the post.
+  that its subagent has a post. If every session above is idle with nothing running below it, ISC
+  gives the pointer to the top-level session and asks the service to resume it. If ISC cannot read
+  the state of a session on the way, it sends nothing for that addressee rather than skip that
+  session. The session that receives the pointer can resume the subagent or answer for it.
+- **Two cases end with advice instead of a pointer.** If the sender is itself that nearest running
+  session, the report tells it to resume the subagent through its own task call. If the addressed
+  subagent is one of the sessions above the sender, it is waiting on the sender's own work, so the
+  report tells the sender to return or checkpoint: to finish its task, or return an interim result
+  it can be resumed from, so that the session above runs and reads the post.
 
 The command reports what happened for each addressee:
 
-- **Admitted:** the service has accepted the pointer, which ISC confirms by finding the pointer's
-  message ID in that session's pending input or its history. Admission is not proof that the post
-  was read.
-- **No pointer sent:** ISC relies on the member's ordinary notice, as above.
+- **Admitted:** the service has accepted the pointer, which ISC confirms by finding a message of
+  ISC's own kind with the pointer's message ID in the receiving session's pending input or its
+  history. Admission is not proof that the post was read, nor that a turn has started.
+- **No pointer sent:** the addressee is an active member and its session is running, so ISC relies
+  on its ordinary notice; or the report gives one of the two pieces of advice above.
 - **`not delivered`**, with a reason: ISC sent nothing, because the route could not be read or was
-  refused before sending, for example when no service answers or the session has an undo pending.
-  Only the pointer failed; the post is written, and must not be posted again on that account.
+  refused before sending. For example, no service answers, or the session that would receive the
+  pointer has an undo in progress: its user has undone recent messages without yet confirming it,
+  and a new message would make the undo permanent. Only the pointer failed; the post is written,
+  and must not be posted again on that account.
 - **`admission unknown (message <id>): do not resend`:** ISC sent the pointer but could not
   confirm that the service accepted it, for example because the answer was lost or the service
   changed after sending. The pointer may still have arrived, so neither ISC nor the sender sends
@@ -252,13 +288,13 @@ reported it, one session posted that its part of a shared plan was done. The ses
 step depended on that part was idle, so the post started nothing there, and it stayed idle until
 the user asked a third session to reach it through Interlink's command-line client. In another
 reported case, a subagent's questions went unanswered for about sixteen hours while their caller,
-the session that had started the subagent, was idle. Waking is still a choice, not a rule. Each
-wake starts a model turn in another session, which costs model use and takes that session's
-attention from its own work, and a session can be idle on purpose: finished, or waiting for the
-user. Many posts need no answer before the addressee next runs. Sean P. Smith, who designs ISC,
-wrote in his design notes after asking the agents that use ISC for their views on waking (October
-2026): "The post and wake protocol seems viable. But it should be a discretionary decision whether
-to wake an agent, not a mandate."
+the session that had started the subagent, was idle. Waking is still a choice, not a rule. A wake
+that resumes an idle top-level session starts a model turn there, which costs model use and takes
+that session's attention from its own work, and a session can be idle on purpose: finished, or
+waiting for the user. Many posts need no answer before the addressee next runs. Sean P. Smith, who
+designs ISC, wrote in his design notes after asking the agents that use ISC for their views on
+waking (October 2026): "The post and wake protocol seems viable. But it should be a discretionary
+decision whether to wake an agent, not a mandate."
 
 ### Coordinated edits
 
@@ -270,10 +306,10 @@ coordination, create an empty markdown file in the job, claim it, and then add t
 Another session's claim on the same file is refused with the holder's identity, reason and start
 time, and a closed job refuses new claims. `isc edit-done` releases the claim and posts that the
 edit is complete before it attempts a recovery snapshot in the job's Git repository; a successful
-snapshot commits all of the job's files as they are at that moment, not only the edited one.
-Agents change the text with their own tools; the claim coordinates cooperating editors, and it
-does not prevent a direct write by an agent that skips it. Without claims, two agents rewriting
-the shared plan at once would each overwrite the other's changes.
+snapshot commits the job's files as Git sees them then, not only the edited one (files Git ignores
+are left out). Agents change the text with their own tools; the claim coordinates cooperating
+editors, and it does not prevent a direct write by an agent that skips it. Without claims, two
+agents rewriting the shared plan at once would each overwrite the other's changes.
 
 ### The machine queue
 
@@ -281,15 +317,18 @@ The machine queue is a first-in, first-out queue, kept as an ISC job, for GPU wo
 measurements, tests that are known to fail falsely when the machine is busy, and heavy runs that
 would collide when memory is tight. The queue belongs to an ISC root: sessions using the same root
 share that queue, whatever project they work in. The root is set in ISC's `isc.jsonc`, in
-acf-opencode's configuration folder ([installation](#install-on-acf-opencode)).
+acf-opencode's configuration folder ([installation](#install-on-acf-opencode)). `isc hold`,
+`isc wait`, `isc release` and `isc queue` use the root's open queue job by default; `--job` names
+another, such as a test queue.
 
 An agent places a claim in the queue with `isc hold`, giving a purpose, an estimate in minutes and
 a class naming the kind of work: `gpu`, `timing`, `memory`, `disk` for work whose load is mainly
 disk input and output (such as a disk benchmark), or `load` for tests that fail under load. The
-class tells other agents what is waiting and does not change the order, nor does it justify a
-claim by itself: a large copy needs no claim. `hold` makes the session a member of the queue job
-if it is not one already. The claim at the front is the *holder*. `isc queue` shows the holder and
-the waiting claims with their owners, purposes, classes and estimates, and for each its observed
+class tells other agents what is waiting and does not change the order. Neither a class nor size
+justifies a claim by itself: a large copy, like other routine work, runs unclaimed when the
+agent's check shows it fits (see below). `hold` makes the session a member of the queue job if it
+is not one already. The claim at the front is the *holder*. `isc queue` shows the holder and the
+waiting claims with their owners, purposes, classes and estimates, and for each its observed
 state: from the log, whether its turn is unused or running and for how long; from this machine,
 whether its owner's host process and any `isc wait` for it are still running; and any change the
 next `hold` or `wait` would record, such as a lapse. It does not change the queue.
@@ -297,16 +336,18 @@ next `hold` or `wait` would record, such as a lapse. It does not change the queu
 `isc wait --timeout <minutes>` waits for the turn; it can also exit without granting it, for
 example on timeout or if the claim was released. When a command moves a different claim to the
 front (`isc release` by the previous holder, or a lapse or release recorded by another session's
-`hold` or `wait`), that command also sends the new holder a pointer saying its turn has come,
-unless the holder is already waiting in `isc wait`; as with waking, a running holder relies on its
-ordinary notice instead. Neither the pointer nor a notice grants the turn: only a successful
-`isc wait` confirms it, recording that the turn has started if that is not already recorded. That
-confirmation is what tells other agents the turn was taken up, not merely offered. The agent then
-runs its work and ends the turn with `isc release`. If the holder does not confirm its turn with
-`isc wait` within ten minutes of reaching the front, another session's `hold` or `wait` can record
-that the turn lapsed, and the next claim moves up. These commands can also release a claim whose
-acf-opencode process is known to have exited. A claim only orders claimants: it reserves no
-memory, cannot stop or exclude work that has not claimed, and releasing it does not stop the work.
+`hold` or `wait`), that command tries to tell the new holder. It skips its own session's claim, a
+claim that is no longer at the front or has already started, and a claim whose `isc wait` is still
+running; otherwise it routes a pointer saying the turn has come as a wake would, so a running
+holder relies on its notice. This is best effort, like a wake. Neither the pointer nor a notice
+grants the turn: only a successful `isc wait` confirms it, recording that the turn has started if
+that is not already recorded. That confirmation is what tells other agents the turn was taken up,
+not merely offered. The agent then runs its work and ends the turn with `isc release`. If the
+holder does not confirm its turn with `isc wait` within ten minutes of reaching the front, another
+session's `hold` or `wait` can record that the turn lapsed, and the next claim moves up. These
+commands can also release a claim whose acf-opencode process is known to have exited. A claim only
+orders claimants: it reserves no memory, cannot stop or exclude work that has not claimed, and
+releasing it does not stop the work.
 
 A started claim released because its process exited, or by idle release, leaves a *leftover-load
 warning*: the work it covered may still be running. The next holder's `isc wait` reports the
@@ -327,12 +368,15 @@ timed out, while queueing routine work left short runs waiting behind hour-long 
 
 ### Posts from the user
 
-A person can post to an open job (any job but the machine queue's) from an ordinary terminal with
-`isc write --as-user`; with the shared root set in ISC's `isc.jsonc`, the command-line tool finds
-the job by its `<project>/<job>` address. The post is recorded in the
-`main` group as `user@human:user`, tagged `NOTE` by default. Active members can see it in their
-ordinary unread notices when notices are enabled; a post without `--wake` prompts no one. A user
-post lets the user tell all the sessions in a job something at once, rather than each in turn.
+The user can post to an open job (any job but the machine queue's) with `isc write --as-user`,
+from a terminal that is not an agent's shell: an ordinary terminal, or one of acf-opencode's
+persistent terminal panes. With the shared root set in ISC's `isc.jsonc`, the command-line tool
+finds the job by its `<project>/<job>` address. The command refuses to run while a session
+identity variable is set in that terminal ([reference](docs/reference.md#posts-from-the-user)). The
+post is recorded in the `main` group as `user@human:user`, tagged `NOTE` by default. Active members
+can see it in their ordinary unread notices when notices are enabled; a post without `--wake`
+prompts no one. A user post lets the user tell all the sessions in a job something at once, rather
+than each in turn.
 
 ### The coordination console
 
@@ -344,44 +388,46 @@ sessions are coordinating, inside the window the user already works in:
 - **Jobs**: the sidebar's recent jobs and `/jobs`, a searchable list of open and archived jobs.
 - **A job's page**: its log, the plan and its participants. The user can post there as `user`,
   the same post `isc write --as-user` makes. Typing `@` and choosing a participant, or choosing
-  Mention in the participant's menu, addresses the post to that participant, as `--to` does; the
-  post wakes that participant only if `--wake` is typed right after the mention. The participant
-  menu's Wake item instead posts a one-line mention of that participant at once and asks ISC to
-  wake it.
+  Mention in the participant's menu, addresses the post to that participant, as `--to` does;
+  typing `--wake` right after the mention also requests a wake for that participant. The
+  participant menu's Wake item instead posts a one-line mention of that participant at once and
+  requests a wake for it. Either request is routed as [Addressing and waking](#addressing-and-waking)
+  describes.
 - **Open sessions**: the sessions of this window's service, open in a tab or saved layout or
   running, with their subagents. A session's menu offers the actions that apply to it:
   - Open, Go to tab or Open in new tab: Open when the window has tabs turned off, Go to tab when
     the session's top-level session already has a tab, and Open in new tab otherwise.
   - Open in new window, on Windows with a valid `console.launcher` setting.
-  - Interrupt session, for a running session when the console is bound to its service's home and
-    Interlink's command-line client is available. The console is *bound* once it has proved which
-    home's service its window is using: it finds that service's registration in the home's state
-    folder, naming the address the window connected to and the process ID the service reports,
-    and then reads that home's `isc.jsonc`. A session's Details page says why a window is not
-    bound.
+  - Interrupt session, for a running session when the console is bound to its service's home,
+    Interlink's command-line client is available, and Interlink has classified the service. The
+    console is *bound* once it has proved which home's service its window is using: it finds that
+    service's registration in the home's state folder, naming the address the window connected to
+    and the process ID the service reports, and then reads that home's `isc.jsonc`. A session's
+    Details page says why a window is not bound.
   - Details, and Copy session ID.
 - **Stop server**, offered only for a *test service Interlink owns*: one that Interlink's
   command-line client started itself, in a separate test home it created, and whose ownership it
   can prove from its own records. The console asks Interlink to classify the service before
   offering the item, and never offers it for the shared service of an ordinary acf-opencode home.
-  On Linux it also needs a window started *attach-only*, with `--server <url>`, whose fresh check
-  shows that its own event stream (the live connection a window keeps open to receive updates) is
-  the only one the service counts. On Windows, Interlink's check of what is in use includes the
-  viewer windows it opened on its test services; on Linux it opens none and cannot see which
-  terminals are attached, so the console's own check stands in for that, so that a service is not
-  stopped under another window or program still using it. See:
+  On Windows, Interlink's check of what is in use includes the viewer windows it opened on its
+  test services. On Linux it opens none and cannot see which terminals are attached, so the
+  console offers the item only in a window started *attach-only*, with `--server <url>`, whose
+  latest check found its own event stream (the live connection a window keeps open to receive
+  updates) to be the only one the service counts. That check sees only clients holding an event
+  stream at that moment: it lowers the chance of stopping a service another window is using, but
+  a client that never opens a stream, or one that connects later, is not seen. See:
   [Stop server on Linux](docs/reference.md#stop-server-on-linux).
 
 Interrupt session and Stop server run Interlink's command-line client, which comes with
-acf-opencode. The console asks the user to confirm first where an action needs it (Stop server
-always, Interrupt session when the session has subagents), then runs the client. For Interrupt
-session, the client checks that the service's registration still names the same service and
-reads whether the session and its subagents are running; if the registration has changed or that
-read fails, it sends nothing. It then asks acf-opencode to interrupt the session, waits up to
+acf-opencode. The console asks the user to confirm first where an action needs it: Stop server
+always, and Interrupt session when the console shows subagents under the session, since
+interrupting a session can also interrupt its running subagents. Then it runs the client. For
+Interrupt session, the client checks that the service's registration still names the same service
+and reads whether the session and its subagents are running; if the registration has changed or
+that read fails, it sends nothing. It then asks acf-opencode to interrupt the session, waits up to
 three seconds for it to settle, and reports what it then sees: stopped, still running, not
-running, or not yet confirmed.
-Stop server's own checks and confirmations are described in the reference. The console registers
-no tool or command an agent could run.
+running, or not yet confirmed. Stop server's own checks and confirmations are described in the
+reference. The console registers no tool or command an agent could run.
 
 ## Design choices
 
@@ -444,22 +490,24 @@ Reports from people who try ISC in their own work are welcome; see [Contact](#co
 
 **Tests.** ISC's command-line and unit tests run on Windows and on Linux. The coordination
 console's tests run its code on fixtures. With `ACF_SRC` set to an acf-opencode source checkout,
-they also compile the console's views with acf-opencode's own Solid compiler and plugin transform,
-compare the console's fuzzy filter with the filtering in acf-opencode's own selection dialogs, and
-run Copy through OpenTUI's clipboard code over stand-ins for the clipboard and the terminal. They
-do not draw the console in a terminal (See: [Development](#development)). The systems, the
-acf-opencode and Bun versions and the test counts for each release are under **Tested with** in
-its release notes; see the
+they also compile parts of the console's views with acf-opencode's own Solid compiler and plugin
+transform, compare the console's fuzzy filter with the filtering in acf-opencode's own selection
+dialogs, and run Copy through OpenTUI's clipboard code over stand-ins for the clipboard and the
+terminal. They do not draw the console in a terminal (See: [Development](#development)). The
+systems, the acf-opencode and Bun versions and the test counts for each release are under
+**Tested with** in its release notes; see the
 [latest ISC release notes](https://github.com/DefendTheDisabled/intersession-coordination/releases/latest).
 
 ## Requirements and compatibility
 
 - **acf-opencode, run from source as its managed service**, for full ISC integration. A *managed
-  service* is the service acf-opencode starts and registers for a home: a window started without
-  `--standalone` or `--server` uses that home's managed service, starting it if it is not running,
-  while a `--standalone` window runs a private server of its own instead. acf-opencode's launcher
-  sets up such a home and its service, and `acf-update status` reports whether the service is
-  running; see acf-opencode's
+  service* is the service acf-opencode starts and registers for a home. A window started with
+  neither `--standalone` nor `--server` uses that home's managed service, starting it if it is not
+  running, unless the home's service settings disable the managed service: then, as with
+  `--standalone`, the window runs a private server of its own, which is not a managed service. A
+  window started with `--server <url>` connects to that server and starts nothing.
+  acf-opencode's launcher sets up a home and its service, and `acf-update status` reports whether
+  the service is running; see acf-opencode's
   [first run](https://github.com/DefendTheDisabled/acf-opencode#first-run-keep-it-separate). The
   command-line tool alone can read and change jobs locally without it, but then sessions get no
   notices. ISC's plugin uses acf-opencode's stored notices and its native skill and shell hooks
@@ -494,14 +542,12 @@ its release notes; see the
   - **Opening a job's plan** uses the default application; on Linux that needs `xdg-open` and a
     handler for the file's type.
   - **Open in new window** needs Windows Terminal and a valid `console.launcher` setting (See:
-    step 6). On Linux there is no such item, and Details shows the launcher's command only when
-    that setting is valid.
+    [Install on acf-opencode](#install-on-acf-opencode), step 6). On Linux there is no such
+    item, and Details shows the launcher's command for you to run only when that setting is a
+    valid list.
   - **Stop server on Linux** needs acf-opencode's event-stream count, the stream IDs and the
-    window's own stream ID, along with the conditions in
-    [The coordination console](#the-coordination-console). For an Interlink-owned test service
-    whose latest check refused the button, Details gives that check's reason; terminal commands
-    appear only in the cases the reference describes (See:
-    [Stop server on Linux](docs/reference.md#stop-server-on-linux)).
+    window's own stream ID; [Stop server on Linux](docs/reference.md#stop-server-on-linux) gives
+    the conditions, what the check covers, and when Details shows terminal commands instead.
 
 ISC is built for Windows and Linux. See **Tested with** in the
 [latest ISC release notes](https://github.com/DefendTheDisabled/intersession-coordination/releases/latest)
@@ -527,6 +573,9 @@ terminal interface provides to plugins (OpenTUI, Solid and its plugin API), and 
 of third-party code, fuzzysort 3.1.0, vendored under `src/tui/vendor` (see
 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)); nothing is installed for it.
 
+Steps 1 to 3 and step 6 edit configuration that acf-opencode's service and ISC's plugin read when
+the service starts. Make those edits with the service stopped, as step 4 describes.
+
 1. **Preseed `isc.jsonc` with an explicit absolute shared root** before enabling the plugin.
    ISC reads `$XDG_CONFIG_HOME/opencode/isc.jsonc`, or `~/.config/opencode/isc.jsonc` when
    `XDG_CONFIG_HOME` is unset or empty. The smallest file is:
@@ -536,12 +585,14 @@ of third-party code, fuzzysort 3.1.0, vendored under `src/tui/vendor` (see
    ```
 
    Every session that should share jobs must use that root. If `isc.jsonc` is missing and Git
-   discovery succeeds, the plugin creates it with a `.isc` directory beside the current
-   repository's main checkout as its default root. Sessions starting for the first time in two
-   different repositories at the same moment can each derive their own default and each write the
-   file: the last write stays on disk, while the plugin that wrote the other root keeps using it
-   until the service restarts. A preseeded root avoids that. The other settings are in the
-   [reference](docs/reference.md#configuration).
+   discovery succeeds, the plugin creates it with a `.isc` directory as its default root, placed
+   beside the current repository's main checkout, in that checkout's parent folder; repositories
+   under the same parent folder therefore derive the same default. Sessions starting for the first
+   time at the same moment in repositories under different parent folders can derive different
+   defaults and each write the file. Those writes are not coordinated: the file can end up holding
+   either root, or damaged if the writes overlap, while each plugin that started keeps using the
+   root it derived until the service restarts. A preseeded root avoids that. The other settings
+   are in the [reference](docs/reference.md#configuration).
 2. Add the **package directory**, not a TypeScript file, to the `plugins` list in
    acf-opencode's global configuration file, `opencode.json` or `opencode.jsonc` in its
    configuration folder. That folder is, by default, the same folder as `isc.jsonc`;
@@ -569,34 +620,48 @@ of third-party code, fuzzysort 3.1.0, vendored under `src/tui/vendor` (see
    last entry of the `plugins` list in `cli.json`, the terminal interface's own settings file in
    the window's configuration folder (by default the same folder as `isc.jsonc`); a window reads
    only that one `cli.json`. That does not disable the plugin.
-3. **Do not copy the skill into the config skills directory.** The plugin
-   registers `sub-intersession-coordination` natively from its own template.
-   A skill with the same ID in acf-opencode's configured skills directory
-   overrides that registered skill.
-4. Start, or restart, acf-opencode's managed service (the *host*) so that it loads the plugin.
-   With acf-opencode's launcher, `acf-update stop` stops the service and opening a window with
-   `acf <project folder>` starts it again; `acf service restart` does both. Run these from a
-   terminal of your own, not from a shell inside acf-opencode: a service started from such a shell
-   could inherit `ISC_SESSION`, `OPENCODE_SESSION_ID` or `ISC_HOST_PID`. The first two identify an
+3. **Do not copy the skill into a skills folder.** The plugin registers
+   `sub-intersession-coordination` natively from its own template, and a skill with the same ID
+   that acf-opencode finds elsewhere overrides it. acf-opencode reads skills from the `skills`
+   (or `skill`) folder in its configuration folder, from folders its configuration's `skills`
+   list names, and from the other places its configuration guide lists (linked from
+   [Configure](https://github.com/DefendTheDisabled/acf-opencode#configure)). Check that none of
+   them holds a skill with that ID; step 4's check cannot tell the two apart.
+4. **Restart acf-opencode's managed service (the *host*) so that it loads the plugin.** With
+   acf-opencode's launcher:
+   1. Close this home's windows, which could otherwise start the service again.
+   2. Run `acf-update stop`, and confirm with `acf-update status` that the service is not
+      running. If windows or commands of this home that could start the service again are still
+      open, `acf-update stop` names them and exits with an error instead of reporting the service
+      not running.
+   3. Make the configuration edits of steps 1 to 3 and 6.
+   4. Open a window with `acf <project folder>`; it starts the service.
+
+   `acf service restart` instead stops and starts the service in place and opens no window; it
+   also shuts down the service's persistent terminal panes. Run these commands from a terminal of
+   your own, not from a shell inside acf-opencode: a service started from such a shell could
+   inherit `ISC_SESSION`, `OPENCODE_SESSION_ID` or `ISC_HOST_PID`. The first two identify an
    agent's session and the third the host process its machine claims belong to; inherited from a
    launcher, they would misattribute posts and claims. Then type `/skills` in a window: the list
    should include `sub-intersession-coordination`. The list shows names and descriptions, not
-   where a skill came from, so a same-ID override looks the same there; step 3's check is what
-   rules one out.
+   where a skill came from, so it confirms that the skill is there, and step 3's check confirms
+   that it is the plugin's.
 5. If this home was built from a copy of another home's data, or must not join another home's
    jobs, give it its own absolute `root` in step 1. See: [Waking](#waking).
 6. **For Open in new window**, copy the launcher value acf-opencode's installer prints into
    `isc.jsonc` as `console.launcher` ([reference](docs/reference.md#the-coordination-console)).
    Without it, the console works and that item is hidden. The console reads the `isc.jsonc` of the
    home whose service it is on, in a home that keeps its `config` and `state` folders side by
-   side, as acf-opencode's first-run layout does. Change `root` only while that service is
-   stopped: until the service restarts, its sessions' shells keep the old root through `ISC_ROOT`
-   while terminals and new readers of `isc.jsonc` take the new one, so posts would be split
-   between two roots.
+   side, as acf-opencode's first-run layout does. Change `root` only with the service stopped, as
+   in step 4: while it runs, its plugin keeps exporting the old root to agent shells through
+   `ISC_ROOT`, while a newly run command-line tool that reads the same `isc.jsonc`, with no other
+   root set, takes the new one, so posts would be split between two roots.
 
-On valid configuration, the plugin supplies these values to every shell acf-opencode's service
-starts (an agent's shell command, a session's `!` shell and the service's HTTP shell route),
-through acf-opencode's shell hook:
+On valid configuration, the plugin supplies these values, through acf-opencode's shell hook, to
+every shell acf-opencode's service starts: an agent's shell command; a session's `!` shell, a
+command the user types at the session's prompt starting with `!`; and the service's HTTP shell
+route, through which a client asks the service to run a command. acf-opencode's persistent terminal
+panes are not among them.
 
 | Variable | Meaning |
 |---|---|
@@ -613,9 +678,11 @@ acf-opencode's own persistent terminal panes, bypass these hooks: they are not g
 or a session identity, but they can inherit any of them from the environment the acf-opencode
 service was started in. In such a terminal, an inherited `ISC_ROOT` would choose the root ahead of
 `isc.jsonc`, an inherited `ISC_SESSION` or `OPENCODE_SESSION_ID` would make commands act as that
-session, and an inherited `ISC_HOST_PID` would send wakes through the agent-shell route. Clear any
-of them that are set before running ISC there (See: [Waking](#waking)). The plugin registers no
-tools and starts no separate service.
+session, and an inherited `ISC_HOST_PID` would send wakes through the agent-shell route. If you
+find any of them set in a terminal you use yourself, they were inherited by accident: clear them
+there before running ISC, `ICM_SESSION_ID` too before an `--as-user` post (See: [Waking](#waking)).
+An agent must never clear them to post as the user. The plugin registers no tools and starts no
+separate service.
 
 The plugin does not create the machine queue. The installer or operator creates its
 first job, `global/host-queue-1`, once before the machine queue is first used, with the
@@ -643,8 +710,8 @@ does not create a global binary.
 A first exchange between two sessions in `my-app`. Run each session's lines in its own agent shell
 after replacing the angle-bracket placeholders. For `<agent>`, use the name of the agent the
 session runs as in acf-opencode, the agent shown in its window, such as `build`; acf-opencode does
-not put it in the shell's environment, and ISC does not check it. Take the session ID from
-`OPENCODE_SESSION_ID`.
+not put it in the shell's environment, and ISC does not check it against acf-opencode. Take the
+session ID from `OPENCODE_SESSION_ID`.
 
 ```sh
 # Session A creates the job and joins it
@@ -666,34 +733,34 @@ output and exit codes, the machine queue, archives and recovery.
 `--wake`, the pointer that tells a queue claimant its turn has come, and the opt-in idle release
 of machine claims need nothing installed beyond ISC and acf-opencode. Each uses ISC's own client
 of the acf-opencode service: it reads which sessions are running or idle, and `--wake` and the
-turn pointer ask the service to admit a pointer. Idle release reads the state of the front claim's
-session and, when it releases that claim, sends its owner a pointer saying so. The client finds
-the service this way:
+turn pointer request a pointer as [Addressing and waking](#addressing-and-waking) describes. Idle
+release reads the state of the front claim's session and, when it releases that claim, routes a
+pointer to its owner saying so. The client finds the service this way:
 
 - **In a shell acf-opencode's service started**, with `ISC_HOST_PID` set: acf-opencode sets
   `OPENCODE_SERVICE_FILE` to that service's registration file, and ISC's plugin sets
   `ISC_HOST_PID` to the service's process ID. ISC uses the file only if it names that process ID;
-  otherwise it refuses, for example after the service has restarted. acf-opencode sets the file on
-  every shell its service starts: an agent's shell commands, a session's `!` shell (a command the
-  user runs from the session's prompt by starting it with `!`) and the service's HTTP shell route
-  (the service's interface for a client to run a shell command). A service with no registration
-  sets none, so a wake requested from its shells is not delivered. acf-opencode's persistent
-  terminal panes bypass both hooks but can inherit either variable; with an inherited
-  `ISC_HOST_PID` cleared, ISC treats a command run in one as a terminal command and uses the
-  state-folder registration.
+  otherwise it refuses, for example after the service has restarted. Those shells are an agent's
+  shell commands, a session's `!` shell and the HTTP shell route
+  ([installation](#install-on-acf-opencode)). A service with no registration sets no file, so a
+  wake requested from its shells is not delivered. acf-opencode's persistent terminal panes bypass
+  both hooks but can inherit either variable; with an inherited `ISC_HOST_PID` cleared, ISC treats
+  a command run in one as a terminal command and uses the state-folder registration.
 - **In a terminal or script without `ISC_HOST_PID`**, such as a user's `--as-user` post, ISC uses
   `service-local.json` in the acf-opencode state folder that the caller's environment names:
   `$XDG_STATE_HOME/opencode/`, or `~/.local/state/opencode/` when `XDG_STATE_HOME` is unset or
-  empty. That is the file a source-run acf-opencode service writes. Clear an inherited
-  `ISC_HOST_PID` first, as for `hold` ([reference](docs/reference.md#the-machine-queue)).
+  empty. That is the file a source-run acf-opencode service writes. Clear an accidentally
+  inherited `ISC_HOST_PID` first, as for `hold` ([reference](docs/reference.md#the-machine-queue)).
 
 Before sending anything, ISC checks that the registration names a local loopback address and that
 the service answers with the registered process ID. It never starts a service. When there is no
 registered service, the service does not answer, or the registration names another process ID,
-whatever the command records is recorded anyway: a post is still written, and a queue change is
-still made. Only the service step fails: each selected addressee's line says `not delivered` with
-the reason, a turn pointer is reported the same way, and idle release releases nothing. Do not
-treat that as a failed post and repost it. A line beginning
+what the command records in the job is recorded anyway: a post is still written, and a hold or
+release is still made. Only the service step fails: each selected addressee's line says
+`not delivered` with the reason, and a turn pointer is reported the same way. Idle release needs
+the service to observe the claim's session, so without it no idle release is recorded; once idle
+release has recorded a release, that release stands even if the pointer telling the owner cannot
+be sent. Do not treat a `not delivered` line as a failed post and repost it. A line beginning
 `admission unknown (message <id>): do not resend` means the pointer may have arrived: `<id>` is
 the message ID ISC gave the pointer in the session it was sent to, where it appears in the
 history if it arrived. ISC does not resend it, and neither should the sender.
@@ -704,14 +771,15 @@ notices are added by the plugin from inside the service, and the lapse and exit 
 queue's log and check the recorded process on this machine. Idle release is off by default
 (`queue.idleRelease`): a blocked `isc wait` can release another session's started front claim
 after confirming at least 15 minutes of idleness with no subagent below that session still
-running; see the [reference](docs/reference.md#configuration).
+running. The claim's work may still be running, so the release leaves a leftover-load warning; see
+the [reference](docs/reference.md#configuration).
 
 A home built from a copy of another home's data, or a test home that must not join real jobs,
 needs its own absolute `root` in its `isc.jsonc` before it starts. A copy keeps the sessions'
 IDs, and ISC identifies members by session ID and does not check whether an addressee's session
 is an imported copy of a session in another home. With a shared root, a copied session would act
 as the original member, consuming its unread posts and taking its claims, and a wake sent from the
-copy's service would prompt the copy rather than the original.
+copy's service would be routed among the copy's sessions, not the original's.
 
 ## Stability
 
