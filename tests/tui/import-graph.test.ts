@@ -31,9 +31,11 @@ describe("the window part (./tui)", () => {
   test("imports only the TUI host's modules and built-ins from outside the package", () => {
     expect(c.external.filter((s) => !HOST_MODULES.test(s))).toEqual([])
   })
-  test("stays in the package: its own files, ISC's settings reader and the vendored fuzzysort", () => {
+  test("stays in the package: its own files, ISC's settings reader, its loopback rule and the vendored fuzzysort", () => {
     const outside = c.files.filter((f) => !f.startsWith("src/tui/"))
-    expect(outside).toEqual(["src/core/config.ts", "src/core/errors.ts"]) // the JSONC reader ISC itself uses for isc.jsonc, and its error type
+    // The JSONC reader ISC itself uses for isc.jsonc, and its error type; and the one loopback rule the CLI's service client also uses
+    // (service-location.ts imports only node:os and node:path).
+    expect(outside).toEqual(["src/core/config.ts", "src/core/errors.ts", "src/core/service-location.ts"])
     expect(c.files).toContain("src/tui/vendor/node_modules/fuzzysort/fuzzysort.js")
     expect(c.files.some((f) => /interlink|v1\//.test(f))).toBe(false)
   })
