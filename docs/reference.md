@@ -267,16 +267,24 @@ never releases a queue claim by itself.
 
 What the command records in the job is recorded before any pointer is attempted, and stands
 whatever happens to the pointer: a post is still written, and a hold or release is still made.
-When there is no registered service, the registration names another process ID, or the service
-cannot be read before a pointer is sent, ISC sends nothing: each selected addressee's line says
-`not delivered` with the reason, and a turn pointer due to be sent is reported the same way. Do
-not treat a `not delivered` line as a failed post and repost it. Once ISC has prepared a pointer
-and may have sent it, a service that stops answering or changes makes the result
+The receipt turns on whether ISC prepared the pointer's message ID, not on whether the pointer was
+sent or its request answered. When there is no registered service, the registration names another
+process ID, or the service cannot be read, so that the pointer fails or is refused before ISC
+prepares its message ID, ISC sends nothing: each selected addressee's line says `not delivered`
+with the reason, and a turn pointer due to be sent is reported the same way. Do not treat a
+`not delivered` line as a failed post and repost it. Once ISC has prepared that ID, any failure to
+confirm admission, such as a service that stops answering or changes, or a deadline that passes
+even before the pointer is sent, makes the result
 `admission unknown (message <id>): do not resend`, not `not delivered`; do not send that pointer
-or another prompt for it again. A `hold`, `wait` or `release` tries a turn pointer only when it
-moves another session's unstarted claim to the front and no `wait` for that claim is still
-running, so many send none. Idle release needs complete observations of the claim's session from
-the service, so without them no idle release is recorded. Once idle release has recorded a
+or another prompt for it again.
+Conversely, a lost reply to the request that sends the pointer does not by itself make the result
+unknown: if ISC confirms admission from the same service, the pointer is reported as admitted. A
+`hold`, `wait` or `release` tries a turn pointer only when it moves another session's claim to
+the front, that claim is still first and unstarted when ISC rereads the queue, and no recorded
+`wait` for it is confirmed running; a wait whose process ISC cannot check does not stop the
+attempt. Even then the routing can send no pointer, as for a running holder, so many send none.
+Idle release needs complete observations of the claim's session from the service, so without
+them no idle release is recorded. Once idle release has recorded a
 release, telling the owner is a separate, best-effort step: the release stands whether that
 pointer is not delivered or its admission is unknown.
 

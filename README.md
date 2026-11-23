@@ -356,10 +356,11 @@ next `hold` or `wait` would record, such as a lapse. It does not change the queu
 `isc wait --timeout <minutes>` waits for the turn; it can also exit without granting it, for
 example on timeout or if the claim was released. When a command moves a different claim to the
 front (`isc release` by the previous holder, or a lapse or release recorded by another session's
-`hold` or `wait`), that command tries to tell the new holder. It skips its own session's claim, a
-claim that is no longer at the front or has already started, and a claim whose `isc wait` is still
-running; otherwise it routes a pointer saying the turn has come as a wake would, so a running
-holder relies on its notice. This is best effort, like a wake. Neither the pointer nor a notice
+`hold` or `wait`), that command tries to tell the new holder. It rereads the queue first and skips
+its own session's claim, a claim that is no longer first or has already started, and a claim with a
+recorded `isc wait` that it can confirm is still running; a wait whose process it cannot check
+does not stop the attempt. Otherwise it routes a pointer saying the turn has come as a wake would,
+so a running holder relies on its notice. This is best effort, like a wake. Neither the pointer nor a notice
 grants the turn: only a successful `isc wait` confirms it, recording that the turn has started if
 that is not already recorded. That confirmation is what tells other agents the turn was taken up,
 not merely offered. The agent then runs its work and ends the turn with `isc release`. If the
@@ -375,12 +376,16 @@ after confirming, from acf-opencode's service, at least 15 minutes of idleness w
 below that session still running; without those observations from the service, no idle release
 is recorded. Telling a claimant that its turn has come, and telling an owner that idle release
 released its claim, are separate, best-effort steps taken after the queue's record is written. A
-`hold`, `wait` or `release` tries a turn pointer only when it moves another session's unstarted
-claim to the front and no `isc wait` for that claim is still running, so many send none. A
-pointer that could not be sent is reported `not delivered`. Once a pointer may have
-been sent, a service that then stops answering makes it `admission unknown`: do not prompt that
-session again because of it. Neither outcome undoes a hold, release or idle release already
-recorded. See: [Configuration](docs/reference.md#configuration) and
+`hold`, `wait` or `release` tries a turn pointer only when it moves another session's claim to the
+front, that claim is still first and unstarted when ISC rereads the queue, and no recorded
+`isc wait` for it is confirmed running, so many send none. A pointer that fails or is refused
+before ISC prepares its message ID is reported `not delivered`. Once ISC has prepared that ID, any
+failure to confirm that the service admitted the pointer, even a deadline that passes before the
+pointer is sent, makes the result `admission unknown`: do not prompt that session again because
+of it. A lost reply to the request that sends the pointer does not by itself make the result
+unknown when ISC can still confirm admission from the same service.
+Neither outcome undoes a hold, release or idle release already recorded. See:
+[Configuration](docs/reference.md#configuration) and
 [Waking](docs/reference.md#waking).
 
 A started claim released because its process exited, or by idle release, leaves a *leftover-load
