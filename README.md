@@ -139,7 +139,7 @@ checking once each time acf-opencode starts the plugin. `isc reopen` opens a clo
 restoring it from its archive first if it was archived; the machine queue's jobs cannot be
 reopened. `isc restore` restores an archived job without reopening it. A restore makes the job
 visible in one step, after unpacking and checking it out of sight, so a reader never sees part of
-a job. An interrupted restore can leave a hidden staging folder under `_archive`; remove it only
+a job. An interrupted restore can leave a hidden staging folder beside the job's folder; remove it only
 as the reference describes. See:
 [Archives, recovery and limits](docs/reference.md#archives-recovery-and-limits).
 
