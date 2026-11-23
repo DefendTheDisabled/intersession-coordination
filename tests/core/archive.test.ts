@@ -397,7 +397,7 @@ describe("restore safety (§10.3, AC16)", () => {
     expect(await readFile(join(dir, "events.jsonl"), "utf8")).toBe(log);
   });
 
-  test("two concurrent restores use exclusive destination creation: one wins, the loser is VALIDATION", async () => {
+  test("two concurrent restores each publish with one verified rename: one wins, the loser is VALIDATION", async () => {
     const root = await newRoot();
     const dir = await makeJob(root, terminalLog(5));
     await archiveJob(dir, 1, noop);
@@ -426,6 +426,7 @@ describe("restore staging (CP-int-015 Part R)", () => {
   ];
   // What a reader lists in the namespace: a restore's reserved staging name is never a job.
   const visible = async (root: string) => (await readdir(join(root, "proj"))).filter((n) => !n.startsWith(".")).sort();
+  const staged = async (root: string) => (await readdir(join(root, "proj"))).filter((n) => n.startsWith(".job-a.isc-tmp-restore-"));
 
   test("an archive that lists cleanly but fails to extract leaves no job and no temporary", async () => {
     const root = await newRoot();
@@ -437,6 +438,7 @@ describe("restore staging (CP-int-015 Part R)", () => {
     expect((err as IscError).message).toMatch(/nothing was restored/);
     expect(await exists(dir)).toBe(false);
     expect(await visible(root)).toEqual(["_archive"]);
+    expect(await staged(root)).toEqual([]); // the staging beside the destination is removed too
     expect(await readdir(join(root, "proj", "_archive"))).toEqual(["job-a.tar.gz"]);
   });
 
@@ -448,6 +450,7 @@ describe("restore staging (CP-int-015 Part R)", () => {
     expect((err as IscError).code).toBe("VALIDATION");
     expect((err as IscError).message).toMatch(/does not restore to a valid job: events\.jsonl is missing/);
     expect(await exists(dir)).toBe(false);
+    expect(await staged(root)).toEqual([]);
     expect(await readdir(join(root, "proj", "_archive"))).toEqual(["job-a.tar.gz"]);
     // The archive is untouched, so a later restore of a repaired archive is not blocked.
     await writeArchive(dir, tarball(job()));
@@ -473,6 +476,28 @@ describe("restore staging (CP-int-015 Part R)", () => {
       expect(left).toHaveLength(1);
       expect(logs.some((l) => l.includes(left[0]!) && /could not remove the restore temporary/.test(l))).toBe(true);
       await chmod(join(namespace, left[0]!, "job-a"), 0o755); // so the test's own cleanup can remove it
+    },
+  );
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "as an ordinary POSIX user, a project folder it cannot write fails before extraction even though `_archive` is writable; the writable control restores",
+    async () => {
+      const root = await newRoot();
+      const dir = await makeJob(root, terminalLog(5));
+      await archiveJob(dir, 1, noop);
+      const project = join(root, "proj"), archiveDir = join(project, "_archive");
+      await chmod(project, 0o555);
+      try {
+        const err = await restoreJob(dir, noop).catch((e) => e);
+        expect((err as IscError).code).toBe("INTERNAL");
+        expect((err as IscError).message).toContain("creating the restore temporary");
+        expect(await exists(dir)).toBe(false);
+        expect(await readdir(archiveDir)).toEqual(["job-a.tar.gz"]); // `_archive` stayed writable and untouched
+      } finally {
+        await chmod(project, 0o755);
+      }
+      expect(await staged(root)).toEqual([]);
+      expect(await restoreJob(dir, noop)).toBe(dir);
     },
   );
 
@@ -595,30 +620,47 @@ describe("restore staging (CP-int-015 Part R)", () => {
     expect((await checkLiveJob(dir)).ok).toBe(true);
   }, 60_000);
 
-  // A second filesystem needs a mount, which only root can make (the final-tag Linux run includes it as root). Staging
-  // inside `_archive` would need a rename across filesystems, which fails (EXDEV) and restores nothing.
-  test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)(
+  // A second filesystem needs a mount. Being root is not enough (a container may forbid it), so a probe mount is
+  // attempted once; without one the test is skipped with that reason. Staging inside `_archive` would need a rename
+  // across filesystems, which fails (EXDEV) and restores nothing.
+  const mountable = ((): string | null => {
+    if (process.platform !== "linux") return "a second filesystem is mounted only on Linux";
+    if (process.getuid?.() !== 0) return "mounting a second filesystem needs root";
+    const { mkdtempSync, rmdirSync } = require("node:fs") as typeof import("node:fs");
+    const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+    const probe = mkdtempSync(join(tmpdir(), "isc-mount-probe-"));
+    const mounted = spawnSync("mount", ["-t", "tmpfs", "-o", "size=1m", "isc-mount-probe", probe]);
+    const unmounted = mounted.status === 0 ? spawnSync("umount", [probe]).status === 0 : true;
+    if (unmounted) rmdirSync(probe);
+    return mounted.status === 0 ? null : `mount refused: ${String(mounted.stderr).trim() || `exit ${mounted.status}`}`;
+  })();
+  if (mountable && process.platform === "linux") console.log(`skipping the second-filesystem restore test: ${mountable}`);
+  test.skipIf(mountable !== null)(
     "with `_archive` on another filesystem, a restore still publishes the whole job and keeps the archive",
     async () => {
       const { spawnSync } = await import("node:child_process");
       const root = await newRoot();
       const log = terminalLog(5);
       const dir = await makeJob(root, log);
-      const archiveDir = join(root, "proj", "_archive");
+      const project = join(root, "proj"), archiveDir = join(project, "_archive");
       await mkdir(archiveDir);
       expect(spawnSync("mount", ["-t", "tmpfs", "-o", "size=64m", "isc-test-archive", archiveDir]).status).toBe(0);
+      let mounted = true;
       try {
-        expect((await stat(archiveDir)).dev).not.toBe((await stat(join(root, "proj"))).dev);
+        expect((await stat(archiveDir)).dev).not.toBe((await stat(project)).dev);
         await archiveJob(dir, 1, noop);
         expect(await exists(dir)).toBe(false);
         expect(await restoreJob(dir, noop)).toBe(dir);
         expect(await readFile(join(dir, "events.jsonl"), "utf8")).toBe(log);
         expect((await checkLiveJob(dir)).ok).toBe(true);
         expect(await readdir(archiveDir)).toEqual(["job-a.tar.gz"]);
-        expect((await readdir(join(root, "proj"))).sort()).toEqual(["_archive", "job-a"]);
+        expect((await readdir(project)).sort()).toEqual(["_archive", "job-a"]);
       } finally {
-        spawnSync("umount", [archiveDir]);
+        mounted = spawnSync("umount", [archiveDir]).status !== 0;
       }
+      // Cleanup removes the root only once the mount is gone, so it never deletes through a mount point.
+      expect(mounted).toBe(false);
+      expect((await stat(archiveDir)).dev).toBe((await stat(project)).dev);
     },
   );
 

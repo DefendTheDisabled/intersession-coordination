@@ -555,7 +555,12 @@ async function destinationPresent(dest: string): Promise<boolean> {
 async function reportOtherRestores(namespace: string, id: string, warn: Warn): Promise<void> {
   const pattern = new RegExp(`^\\.${id}\\.isc-tmp-restore-[1-9][0-9]{0,15}-[0-9a-f]+$`);
   let entries;
-  try { entries = await readdir(namespace, { withFileTypes: true }); } catch { return; }
+  try { entries = await readdir(namespace, { withFileTypes: true }); }
+  catch (err) {
+    // Not knowing whether another restore's staging folder is there blocks nothing: this restore uses its own.
+    warn(`isc: could not check ${namespace} for other restores' staging folders for ${id}: ${(err as Error).message}`);
+    return;
+  }
   for (const entry of entries) {
     if (!pattern.test(entry.name) || !entry.isDirectory()) continue;
     warn(`isc: ${join(namespace, entry.name)} is another restore's staging folder for ${id}, still in use or left by an interrupted restore; ISC ignores it. Remove it by hand only once no restore of ${id} is running and its extraction has ended.`);
