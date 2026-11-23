@@ -266,6 +266,23 @@ describe("exit-code mapping sweep (§6.5)", () => {
     expect(ok.code).toBe(0);
   });
 
+  test("a site's stricter caps (body 100, subject 32) admit up to the cap, refuse one more, and leave earlier longer posts readable", async () => {
+    await init();
+    const earlier = await isc(R("write", "--job", "demo/j", "--uuid", "ses_alpha", "--tag", "T", "--subject", "s".repeat(60), "b".repeat(150)));
+    expect(earlier.code).toBe(0);
+    await mkdir(join(xdg, "opencode"), { recursive: true });
+    await writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ message: { maxBodyChars: 100, maxSubjectChars: 32 } }), "utf8");
+    const at = async (subject: string, body: string) => isc(R("write", "--job", "demo/j", "--uuid", "ses_alpha", "--tag", "T", "--subject", subject, body));
+    expect((await at("s".repeat(32), "b".repeat(100))).code).toBe(0);
+    expect(expectFailure(await at("s".repeat(32), "b".repeat(101)), 5).stderr).toContain("body is 101 code points; limit is 100");
+    expect(expectFailure(await at("s".repeat(33), "b".repeat(10)), 5).stderr).toContain("subject is 33 code points; limit is 32");
+    const listed = await isc(R("list", "--job", "demo/j", "--uuid", "ses_alpha", "--json"));
+    expect(listed.code).toBe(0);
+    // The earlier 60/150 post still replays under the new caps; the two refused posts appended nothing.
+    const posts = JSON.parse(listed.stdout).events.filter((e: { kind: string }) => e.kind === "message");
+    expect(posts.map((e: { subject: string; body: string }) => [e.subject.length, e.body.length])).toEqual([[60, 150], [32, 100]]);
+  });
+
   test("--json failures end with the common stderr object and empty stdout", async () => {
     await init();
     const r = expectFailure(await isc(R("read", "--job", "demo/j", "--uuid", "ses_nobody", "--json")), 3);

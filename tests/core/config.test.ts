@@ -97,16 +97,14 @@ describe("defaults and merging (§9.1)", () => {
 });
 
 describe("boundaries fail closed (§9.1, §9.2)", () => {
-  test("message.maxBodyChars accepts 200 and 8000 but rejects 199 and 8001", async () => {
-    expect(await codeOf('{"message":{"maxBodyChars":200}}')).toBe("SUCCESS");
-    expect(await codeOf('{"message":{"maxBodyChars":8000}}')).toBe("SUCCESS");
-    expect(await codeOf('{"message":{"maxBodyChars":199}}')).toBe("VALIDATION");
-    expect(await codeOf('{"message":{"maxBodyChars":8001}}')).toBe("VALIDATION");
+  test("message.maxBodyChars: a site's stricter cap (100, even 1) is accepted; 0, a fraction and over 8000 are refused", async () => {
+    for (const ok of [1, 100, 200, 8000]) expect(await codeOf(`{"message":{"maxBodyChars":${ok}}}`)).toBe("SUCCESS");
+    for (const bad of ["0", "-1", "1.5", "8001", '"100"']) expect(await codeOf(`{"message":{"maxBodyChars":${bad}}}`)).toBe("VALIDATION");
   });
 
-  test("message.maxSubjectChars accepts 40 and rejects 39", async () => {
-    expect(await codeOf('{"message":{"maxSubjectChars":40}}')).toBe("SUCCESS");
-    expect(await codeOf('{"message":{"maxSubjectChars":39}}')).toBe("VALIDATION");
+  test("message.maxSubjectChars: a site's stricter cap (32, even 1) is accepted; 0 and a fraction are refused", async () => {
+    for (const ok of [1, 32, 40, 100000]) expect(await codeOf(`{"message":{"maxSubjectChars":${ok}}}`)).toBe("SUCCESS");
+    for (const bad of ["0", "-1", "31.5", "null"]) expect(await codeOf(`{"message":{"maxSubjectChars":${bad}}}`)).toBe("VALIDATION");
   });
 
   test("archive.minDormantDays accepts 1 and rejects 0", async () => {

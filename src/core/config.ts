@@ -107,7 +107,8 @@ interface LeafSpec { min?: number; max?: number; bool?: true }
 
 const SPEC: Record<string, Record<string, LeafSpec>> = {
   notice: { enabled: { bool: true }, maxItems: { min: 1 }, maxSubjectChars: { min: 1 } },
-  message: { maxBodyChars: { min: 200, max: 8000 }, maxSubjectChars: { min: 40 } },
+  // A cap of 0 would refuse every post; the body's upper bound is what one command line can carry.
+  message: { maxBodyChars: { min: 1, max: 8000 }, maxSubjectChars: { min: 1 } },
   archive: { enabled: { bool: true }, minDormantDays: { min: 1 } },
   queue: { idleRelease: { bool: true } },
 };
@@ -201,7 +202,7 @@ export function renderConfigFile(root: string): string {
   // Notices of a session's unread messages and machine-queue updates, stored through the host
   "notice": { "enabled": ${d.notice.enabled}, "maxItems": ${d.notice.maxItems}, "maxSubjectChars": ${d.notice.maxSubjectChars} },
 
-  // Agent-input admission guards: body 200..8000, subject-family minimum 40
+  // Caps on what callers type, in code points: body 1..8000, subject family at least 1
   "message": { "maxBodyChars": ${d.message.maxBodyChars}, "maxSubjectChars": ${d.message.maxSubjectChars} },
 
   // Archive jobs only after structural completion plus dormancy
