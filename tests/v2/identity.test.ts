@@ -44,8 +44,10 @@ describe("T-11 post-join precedence (one home in identity.ts)", () => {
     expect(() => resolveParticipant(state, "", "ses_b", true, "ses_c")).toThrow("empty value");
   });
 
-  test("an empty ISC_SESSION is a cleared variable: the host's session decides; a nonempty bad one and an explicit empty --uuid still refuse", async () => {
+  test("a blank ISC_SESSION is a cleared variable: the host's session decides; a nonempty bad one and an explicit empty --uuid still refuse", async () => {
     expect(resolveParticipant(state, null, "", true, "ses_c").sessionId).toBe("ses_c");
+    expect(resolveParticipant(state, null, " \t", true, "ses_c").sessionId).toBe("ses_c");
+    expect(() => resolveParticipant(state, null, " ses_b", true, "ses_c")).toThrow("neither a full ISC UUID nor a session ID"); // not blank: still first
     expect(() => resolveParticipant(state, null, "", true, undefined)).toThrow("no participant identity");
     expect(() => resolveParticipant(state, null, "not a session!", true, "ses_c")).toThrow("neither a full ISC UUID nor a session ID");
     expect(() => resolveParticipant(state, null, "ses_never", true, "ses_c")).toThrow("never joined");

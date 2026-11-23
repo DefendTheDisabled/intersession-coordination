@@ -14,6 +14,7 @@ import { selectOptions } from "../../../src/tui/core/filter.ts"
 import { Flights, Coalesce } from "../../../src/tui/core/flight.ts"
 import { POST } from "../../../src/tui/core/run.ts"
 import { menuBounds } from "../../../src/tui/core/context-menu.ts"
+import { runtimeRefusal } from "../../../src/tui/core/binding.ts"
 const source = (name: string) => readFileSync(join(SRC, "v2", name), "utf8")
 /** Core's own fuzzysort, the one its DialogSelect imports, for the parity oracle; the console's side uses its vendored copy. */
 const coreFuzzysort: any = HOST ? await import(hostPath("packages/tui/node_modules/fuzzysort/fuzzysort.js")).then((m: any) => typeof m.go === "function" ? m : m.default) : undefined
@@ -249,6 +250,8 @@ function consoleOf(text: string, over: Record<string, any> = {}) {
   const calls: any[] = [], closed: any[] = [], fresh: any[] = []
   const deps = { ...solid, Flights, join, RootWatch: class { close() { closed.push("watch") } }, run: async (r: any, config: any, o: any) => { calls.push({ r, config, o }); return { ok: true } },
     readJobs: over.readJobs ?? (async () => ok({ root: "x", jobs: [] })), ownIscCli: () => "C:/pkg/src/cli/isc.ts", runtimeRefusal: over.runtimeRefusal ?? (() => null), clientStrip: () => ({}), savedStrips: () => [],
+    // The runtime the window reports, when a probe stands in for it: its executable's path and its entry (`main`).
+    ...(over.runtime ? { Bun: Object.create(Bun, { main: { value: over.runtime.main } }), process: Object.create(process, { execPath: { value: over.runtime.execPath } }) } : {}),
     atRoot: compile(between(source("shared.tsx"), "export const atRoot", "const refusedRun"), ["atRoot"]).atRoot,
     refusedRun: (error: string) => ({ ok: false, code: null, stdout: "", stderr: "", timedOut: false, aborted: false, error, elapsedMs: 0 }),
     configOf: (home: any, base: any) => ({ ...base, ...(home && !("refused" in home) ? { iscRoot: "C:/fixture/isc", iscConfigHome: "C:/fixture/home/config" } : { iscRootMissing: "not bound" }) }),
@@ -295,22 +298,29 @@ hostTest("createConsole takes no options: its runtime is this process's Bun and 
     ["{ bun: process.execPath, iscCli }) }", "{ bun: \"C:/bun.exe\", iscCli }) }"]] as const) await expect(check(mutant(code, from, to))).rejects.toThrow()
 })
 
-hostTest("the runner starts children with the window's own executable, whatever it is named; a window running a compiled program starts none; mutation killed", async () => {
+hostTest("the runner starts children with the window's own executable, whatever it is named; a window running a compiled program starts none; two mutations killed", async () => {
   const code = consoleCode()
   const check = async (text: string) => {
-    // Bun under another file name (a version manager's bun-1.4.4.exe, say) is still Bun: the runner reads and posts with it.
-    const plain = consoleOf(text, { runtimeRefusal: (main: string) => main === Bun.main ? null : "wrong main" })
-    expect((await plain.c.runner({ tool: "isc", op: "status" })).ok).toBe(true); expect(plain.calls.length).toBe(1)
-    plain.dispose()
-    // A compiled program would start itself again: every tool refuses, with the reason, and nothing starts.
-    const compiled = consoleOf(text, { runtimeRefusal: () => "this window runs a compiled program, not Bun on source files" })
-    for (const r of [{ tool: "isc", op: "status" }, { tool: "isc", op: "write", job: "p/j", body: "x" }, { tool: "interlink-v2", op: "interrupt" }]) {
-      const result = await compiled.c.runner(r as any); expect(result.ok).toBe(false); expect(result.error).toContain("compiled program")
+    // The real check and the real runner, under a stand-in runtime: Bun under a versioned file name (a version manager's
+    // bun-1.4.4.exe) running source files is still Bun, so the runner reads and posts with that executable.
+    for (const runtime of [{ execPath: "C:\\tools\\bun\\bun-1.4.4.exe", main: "C:\\acf\\packages\\cli\\src\\index.ts" }, { execPath: "/opt/bun/bin/bun-1.4.4", main: "/home/u/acf/packages/cli/src/index.ts" }]) {
+      const plain = consoleOf(text, { runtimeRefusal, runtime })
+      expect((await plain.c.runner({ tool: "isc", op: "status" })).ok).toBe(true); expect(plain.calls.length).toBe(1)
+      expect(plain.calls[0].config.bun).toBe(runtime.execPath); plain.dispose()
     }
-    expect(compiled.calls).toEqual([]); compiled.dispose()
+    // The same executable names running a compiled program's embedded entry would start that program again: every tool refuses, nothing starts.
+    for (const runtime of [{ execPath: "C:\\tools\\bun\\bun-1.4.4.exe", main: "B:/~BUN/root/acf.exe" }, { execPath: "/opt/bun/bin/bun-1.4.4", main: "/$bunfs/root/acf" }]) {
+      const compiled = consoleOf(text, { runtimeRefusal, runtime })
+      for (const r of [{ tool: "isc", op: "status" }, { tool: "isc", op: "write", job: "p/j", body: "x" }, { tool: "interlink-v2", op: "interrupt" }]) {
+        const result = await compiled.c.runner(r as any); expect(result.ok).toBe(false); expect(result.error).toContain("compiled program")
+      }
+      expect(compiled.calls).toEqual([]); compiled.dispose()
+    }
   }
   await check(code)
   await expect(check(mutant(code, "if (runtime) return refusedRun", "if (false) return refusedRun"))).rejects.toThrow()
+  // A basename rule put back beside the entry check refuses the versioned file name, even though the test's own Bun is named bun.exe.
+  await expect(check(mutant(code, "const runtime = runtimeRefusal(Bun.main)", 'const runtime = runtimeRefusal(Bun.main) ?? (/^bun(?:\\.exe)?$/i.test(process.execPath.split(/[\\\\/]/).pop() ?? "") ? null : "the running executable is not bun")'))).rejects.toThrow()
 })
 
 hostTest("a new ISC root drops the old root's drafts, page positions and job lists, and bumps the key its job pages remount on; mutation killed", async () => {

@@ -11,7 +11,7 @@ import { openInDefaultApp } from "../core/shell.ts"
 import { EMPTY_ACCEPTANCE, retirement, sameService, serviceKey, sameBinding, pathSame, interruption, type Acceptance, type OwnedService, type WindowBinding } from "../core/service-v2.ts"
 import { nativeRows, nativeTree, rootOf, sessionGone, validSession, type NativeNode } from "../core/session-v2.ts"
 import { sampleStreams, stopRoute, streamGate, unknownStopRoute } from "../core/stop-gate.ts"
-import { folderRefusal, type Launcher } from "../core/new-window.ts"
+import { folderRefusal, sessionRefusal, type Launcher } from "../core/new-window.ts"
 import { freshBinding, revOf } from "./binding.ts"
 import { showCursorMenu } from "./context-menu.tsx"
 import { copyRoute } from "./host.ts"
@@ -55,7 +55,7 @@ const whileCurrent = (c: Console, stamp: Stamp, scope: "root" | "binding", act: 
 export function sessionItems(c: Console, node: Pick<NativeNode, "id" | "resolved" | "state"> & Partial<Pick<NativeNode, "session" | "children">>, stamp: Stamp = stampOf(c)): Item[] {
   const launcher = c.launcher(), directory = node.session?.location.directory, binding = c.binding(), service = c.service()
   // From any window of the home, its own or an agent's watch window: the home's launcher opens the new one, so this window must be bound to the service registered in that home.
-  const another = typeof launcher === "object" && directory && !folderRefusal(directory, launcher) && binding && pathSame(binding.file, launcher.registration) ? { launcher, directory, binding } : null
+  const another = typeof launcher === "object" && directory && !sessionRefusal(node.id, launcher) && !folderRefusal(directory, launcher) && binding && pathSame(binding.file, launcher.registration) ? { launcher, directory, binding } : null
   const open = node.resolved ? [{ id: "open", title: tabTitle(c, node.id), run: () => fire(() => goToSession(c, node.id)) },
     ...(another ? [{ id: "new-window", title: "Open in new window", run: whileCurrent(c, stamp, "binding", () => fire(() => openWindow(c, another.launcher, another.binding, node.id, another.directory, stamp.rev))) }] : [])] : []
   const details = { id: "details", title: "Details", run: () => showSessionDetails(c, node.id) }
@@ -96,10 +96,10 @@ export async function openWindow(c: Console, launcher: Launcher, captured: Windo
  * For Details: why Session Actions has no Open in new window for this session, when the home sets a launcher that
  * cannot take it (its setting, or this session's folder). Nothing when no launcher is set: the item is optional.
  */
-export function newWindowReason(c: Console, directory: string | undefined): string | null {
+export function newWindowReason(c: Console, id: string, directory: string | undefined): string | null {
   const launcher = c.launcher(), h = c.home()
   if (typeof launcher === "string") return h && !("refused" in h) && h.settings.launcher !== undefined ? `Open in new window is not offered: ${launcher}.` : null
-  const refusal = directory ? folderRefusal(directory, launcher) : "the session's folder is not known"
+  const refusal = sessionRefusal(id, launcher) ?? (directory ? folderRefusal(directory, launcher) : "the session's folder is not known")
   return refusal ? `Open in new window is not offered for this session: ${refusal}.` : null
 }
 export const showSessionActions = (c: Console, node: NativeNode, at?: MenuPoint) => showActions(c, "Session Actions", sessionItems(c, node), at)

@@ -15,7 +15,7 @@ import { oneToast, postToasts, stopConfirmOne, stopConfirmTwo, stopMessage, stop
 import * as gate from "../../../src/tui/core/stop-gate.ts"
 const gate_ = gate
 import * as service from "../../../src/tui/core/service-v2.ts"
-import { folderRefusal } from "../../../src/tui/core/new-window.ts"
+import { folderRefusal, sessionRefusal } from "../../../src/tui/core/new-window.ts"
 import { Coalesce } from "../../../src/tui/core/flight.ts"
 const source = (name: string) => readFileSync(join(SRC, name), "utf8")
 function compile(text: string, names: string[], deps: Record<string, any> = {}) {
@@ -205,7 +205,7 @@ function actionFixture(text = actionText, proc: Proc = WINDOWS) {
     bound: boundHome(), home: () => c.bound, root: 0, rootKey: () => c.root,
     stopGate: () => c.gate, setStopGate: (g: any) => { c.gate = g }, ownStreamID: undefined, service: () => ({ kind: "shared" }), serviceOutcome: () => null, setServiceOutcome: (s: string) => { c.serviceOutcome = () => s }, notes: () => new Map(), note: (...args: any[]) => notes.push(args), closeMenu() {}, touchDrafts() {}, runner() {} }
   let answer: any = { kind: "sent", seq: 1, recipients: 1, wakes: [{ reached: true, text: "woke root" }] }, launched: any = { kind: "handed-off" }
-  const f = compile(text, ["sessionItems", "participantItems", "chooseParticipant", "showActions", "showSessionDetails", "mention", "wake", "stopServer", "serverItems", "stopDetails", "interruptSession", "interruptNotice", "openWindow", "newWindowReason"], { USER, folderRefusal, nativeRows: native.nativeRows, nativeTree: native.nativeTree, rootOf: native.rootOf, validSession: native.validSession, sessionGone: native.sessionGone, ...service, ...gate, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, STOP_NOT_STOPPED, STOP_UNCONFIRMED, interruptConfirm, INTERRUPT_TOAST,
+  const f = compile(text, ["sessionItems", "participantItems", "chooseParticipant", "showActions", "showSessionDetails", "mention", "wake", "stopServer", "serverItems", "stopDetails", "interruptSession", "interruptNotice", "openWindow", "newWindowReason"], { USER, folderRefusal, sessionRefusal, nativeRows: native.nativeRows, nativeTree: native.nativeTree, rootOf: native.rootOf, validSession: native.validSession, sessionGone: native.sessionGone, ...service, ...gate, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, STOP_NOT_STOPPED, STOP_UNCONFIRMED, interruptConfirm, INTERRUPT_TOAST,
     existsSync: () => false, join, openInDefaultApp: async () => ({ ok: true }), process: proc, revOf: (h: any) => h?.rev ?? null, ...stamps, goToSession: async (_c: any, id: string) => { nav.push(id) }, fire: (fn: any) => void fn(),
     launchWindow: async (...args: any[]) => { launches.push(args); if (launched instanceof Error) throw launched; return await launched },
     copyWith: async (_clipboard: unknown, value: string) => { copied.push(value); return { ok: true } }, showToast: (_api: any, t: any) => toast.push(t), showCursorMenu: (_c: any, at: any, items: any) => menus.push({ at, items }), copyRoute: (r: any) => r,
@@ -270,8 +270,15 @@ test.skipIf(process.platform !== "win32")("Open in new window: second, in any wi
     expect(titles({ id: "ses_a", resolved: true, session: inHome })).toEqual(["Open in new tab", "Details", "Copy session ID"]) // the launcher opens only folders outside its home
     expect(titles({ id: "ses_a", resolved: true })).toEqual(["Open in new tab", "Details", "Copy session ID"]) // no directory known
     // Details says why the item is missing when the home sets a launcher; a folder it can open gives no line, and no launcher setting none.
-    expect(a.f.newWindowReason(a.c, inHome.location.directory)).toContain("outside the home"); expect(a.f.newWindowReason(a.c, "C:/fixture/demo")).toBeNull()
-    const launcherSet = a.c.launcher; a.c.launcher = () => "not configured"; expect(a.f.newWindowReason(a.c, inHome.location.directory)).toBeNull(); a.c.launcher = launcherSet
+    expect(a.f.newWindowReason(a.c, "ses_a", inHome.location.directory)).toContain("outside the home"); expect(a.f.newWindowReason(a.c, "ses_a", "C:/fixture/demo")).toBeNull()
+    const launcherSet = a.c.launcher; a.c.launcher = () => "not configured"; expect(a.f.newWindowReason(a.c, "ses_a", inHome.location.directory)).toBeNull(); a.c.launcher = launcherSet
+    // A host-issued ID is offered as one argument where the launcher can take it: ses_R&D under PowerShell, not under cmd.exe, which would split it at &.
+    expect(titles({ id: "ses_R&D", resolved: true, session: { ...session, id: "ses_R&D" } })).toEqual(["Open in new tab", "Open in new window", "Details", "Copy session ID"])
+    a.c.launcher = () => ({ ...launcher, cmd: true })
+    expect(titles({ id: "ses_R&D", resolved: true, session: { ...session, id: "ses_R&D" } })).toEqual(["Open in new tab", "Details", "Copy session ID"])
+    expect(a.f.newWindowReason(a.c, "ses_R&D", "C:/fixture/demo")).toContain("cmd.exe")
+    expect(titles({ id: "ses_review-2", resolved: true, session: { ...session, id: "ses_review-2" } })).toEqual(["Open in new tab", "Open in new window", "Details", "Copy session ID"])
+    a.c.launcher = launcherSet
     expect(titles({ id: "ses_a", resolved: false, session })).toEqual(["Details", "Copy session ID"])
     expect(titles({ id: "ses_a", resolved: true, session, state: { label: "Unknown" } })).toEqual(["Details", "Open in new tab", "Open in new window", "Copy session ID"])
     const run = async () => { a.f.sessionItems(a.c, { id: "ses_a", resolved: true, session }).find((i: any) => i.id === "new-window").run(); for (let i = 0; i < 12; i++) await Promise.resolve() }
@@ -290,7 +297,7 @@ test.skipIf(process.platform !== "win32")("Open in new window: second, in any wi
   }
   await check(actionText)
   for (const [from, to] of [[" && binding && pathSame(binding.file, launcher.registration) ? { launcher", " ? { launcher"], ["pathSame(binding.file, launcher.registration) ? { launcher", "true ? { launcher"],
-    ["directory && !folderRefusal(directory, launcher) && binding", "directory && binding"], ["if (c.opening.has(id))", "if (false)"],
+    ["!folderRefusal(directory, launcher) && binding", "binding"], ["!sessionRefusal(node.id, launcher) && ", ""], ["if (c.opening.has(id))", "if (false)"],
     ['r.kind === "failed" ? "Failed to open new window" : "New window not confirmed"', '"Failed to open new window"'], ["c.note(id, r.reason)\n    toast(c, r.kind", "toast(c, r.kind"],
     ["if (!sameBinding(captured, fresh) || !pathSame(fresh.file, launcher.registration))", "if (false)"]] as const) {
     await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))

@@ -151,8 +151,11 @@ Use `--job <id>` for a job in the current repository's project namespace,
 repository's namespace is its main checkout's folder name, used exactly: a name outside the
 project-name form (ASCII letters, digits, `.`, `_` and `-`, starting with a letter, digit or `_`,
 up to 128 characters), such as `Team Tools` or `日本語`, refuses a bare `--job <id>`, and ISC does
-not rewrite it. Give such a repository's jobs a full `<project>/<id>` address, and use the same
-project name as the identity's originating project.
+not rewrite it. Give such a repository's jobs a full `<project>/<id>` address. Two names are
+separate: the `<project>` in a job's address is the job's namespace, the folder its files live
+in, and any session can work in any namespace; the project in an identity (`<agent>@<project>:<session>`)
+is a label for the caller, its originating project, which ISC does not compare with the job's
+namespace. Using the same name in both, such as `team-tools`, keeps them easy to read together.
 `isc status` discovers live jobs under the selected root. A CLI `--root` or
 absolute job path does not change which root the plugin scans for notices.
 
@@ -161,7 +164,7 @@ session ID from `OPENCODE_SESSION_ID` in your agent shell. `init`, `join`, `hold
 require that full identity with `--uuid`. The other commands that act as a member (`write`,
 `list`, `read`, `dismiss`, `leave`, `close`, `edit`, `edit-done`, `wait` and `release`) take the
 session from `--uuid`, which may then be a full identity or a session ID, or else from
-`ISC_SESSION` or `OPENCODE_SESSION_ID` in the agent's shell (an empty `ISC_SESSION` counts as unset;
+`ISC_SESSION` or `OPENCODE_SESSION_ID` in the agent's shell (an `ISC_SESSION` that is empty or only whitespace counts as unset;
 an empty `--uuid` is refused); for these commands, which act as an
 existing member, a full identity must match the one the session last joined with. A repeat `join`
 is different: it records the full identity it is given, so it can change the agent or project
@@ -418,14 +421,18 @@ join. Later records are not part of that check: an invalid one is skipped with a
 the job is read, as in a live job. Only then does the restore rename the folder into place in one
 step: until then no job is visible, so readers and writers never see a partial one. A damaged
 archive, a failed check or an interruption before the rename leaves no job behind, and the archive
-is kept; an interruption after the rename leaves the complete job. Anything already at the job's
+is kept; an interruption after the rename leaves the complete job. After a failure the restore
+tries to remove its staging folder; that removal is best effort: if it fails (a scanner holding a
+file, say, or an extracted folder its owner cannot open), the restore warns
+`isc: could not remove the restore temporary <folder>; remove it by hand` and leaves the folder,
+which ISC never reads. Anything already at the job's
 path, a dangling link included, refuses the restore. That one-step rename needs the project's
 `_archive` folder on the same file system as the project's jobs, as it is unless `_archive` is
 made a link or mount point to another volume. If it is on another volume, the rename fails (the
 system cannot move a folder between volumes in one step): the restore fails with an internal error
 (exit 1) that names the move into place, says the archive is retained and nothing was restored,
-and gives the system's reason; it removes its staging folder, keeps the archive and makes no job
-visible. Restore such a job after putting
+and gives the system's reason; it tries to remove its staging folder as above, keeps the archive
+and makes no job visible. Restore such a job after putting
 `_archive` back on the jobs' volume; ISC does not copy a job into place instead.
 
 An interrupted restore can leave its hidden staging folder, `_archive/.<job>.isc-tmp-restore-*`:
@@ -650,7 +657,11 @@ there or in `cmd.exe`, after the console's checks, so the console checks each ar
   separator), `%` (which Windows Terminal expands as `%NAME%` across the whole command line, with
   no escape) or a tab, nor contain whitespace and end in a backslash (Windows Terminal's quoting
   would let that backslash swallow the next argument).
-- When the program is `cmd.exe`, no argument after it, nor the session's folder, may hold any of
+- The session's ID and folder take the places of `{session}` and `{folder}` and must pass the
+  same checks as every other argument, as must the ID under `cmd.exe` below. Any ID the service
+  issued is read and listed; one such as `ses_R&D` opens through a launcher that runs without
+  `cmd.exe`, and has no item through one that runs under it.
+- When the program is `cmd.exe`, no argument after it, nor the session's ID or folder, may hold any of
   `& | < > ^ " !`, which `cmd.exe` acts on outside quotes or, for `!`, with delayed expansion; a
   `/c` or `/k` must follow, and the command after it may hold no whitespace or `( ) , = ;`, at
   which `cmd /c` splits a command.
@@ -659,8 +670,9 @@ there or in `cmd.exe`, after the console's checks, so the console checks each ar
   launcher script under that home's `launcher` folder. A list whose fixed absolute paths all lie
   outside that home is refused; this catches a value copied from another home's settings, but does
   not prove that a list naming something in this home opens this home.
-- Where the list runs the daily home launcher script `Start-OcV2Daily.ps1`, which refuses folders
-  inside its home, the session's folder must lie outside that home, so the console offers the
+- Where the list runs the daily home launcher script `Start-OcV2Daily.ps1` (PowerShell's `-File`
+  operand, not the same name given as another argument's value), which refuses folders inside its
+  home, the session's folder must lie outside that home, so the console offers the
   item only for sessions working in folders outside it. acf-opencode's public launcher, its
   `acf.cmd` or Bun-direct `launcher.ts run` value, takes any existing folder, so with it the item
   is also offered for a folder inside the home.
@@ -675,8 +687,10 @@ On Linux there is no item. When the setting is a list that starts with its progr
 `{folder}` and `{session}` once each as whole arguments, the session's ID is known, and Details
 can read the session's information, including its folder, Details shows the command, quoted for a
 POSIX shell, for you to run in another terminal. None of the
-Windows checks in the list above applies to it, and the console does not check that it will open
-anything.
+Windows checks in the list above applies to it. It is shown only when the session's ID starts with
+`ses`, as every ID the service issues does, and neither the ID nor the folder holds a control
+character, which a terminal could act on when the line is displayed. The console does not check
+that it will open anything.
 
 ### Platforms
 
@@ -767,10 +781,14 @@ waiting for Interlink's answer or ended with an unknown outcome in this window. 
 start of the test service by Interlink, named by two IDs Interlink gives it, an instance ID and a
 generation, both new each time Interlink starts the service; a reconnect of the window does not
 change them. Otherwise Details says why there are none. The commands say to run the stop again,
-listing what Interlink reported in use, only after Interlink's in-use refusal, the reply that
-comes before any effect (`retired: false`, the report, `exact current acceptance required`, and no
-`stoppingKept`); after any other reply, including one with `stoppingKept`, they direct to the
-read-only check and the agent that owns the test service, never to the stop again. When the service has no session rows, and
+listing what Interlink reported in use, only after the reply the console itself counts as nothing
+having happened: `retired: false`, state `listening`, the instance ID and generation in the command,
+the refusal `exact current acceptance required; stale/missing items refuse`, the report, and no
+`stoppingKept` field, and only when every earlier stop of that run had exactly that reply. A later
+stop can find a run already stopping and refuse the same way without `stoppingKept`; its state
+then shows `stopping`, so it does not qualify. After any other reply they direct to the read-only
+check and the agent that owns the test service, never to the stop again; an unconfirmed stop may
+leave the service stopping. When the service has no session rows, and
 so no session Details page, Open sessions shows the same lines: the reason with its time and the
 commands where they apply.
 

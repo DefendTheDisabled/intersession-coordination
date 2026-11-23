@@ -169,12 +169,17 @@ test("a wrong password, a redirect or a non-JSON answer fails without echoing th
   const denied = await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call());
   expect(denied.complete).toBe(false);
   await register(s, file);
-  for (const answer of [new Response(null, { status: 302, headers: { location: "http://127.0.0.1:1/" } }), new Response("<html>body-text</html>", { headers: { "content-type": "text/html" } })]) {
+  // The redirect points at a live service that counts what it receives, so following it and failing would show there.
+  const target = serve(), location = `${target.url}/api/session/active`;
+  for (const answer of [new Response(null, { status: 302, headers: { location } }), new Response("<html>body-text</html>", { headers: { "content-type": "text/html" } })]) {
     s.on = (q) => q.path === "/api/session/active" ? answer.clone() : undefined;
     const r = await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call());
     expect(r.complete).toBe(false);
-    for (const leak of ["secret", s.url, "body-text", "127.0.0.1:1"]) expect(r.reason!).not.toContain(leak);
+    for (const leak of ["secret", s.url, "body-text", target.url]) expect(r.reason!).not.toContain(leak);
   }
+  expect(s.requests.some((q) => q.path === "/api/session/active")).toBe(true);
+  expect(target.requests).toEqual([]); // refused, not followed
+  await fetch(location); expect(target.requests.length).toBe(1); // the destination was live: a followed redirect would have reached it
 });
 
 // ---------------------------------------------------------------------------

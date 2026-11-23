@@ -3,7 +3,7 @@
  * own answer, never for the window, and kills nothing; what the launcher then does shows in the new tab.
  */
 import { lstatSync, readFileSync } from "node:fs"
-import { choosesPrivateServer, folderRefusal, launchEnvironment, launcherPaths, terminalAlias, terminalCommand, volatileLocalAppData, type Launcher } from "../core/new-window.ts"
+import { choosesPrivateServer, folderRefusal, launchEnvironment, sessionRefusal, launcherPaths, terminalAlias, terminalCommand, volatileLocalAppData, type Launcher } from "../core/new-window.ts"
 
 export type Handoff = { kind: "handed-off" } | { kind: "failed"; reason: string } | { kind: "unknown"; reason: string }
 export type WindowEffects = {
@@ -40,7 +40,7 @@ const real: WindowEffects = {
 }
 
 export async function launchWindow(launcher: Launcher, sessionID: string, directory: string, effects: WindowEffects = real): Promise<Handoff> {
-  const refusal = folderRefusal(directory, launcher)
+  const refusal = sessionRefusal(sessionID, launcher) ?? folderRefusal(directory, launcher)
   if (refusal) return { kind: "failed", reason: refusal }
   if (!effects.exists(directory)) return { kind: "failed", reason: `the session's directory does not exist: ${directory}` }
   // The launcher list's own paths (its program, script or home); a bare program name is left to Windows Terminal.

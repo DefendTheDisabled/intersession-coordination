@@ -26,9 +26,17 @@ const nativeSession = (id: string) => id.startsWith("ses")
 /**
  * The daily home's PowerShell launcher, `Start-OcV2Daily.ps1`, opens only existing project folders outside its home and refuses any
  * other. acf-opencode's public launcher (`acf.cmd`, or its Bun-direct `launcher.ts run`) takes any existing folder, the home's own
- * included, so the rule follows the launcher the home's setting names, not every launcher.
+ * included, so the rule follows the launcher the home's setting runs, not every launcher: it applies when PowerShell runs that script
+ * as its `-File` operand, not when the name only appears as another argument's value.
  */
 const DAILY_LAUNCHER = /^start-ocv2daily\.ps1$/i
+const isPowerShell = (program: string) => /^(?:pwsh|powershell)(?:\.exe)?$/i.test(win32.basename(program))
+/** The script a PowerShell list runs, the operand of its first `-File` (or `-f`) parameter, or null. */
+function powerShellScript(argv: readonly string[]): string | null {
+  if (!isPowerShell(argv[0]!)) return null
+  const i = argv.findIndex((a, n) => n > 0 && /^-(?:f|file)$/i.test(a)), script = argv[i + 1]
+  return i > 0 && script !== undefined && !placeholder(script) ? script : null
+}
 const safe = (s: string) => !/["\r\n\0]/.test(s)
 /**
  * One argument Windows Terminal passes on intact: it splits its command line at `;` (its command separator), re-quotes an argument with a
@@ -97,7 +105,7 @@ export function launcherOf(option: unknown, stateHome: string | undefined, platf
     if (CMD_COMMAND.test(command)) return "the home's console.launcher setting runs cmd.exe on a command whose path has a space or one of ( ) , = ;, which cmd /c does not keep whole; use the launcher's Bun-direct value"
   }
   return { argv, home, registration: win32.join(home, "state", "opencode", "service-local.json"), serviceConfig: win32.join(home, "config", "opencode", "service-local.json"), cmd,
-    outsideHomeOnly: fixed.some((a) => DAILY_LAUNCHER.test(win32.basename(a))) }
+    outsideHomeOnly: DAILY_LAUNCHER.test(win32.basename(powerShellScript(argv) ?? "")) }
 }
 /** The launcher list's fixed absolute paths (its program, script, home), each of which must exist before a launch. */
 export const launcherPaths = (l: Pick<Launcher, "argv">) => l.argv.filter((a) => !placeholder(a) && absolute(a))
@@ -111,6 +119,16 @@ export function folderRefusal(directory: string, launcher: Pick<Launcher, "home"
   if (!absolute(directory) || !passable(d)) return "the session's folder cannot be passed on intact"
   if (launcher.cmd && CMD_META.test(d)) return "the session's folder holds a character cmd.exe would act on (& | < > ^ !)"
   return launcher.outsideHomeOnly && inside(directory, launcher.home) ? "the home's launcher opens only project folders outside the home" : null
+}
+
+/**
+ * Why the launcher cannot take this session's ID as one argument, or null. Any ID the host issues (it starts with `ses`) is read and
+ * offered, but the ID is substituted into the launcher's list after the list's own checks, so it must also pass through Windows Terminal
+ * intact (passable) and, when the launcher runs under cmd.exe, hold none of the characters cmd acts on (CMD_META), as the folder must.
+ */
+export function sessionRefusal(sessionID: string, launcher: Pick<Launcher, "cmd">): string | null {
+  if (!nativeSession(sessionID) || !passable(sessionID)) return "the session's ID cannot be passed on intact"
+  return launcher.cmd && CMD_META.test(sessionID) ? "the session's ID holds a character cmd.exe would act on (& | < > ^ !)" : null
 }
 
 /**
@@ -169,8 +187,7 @@ export function launcherLine(option: unknown, input: { sessionID: string; direct
  * whole argument. Nothing is joined into a string, encoded or given to a shell by the console.
  */
 export function terminalCommand(wt: string, launcher: Launcher, input: { sessionID: string; directory: string }): string[] {
-  if (!nativeSession(input.sessionID)) throw new Error("invalid session ID")
-  const refusal = folderRefusal(input.directory, launcher)
+  const refusal = sessionRefusal(input.sessionID, launcher) ?? folderRefusal(input.directory, launcher)
   if (refusal) throw new Error(refusal)
   const directory = directoryArg(input.directory)
   const args = [wt, "-w", "new", "new-tab", "--reloadEnvironment", "--", ...launcher.argv.map((a) => a === FOLDER ? directory : a === SESSION ? input.sessionID : a)]

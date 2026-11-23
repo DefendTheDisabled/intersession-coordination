@@ -82,6 +82,8 @@ export function stripJsonc(src: string): string {
       // yield parseable JSON, which is exactly the fail-open §9.2 forbids.
       if (i >= src.length) throw new Error("unterminated block comment");
       i += 2;
+      // A comment separates tokens, as whitespace does: `tr/*x*/ue` stays two tokens, which JSON refuses, never `true`.
+      out += " ";
       continue;
     }
     if (c === "}" || c === "]") {

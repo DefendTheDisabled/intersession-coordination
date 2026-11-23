@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import type { OwnedService } from "../../src/tui/core/service-v2.ts"
+import { retirement, type OwnedService } from "../../src/tui/core/service-v2.ts"
 import { hostPath, hostTest } from "./host/host.ts"
 import { posixQuote, sampleStreams, stopRoute, streamGate, unknownStopRoute, type StreamSample } from "../../src/tui/core/stop-gate.ts"
 
@@ -86,18 +86,26 @@ describe("the route the user can run himself", () => {
     expect(text).not.toMatch(/user-approved: the user confirmed|--accept '[^<]|--accept-active '[^<]|token|password/)
     expect(/^user-approved:\s*\S/.test("<REASON>")).toBe(false) // typed as shown, Interlink's own check refuses it
   })
-  test("the same command is repeated only after Interlink's refusal before any effect, never after a reply from a stop already begun", () => {
+  test("the same command is repeated only after the reply the console itself counts as nothing happened: listening, this run, the exact refusal and report, no stoppingKept, and no earlier stop otherwise answered", () => {
     const text = (stopRoute("r", service, inputs) as string[]).join("\n").replace(/\n\s*/g, " ")
-    // Repeat: retired false, the items listed, the exact pre-effect refusal and no stoppingKept.
-    expect(text).toContain('refuses with "exact current acceptance required" and has no stoppingKept. After exactly that reply, if you accept ending that work, run the same command again')
-    // Any other reply, stoppingKept included, sends the user to the read-only check, not to the command.
-    expect(text).toContain("Any other reply, including one with stoppingKept or another refusal, may follow a stop already begun: do not run the command again; go to step 4.")
+    expect(text).toContain(`retired: false, state "listening", instanceId 'inst_a' and generation 'gen_a', the refusal "exact current acceptance required; stale/missing items refuse", the items under report, and no stoppingKept field. Only after exactly that reply, and only when every earlier stop of this service, from this window or a terminal, also had exactly that reply, run the same command again`)
+    expect(text).toContain('Any other reply (state "stopping" or another, a stoppingKept field, other handles, another refusal, or none) means a stop may already have acted: do not run the command again; go to step 4.')
+    expect(text).toContain('A stop that does not finish may leave the service "stopping"')
+    // The recipe's rule is the console's own decoder's: the same report is "nothing happened" only on a listening receipt of
+    // this run with no stoppingKept; stopping, a post-intent flag or another run's handles are unknown, never a repeat.
+    const receipt = (over: Record<string, unknown> = {}) => ({ ok: true, code: 0, stderr: "", timedOut: false, aborted: false, error: null, elapsedMs: 1,
+      stdout: JSON.stringify({ home: service.home, instanceId: "inst_a", generation: "gen_a", nativeID: "native_a", retired: false, state: "listening", ptyShutdownUnconfirmed: false,
+        refusal: "exact current acceptance required; stale/missing items refuse", report: { dependencies: ["watch_a"], active: [], incomplete: [] }, ...over }) })
+    expect(retirement(receipt(), service).kind).toBe("in-use")
+    for (const over of [{ state: "stopping" }, { stoppingKept: false }, { stoppingKept: true }, { instanceId: "inst_b" }, { generation: "gen_b" }, { refusal: "exact current acceptance required" }])
+      expect(retirement(receipt(over), service).kind).toBe("unknown")
   })
-  hostTest("Interlink's receipts tell the two apart as the recipe says: the refusal before any effect has no stoppingKept, every reply after the stop began has one", () => {
+  hostTest("Interlink's receipts are told apart as the recipe says: a later retire can find the run already stopping and refuse the same way without stoppingKept, so the state decides; every reply after a stop began carries stoppingKept", () => {
     const lifecycle = readFileSync(hostPath("acf/skills/sub-instance-interlink/v2/lifecycle.ts"), "utf8")
     const before = lifecycle.indexOf('refusal: "exact current acceptance required; stale/missing items refuse"'), intent = lifecycle.indexOf('lifecycleAudit(homeLock, current, operation, "intent", "retire"')
     expect(before).toBeGreaterThan(0); expect(intent).toBeGreaterThan(before)
     expect(lifecycle.slice(lifecycle.lastIndexOf("\n", before), before)).not.toContain("stoppingKept")
+    expect(lifecycle.slice(0, before)).toContain('["starting", "listening", "stopping"].includes(current.state)') // a run already stopping reaches the same refusal
     expect(lifecycle.slice(intent)).toContain('stoppingKept: latest?.state !== "released"')
   })
   test("no route without the creating driver or without the roots", () => {

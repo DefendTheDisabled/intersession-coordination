@@ -174,6 +174,16 @@ describe("boundaries fail closed (§9.1, §9.2)", () => {
     expect(await codeOf('\uFEFF{ not json }')).toBe("VALIDATION");
     expect(await codeOf('\uFEFF\uFEFF{}')).toBe("VALIDATION"); // one mark is the encoding; a second is content
   });
+
+  test("a comment separates tokens: a value split by one is refused, with or without a byte-order mark; a comment between tokens is read", async () => {
+    for (const mark of ["", "\uFEFF"]) {
+      const read = await loadConfig(noop, await withFile(`${mark}{ "queue": { "idleRelease": /* on */ true } }`));
+      expect(read.values.queue.idleRelease).toBe(true);
+      // Joined, `tr/*…*/ue` would become `true` and turn on idle release; it is two tokens, so the file is refused.
+      expect(await codeOf(`${mark}{ "queue": { "idleRelease": tr/* on */ue } }`)).toBe("VALIDATION");
+      expect(await codeOf(`${mark}{ "notice": { "maxItems": 1/**/2 } }`)).toBe("VALIDATION");
+    }
+  });
 });
 
 describe("the file the plugin creates (§9)", () => {

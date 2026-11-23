@@ -127,7 +127,10 @@ the current Git repository's name (its main checkout's folder name) as the proje
 holds only ASCII letters, digits, `.`, `_` and `-`, and starts with a letter, digit or `_`, so that
 it names the same folder on every system. ISC never rewrites a folder name to fit: in a checkout
 named, say, `Team Tools` or `日本語`, a bare job ID is refused with that reason, so give the full
-address, such as `team-tools/demo`, and use the same project name in identities.
+address, such as `team-tools/demo`. The project in a job's address is where the job lives, its
+namespace; the project in a member's identity labels where that member works. ISC does not compare
+the two, and any session can join a job in any namespace, but using the same name in both keeps
+them easy to read together.
 
 Members post with a tag such as `STATUS`, `NEED` or `DONE`. A post goes to the job's `main` group
 unless its writer names another group with `isc write --group`. Every member receives `main`;
@@ -453,9 +456,10 @@ sessions are coordinating, inside the window the user already works in:
   running, with their subagents. A session's menu offers the actions that apply to it:
   - Open, Go to tab or Open in new tab: Open when the window has tabs turned off, Go to tab when
     the session's top-level session already has a tab, and Open in new tab otherwise.
-  - Open in new window, on Windows with a valid `console.launcher` setting and Windows Terminal's
-    WindowsApps alias; Details says why the item is missing when the setting is there but cannot
-    open that session.
+  - Open in new window, on Windows with a valid `console.launcher` setting that can open that
+    session; Details says why the item is missing when the setting is there but cannot. Opening
+    the window also needs Windows Terminal's WindowsApps alias, which the console looks for when
+    you choose the item, not before offering it: without it, the console says so and opens nothing.
   - Interrupt session, for a running session when the console is bound to its service's home,
     Interlink's command-line client is available, and Interlink has classified the service. The
     console is *bound* once it has proved which home's service its window is using: it finds that
@@ -606,9 +610,9 @@ named there.
 
 Obtain an ISC release, then install its development/test dependencies if you want to run its
 checks. The release whose release notes name your acf-opencode release under **Tested with** is
-the tested pairing, and the one to choose when there is one; another ISC release works with an
-acf-opencode release that provides what [Requirements and compatibility](#requirements-and-compatibility)
-lists, untested. Replace `<tag>` with the release's tag, such as `v1.0.0`:
+the tested pairing, and the one to choose when there is one. Other pairings may work if the
+acf-opencode release provides what [Requirements and compatibility](#requirements-and-compatibility)
+lists; they are not qualified. Replace `<tag>` with the release's tag, such as `v1.0.0`:
 
 ```sh
 git clone https://github.com/DefendTheDisabled/intersession-coordination
