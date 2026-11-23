@@ -464,6 +464,17 @@ grant reserves nothing.
    `wait` is its own call so that the agent reads its result before anything starts: chained as
    `wait && work`, the work would start on a grant that carries a leftover-load warning, and one
    shell timeout would cover both the wait and the work.
+   A `wait` can observe that the process that started it has exited (for example, its shell
+   ended): the operating system reports that process ID absent or, off Windows, the `wait`
+   process has since been given a different parent. It then records no `start` and releases
+   nothing because of that exit. It still records the changes then due, such as the release of a
+   claim whose recorded host PID is positively absent. It ends `NOT_FOUND` if its own claim was released, reports the grant if
+   this session's claim had already started, and otherwise ends `LOCKED`, saying whether it found
+   the claim open and unstarted or could not check it because the append lock was busy. If the
+   claim is still open, run `wait` again from a live shell, or release it. Its unused turn lapses
+   only as described below. A turn pointer is tried only when a command moves the claim to the
+   front; if that happened while this `wait` was confirmed running, no pointer was tried then, and
+   none is tried when it exits.
 3. Run the work separately, then `release` when finished or withdrawing. The
    estimate is not a lease that permits stopping an overrun.
 

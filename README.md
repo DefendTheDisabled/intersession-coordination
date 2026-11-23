@@ -294,7 +294,9 @@ shows the holder and the waiting claims with their owners, purposes, classes, es
 observed state, so an agent can judge what it would wait behind; it does not change the queue.
 
 `isc wait --timeout <minutes>` waits for the turn; it can also exit without granting it, for
-example on timeout or if the claim was released. When a command moves another session's claim to
+example on timeout, if the claim was released, or if it observes that the process that started it
+has exited, in which case it does not record the turn as started and reports what it found of the
+claim. When a command moves another session's claim to
 the front, it may tell the new holder with a pointer, routed as a wake's would be; this is best
 effort, and many such commands send none ([Waking](docs/reference.md#waking) gives when). Neither
 that pointer nor a notice grants the turn: only a successful `isc wait` confirms it, recording that
@@ -674,7 +676,7 @@ does not create a global binary.
 | Work | Commands |
 |---|---|
 | Create or resume participation | `init` (create a job and join it), `join`, `leave`, `reopen` (resume a closed or archived job other than the machine queue's) |
-| Post and retrieve | `write`, `list`, `read`, `dismiss`, `watch` (follow new events as they arrive, as in a terminal, until the job leaves or the process that started it exits) |
+| Post and retrieve | `write`, `list`, `read`, `dismiss`, `watch` (follow new events as they arrive, as in a terminal, until the job is no longer live or `watch` observes that the process that started it has exited) |
 | Inspect and finish | `status` (jobs and their members), `view` (plan and log as markdown), `close`, `archive`, `restore` (extract an archived job without reopening it) |
 | Coordinate markdown edits | `edit`, `edit-done` |
 | Coordinate whole-machine work | `hold`, `wait`, `release`, `queue` (show the queue) |
