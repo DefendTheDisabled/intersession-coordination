@@ -10,12 +10,13 @@
  * its own state folder's registration. A registration's URL means what it means in this process's network
  * namespace, as it does for OpenCode itself.
  *
- * Supported layout: a home keeps `<home>/config` and `<home>/state` side by side. These proofs say which service
- * the window is on, not the layout, so another layout is unsupported and not detected.
+ * Supported layout: a home keeps `<home>/config` and `<home>/state` side by side. The host tells a window neither
+ * where its service's settings are nor which ISC root the service uses, so the settings beside the proved state
+ * folder are the only ones it can show are this service's: another layout shows no jobs, and says why.
  */
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { stripJsonc } from "../../core/config.ts"
 import { loopbackHost } from "../../core/service-location.ts"
 
@@ -52,6 +53,38 @@ export function regularFile(path: string, files: Files): string | null {
   if (kind !== "file") return `${path} is not a regular file`
   const real = files.real(path)
   if (real === null || !samePath(real, path)) return `${path} is redirected`
+  return null
+}
+
+/**
+ * A regular file that is the file of that name in its own folder, not a link to another file. The folders above it may
+ * be links (a home kept on another disk, for example): the service writes its registration and this window reads it
+ * through the same path, so both see the same file. A link in the registration's own place was put there by someone
+ * else, since the service renames each new registration into place, and can name another home's service.
+ */
+export function ownFile(path: string, files: Files): string | null {
+  const kind = files.kind(path)
+  if (kind === null) return `${path} was not found`
+  if (kind === "unreadable") return `${path} could not be examined`
+  if (kind !== "file") return `${path} is not a regular file`
+  const real = files.real(path), folder = files.real(dirname(path))
+  if (real === null || folder === null || !samePath(real, join(folder, basename(path)))) return `${path} is redirected`
+  return null
+}
+
+/**
+ * Why a home's settings file is not read, or null: it must be a regular file inside the home by real path, whether it
+ * is the file itself or a link to another file in the same home. Settings choose a program the console runs and the
+ * jobs it shows, so a file outside the home, which could be another home's, is never read.
+ */
+function homeFileRefusal(file: string, home: string, files: Files): string | null {
+  if (files.kind(file) === "unreadable") return `${file} could not be examined`
+  const real = files.real(file), realHome = files.real(home)
+  if (real === null) return `${file} could not be resolved`
+  const kind = files.kind(real)
+  if (kind === "unreadable") return `${file} could not be examined`
+  if (kind !== "file") return `${file} is not a regular file`
+  if (realHome === null || !within(real, realHome)) return `${file} is not inside the home`
   return null
 }
 
@@ -109,7 +142,7 @@ export function windowEndpoint(argv: readonly string[], env: Readonly<Record<str
 
 /** A registration's `pid`, `id` and `url`, or why they are unusable. The service password beside them is neither kept nor reported. */
 export function readRegistration(file: string, files: Files): { pid: number; nativeID: string; url: string } | { problem: string } {
-  const irregular = regularFile(file, files)
+  const irregular = ownFile(file, files)
   if (irregular) return { problem: irregular }
   let v: unknown
   try { v = JSON.parse(files.read(file) ?? "") } catch { return { problem: `${file} is unreadable` } }
@@ -165,10 +198,12 @@ export const settingsFile = (home: string) => join(home, "config", "opencode", "
 export function readHomeSettings(home: string, files: Files): HomeSettings {
   const file = settingsFile(home)
   const out: HomeSettings = { file, root: null, rootMissing: `ISC has no root in ${file}`, launcher: undefined, client: { kind: "absent" }, problems: [] }
-  if (files.kind(file) === null) return out // no settings file: nothing is selected
+  // No settings file: nothing is selected. The window looks only in this home's config folder, beside the state folder
+  // the service registers in: the one place it can show belongs to this service.
+  if (files.kind(file) === null) return { ...out, rootMissing: `no ISC settings at ${file}, the config folder beside this service's state folder; a home whose config and state are not side by side shows no jobs` }
   const unread = (reason: string) => { out.rootMissing = reason; out.client = { kind: "unknown", reason }; return out }
-  const irregular = regularFile(file, files), realHome = files.real(home)
-  if (irregular || !realHome || !within(files.real(file) ?? file, realHome)) return unread(`ISC's settings are not read: ${irregular ?? `${file} is not inside the home`}`)
+  const refused = homeFileRefusal(file, home, files)
+  if (refused) return unread(`ISC's settings are not read: ${refused}`)
   const text = files.read(file)
   if (text === null) return unread(`ISC's settings in ${file} could not be read`)
   let v: unknown
@@ -235,11 +270,14 @@ export function selectClient(settings: HomeSettings, bundled: Client | { missing
   if (s.kind === "absent") return bundled
   if (s.kind === "invalid") return { missing: `Interlink's client setting is invalid: ${s.reason}` }
   if (s.kind === "unknown") return { missing: `Interlink's client setting could not be read: ${s.reason}` }
-  const driver = s.driver, irregular = regularFile(driver, files)
-  if (irregular) return { missing: `Interlink's command-line client was not found at ${driver}` }
+  // The named file, or the file a link there leads to: the console runs it by its real path, with the bunfig.toml
+  // installed beside that file. Whether it may drive an owned home is ownedClientRefusal's check, by real path.
+  const isFile = (p: string | null): p is string => p !== null && files.kind(p) === "file"
+  const driver = files.real(s.driver)
+  if (!isFile(driver)) return { missing: `Interlink's command-line client was not found at ${s.driver}` }
   if (s.legacy) return { driver, config: null, legacy: true, origin: "settings" }
   const config = join(dirname(driver), "bunfig.toml")
-  if (regularFile(config, files)) return { missing: `Interlink's bunfig.toml was not found beside ${driver}` }
+  if (!isFile(files.real(config))) return { missing: `Interlink's bunfig.toml was not found beside ${driver}` }
   return { driver, config, legacy: false, origin: "settings" }
 }
 

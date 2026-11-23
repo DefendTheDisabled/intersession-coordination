@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
-import { bundledClient, candidates, loopbackOrigin, matchRegistration, ownedClientRefusal, readHomeSettings, realFiles, regularFile, runtimeRefusal, selectClient, windowEndpoint, type Files, type HomeSettings } from "../../src/tui/core/binding.ts"
+import { bundledClient, candidates, loopbackOrigin, matchRegistration, ownedClientRefusal, ownFile, readHomeSettings, realFiles, regularFile, runtimeRefusal, selectClient, windowEndpoint, type Files, type HomeSettings } from "../../src/tui/core/binding.ts"
 import { run } from "../../src/tui/core/run.ts"
 import { bindHome, configOf, freshBinding, RECONNECTED, serviceTechnical, UNLISTED, type HomeBinding, type Refused } from "../../src/tui/v2/binding.ts"
 import { INTERLINK_REFUSED } from "../../src/tui/core/service-v2.ts"
@@ -107,13 +107,27 @@ describe("the registration that names this window's server", () => {
     expect((matchRegistration([{ base: "/h/state", source: "state" }], 7, fake({ [f]: text }, { moved: { [f]: "/elsewhere/service-local.json" } }), ATTACH()) as any).refused).toContain("is redirected")
     expect(regularFile(f, fake({ [f]: text }))).toBeNull()
   })
+  test("a state home kept through a folder link is taken; a registration that is itself a link to another file is not", () => {
+    const f = "/h/state/opencode/service-local.json", text = registration(7, "n")
+    // The folders above it resolve elsewhere (a state home on another disk): the same file by its own name there.
+    const linkedHome = fake({ [f]: text }, { moved: { [f]: "/data/state/opencode/service-local.json", "/h/state/opencode": "/data/state/opencode" } })
+    expect(matchRegistration([{ base: "/h/state", source: "state" }], 7, linkedHome, ATTACH())).toMatchObject({ base: "/h/state", nativeID: "n" })
+    expect(ownFile(f, linkedHome)).toBeNull()
+    // The folder is where it says, but the file resolves to another file: a link someone put in the registration's place.
+    const linkedFile = fake({ [f]: text }, { moved: { [f]: "/other/state/opencode/service-local.json" } })
+    expect((matchRegistration([{ base: "/h/state", source: "state" }], 7, linkedFile, ATTACH()) as any).refused).toContain("is redirected")
+    // On disk: a junction (Windows) or directory link to the real state folder binds; the default mode reads through it.
+    const physical = dir("physical", "state"), alias = join(dir("alias"), "state"); register(physical, 4242)
+    symlinkSync(physical, alias, process.platform === "win32" ? "junction" : "dir")
+    expect(matchRegistration([{ base: alias, source: "state" }], 4242, realFiles, DEFAULT(alias))).toMatchObject({ base: alias, home: dirname(alias), nativeID: "native_a" })
+  })
 })
 
 describe("the home's ISC settings", () => {
   const home = "/h", f = join(home, "config", "opencode", "isc.jsonc"), drv = resolve("/i/oc-interlink-v2.ts")
   const read = (value: object) => readHomeSettings(home, fake({ [f]: JSON.stringify({ root: resolve("/isc"), ...value }) }))
   test("missing file or no root: no root, with the file named; a relative root is refused", () => {
-    expect(readHomeSettings(home, fake({ "/h/state/x": "" }))).toMatchObject({ root: null, rootMissing: `ISC has no root in ${f}`, client: { kind: "absent" }, problems: [] })
+    expect(readHomeSettings(home, fake({ "/h/state/x": "" }))).toMatchObject({ root: null, rootMissing: `no ISC settings at ${f}, the config folder beside this service's state folder; a home whose config and state are not side by side shows no jobs`, client: { kind: "absent" }, problems: [] })
     expect(readHomeSettings(home, fake({ [f]: "{ // no root\n}" }))).toMatchObject({ root: null, rootMissing: `ISC has no root in ${f}` })
     expect(readHomeSettings(home, fake({ [f]: '{ "root": "rel" }' })).rootMissing).toBe(`ISC's root in ${f} is not an absolute path`)
     expect(readHomeSettings(home, fake({ [f]: "{" })).rootMissing).toBe(`ISC's settings in ${f} are unreadable`)
@@ -121,10 +135,20 @@ describe("the home's ISC settings", () => {
     expect(readHomeSettings(home, fake({ [f]: `\uFEFF${JSON.stringify({ root: resolve("/isc") })}` })).root).toBe(resolve("/isc"))
     expect(readHomeSettings(home, fake({ [f]: "\uFEFF{" })).rootMissing).toBe(`ISC's settings in ${f} are unreadable`)
   })
-  test("a redirected file, or one whose real path is another home's, is not read", () => {
+  test("a file whose real path is another home's is not read; a link to another file in the same home is", () => {
     const planted = JSON.stringify({ root: resolve("/other/isc"), console: { interlinkV2: resolve("/other/driver.ts") } })
-    const redirected = readHomeSettings(home, fake({ [f]: planted }, { moved: { [f]: join("/other", "config", "opencode", "isc.jsonc") } }))
-    expect(redirected.root).toBeNull(); expect(redirected.client).toMatchObject({ kind: "unknown" }); expect(redirected.rootMissing).toContain("is redirected")
+    const other = join("/other", "config", "opencode", "isc.jsonc")
+    const redirected = readHomeSettings(home, { ...fake({ [f]: planted, [other]: planted }, { moved: { [f]: other } }) })
+    expect(redirected.root).toBeNull(); expect(redirected.client).toMatchObject({ kind: "unknown" }); expect(redirected.rootMissing).toContain("is not inside the home")
+    // The same settings kept elsewhere in this home, reached through a link at isc.jsonc: read as the home's own.
+    const kept = join(home, "settings", "isc.jsonc"), own = JSON.stringify({ root: resolve("/isc"), console: { interlinkV2: drv } })
+    const alias = readHomeSettings(home, fake({ [f]: own, [kept]: own }, { moved: { [f]: kept } }))
+    expect(alias).toMatchObject({ root: resolve("/isc"), rootMissing: null, client: { kind: "named", driver: drv, legacy: false } })
+    // A link that leads nowhere, or to a folder, is not absent: the selection stays unknown.
+    const dangling = readHomeSettings(home, { ...fake({ [f]: own }), real: (p) => resolve(p) === resolve(f) ? null : resolve(p) })
+    expect(dangling.client.kind).toBe("unknown"); expect(dangling.rootMissing).toContain("could not be resolved")
+    const folder = readHomeSettings(home, fake({ [f]: own, [join(home, "settings", "x")]: "" }, { moved: { [f]: join(home, "settings") } }))
+    expect(folder.client.kind).toBe("unknown"); expect(folder.rootMissing).toContain("is not a regular file")
     const outside = readHomeSettings(home, { ...fake({ [f]: planted }), real: (p) => p === f ? f : p === home ? resolve("/elsewhere") : null })
     expect(outside.root).toBeNull(); expect(outside.rootMissing).toContain("is not inside the home")
   })
@@ -185,6 +209,19 @@ describe("the Interlink client", () => {
     expect(selectClient(settings({ kind: "named", driver: drv, legacy: true }), bundle, realFiles)).toEqual({ driver: drv, config: null, legacy: true, origin: "settings" })
     write(join(d, "bunfig.toml"), ""); expect(selectClient(settings({ kind: "named", driver: drv, legacy: false }), bundle, realFiles)).toEqual({ driver: drv, config: join(d, "bunfig.toml"), legacy: false, origin: "settings" })
     expect((selectClient(settings({ kind: "named", driver: join(d, "missing.ts"), legacy: false }), bundle, realFiles) as { missing: string }).missing).toContain("was not found at")
+  })
+  test("a named client reached through a link runs by its real path, with the bunfig.toml beside that file; a link that leads nowhere or to a folder is missing", () => {
+    const named = resolve("/tools/il.ts"), real = resolve("/acf/skills/sub-instance-interlink/oc-interlink-v2.ts"), bunfig = resolve("/acf/skills/sub-instance-interlink/bunfig.toml")
+    const bundle = { missing: "none" }
+    const files = fake({ [real]: "", [bunfig]: "", [named]: "" }, { moved: { [named]: real } })
+    expect(selectClient(settings({ kind: "named", driver: named, legacy: false }), bundle, files)).toEqual({ driver: real, config: bunfig, legacy: false, origin: "settings" })
+    expect(selectClient(settings({ kind: "named", driver: named, legacy: true }), bundle, files)).toEqual({ driver: real, config: null, legacy: true, origin: "settings" })
+    // The creating driver's alias is the same driver, by real path; another file is not.
+    expect(ownedClientRefusal({ driver: real, config: bunfig, legacy: false, origin: "settings" }, named, files)).toBeNull()
+    const dangling = { ...files, real: (p: string) => resolve(p) === named ? null : files.real(p) }
+    expect((selectClient(settings({ kind: "named", driver: named, legacy: false }), bundle, dangling) as { missing: string }).missing).toBe(`Interlink's command-line client was not found at ${named}`)
+    const toFolder = fake({ [join(real, "x")]: "", [named]: "" }, { moved: { [named]: real } })
+    expect((selectClient(settings({ kind: "named", driver: named, legacy: false }), bundle, toFolder) as { missing: string }).missing).toBe(`Interlink's command-line client was not found at ${named}`)
   })
   test("an owned home's settings client must be the driver that created it, by real path; a legacy client never may; the bundled client is Interlink's to check", () => {
     const d = dir("client"), drv = write(join(d, "oc-interlink-v2.ts"), ""), other = write(join(dir("other"), "oc-interlink-v2.ts"), "")
