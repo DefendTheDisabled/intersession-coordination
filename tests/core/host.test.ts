@@ -6,7 +6,7 @@
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createHost, generateMessageId, type HostFiles } from "../../src/core/host.js";
 import { Reach } from "../../src/core/reach.js";
 import { loopbackHost } from "../../src/core/service-location.js";
@@ -110,9 +110,10 @@ test("a state home kept through a folder link binds on both routes; a registrati
   expect((await createHost({ XDG_STATE_HOME: alias }).chain("ses_b", call())).complete).toBe(true);
   const viaAlias = join(alias, "opencode", "service-local.json");
   expect((await createHost({ ISC_HOST_PID: String(s.pid), OPENCODE_SERVICE_FILE: viaAlias }).chain("ses_b", call())).complete).toBe(true);
-  // The same file spelled through the link, but the leaf resolving elsewhere, refuses before any request.
+  // The same file spelled through the link, but the file in the folder it resolves to leading elsewhere, refuses before any request.
   const { realpath } = await import("node:fs/promises");
-  const leaf: HostFiles = { readFile: (p) => readFile(p, "utf8"), realpath: async (p) => resolve(p) === resolve(viaAlias) ? join(physical, "other.json") : realpath(p) };
+  const inFolder = join(await realpath(physical), "opencode", "service-local.json");
+  const leaf: HostFiles = { readFile: (p) => readFile(p, "utf8"), realpath: async (p) => resolve(p) === resolve(inFolder) ? join(physical, "other.json") : realpath(p) };
   const before = s.requests.length;
   expect((await createHost({ XDG_STATE_HOME: alias }, { files: leaf }).chain("ses_b", call())).reason).toBe(`the service registration ${viaAlias} is a link to another file`);
   expect(s.requests.length).toBe(before);
@@ -126,21 +127,53 @@ test("a state home kept through a folder link binds on both routes; a registrati
   }
 });
 
-test("a registration whose real path differs only in letter case binds when the path is the file itself, and refuses when the path is a link to it; the checked file is what is read", async () => {
+test("the registration file itself binds and is read in its physical folder; a link there refuses, even to a file whose name differs only in letter case", async () => {
   const s = serve(), { state, file } = await sourceHome(s); add(s, "ses_b");
   const { realpath, lstat } = await import("node:fs/promises");
-  // In a case-sensitive folder, SERVICE-LOCAL.json is another file; in an ordinary one, the casing the system reports.
-  const recased = join(dirname(file), "SERVICE-LOCAL.json"), reads: string[] = [];
+  const inFolder = join(await realpath(dirname(file)), "service-local.json"), reads: string[] = [];
+  // In a case-sensitive folder SERVICE-LOCAL.json is another file, which a link at service-local.json could lead to.
+  const recased = join(dirname(inFolder), "SERVICE-LOCAL.json");
   const files = (link: boolean): HostFiles => ({
-    readFile: (p) => { reads.push(resolve(p)); return readFile(resolve(p) === resolve(recased) ? file : p, "utf8"); },
-    realpath: async (p) => resolve(p) === resolve(file) ? recased : realpath(p),
-    lstat: async (p) => resolve(p) === resolve(file) ? { isFile: () => !link, isSymbolicLink: () => link } : lstat(p),
+    readFile: (p) => { reads.push(resolve(p)); return readFile(p, "utf8"); },
+    realpath: async (p) => link && resolve(p) === resolve(inFolder) ? recased : realpath(p),
+    lstat: async (p) => resolve(p) === resolve(inFolder) ? { isFile: () => !link, isSymbolicLink: () => link } : lstat(p),
   });
   expect((await createHost({ XDG_STATE_HOME: state }, { files: files(false) }).chain("ses_b", call())).complete).toBe(true);
-  expect(reads[0]).toBe(resolve(recased)); // the physical file it was checked to be, not the selected path read again
+  expect(reads[0]).toBe(resolve(inFolder)); // the file checked in the physical folder, not the selected path read again
   const before = s.requests.length;
   expect((await createHost({ XDG_STATE_HOME: state }, { files: files(true) }).chain("ses_b", call())).reason).toBe(`the service registration ${file} is a link to another file`);
   expect(s.requests.length).toBe(before);
+});
+
+test("a regular registration whose real path differs only in letter case is the same file where file names ignore case, and another file where they do not", async () => {
+  const s = serve(), { state, file } = await sourceHome(s); add(s, "ses_b");
+  const { realpath } = await import("node:fs/promises");
+  const inFolder = join(await realpath(dirname(file)), "service-local.json"), recased = join(dirname(inFolder), "SERVICE-LOCAL.json");
+  const files: HostFiles = { readFile: (p) => readFile(p, "utf8"), realpath: async (p) => resolve(p) === resolve(inFolder) ? recased : realpath(p) };
+  const r = await createHost({ XDG_STATE_HOME: state }, { files }).chain("ses_b", call());
+  // Windows file names ignore case, so the system may report the name in its stored case; elsewhere that name is another file.
+  if (process.platform === "win32") expect(r.complete).toBe(true);
+  else expect(r.reason).toBe(`the service registration ${file} is a link to another file`);
+});
+
+test("a state folder link moved while the registration is checked: the file is checked and read in the folder resolved first, never in the link's later target", async () => {
+  const s = serve(), other = serve({ pid: 9 }), a = await home(), b = await home();
+  await register(s, join(a, "opencode", "service-local.json")); add(s, "ses_b");
+  await register(other, join(b, "opencode", "service-local.json")); add(other, "ses_b");
+  // Never created: these operations stand for a link that leads to A until something is examined through it, then to B.
+  const alias = join(await home(), "state-link");
+  const { realpath, lstat } = await import("node:fs/promises");
+  let target = a;
+  const through = (p: string) => { const r = relative(alias, resolve(p)); return r === "" || (!r.startsWith("..") && !isAbsolute(r)) ? join(target, r) : null; };
+  const files: HostFiles = {
+    readFile: (p) => readFile(through(p) ?? p, "utf8"),
+    realpath: async (p) => realpath(through(p) ?? p),
+    lstat: async (p) => { const t = through(p), info = await lstat(t ?? p); if (t) target = b; return info; },
+  };
+  const r = await createHost({ XDG_STATE_HOME: alias }, { files }).chain("ses_b", call());
+  expect(r.complete).toBe(true);
+  expect(other.requests).toHaveLength(0); // B's service, which the moved link leads to, is never contacted
+  expect(s.requests.length).toBeGreaterThan(0);
 });
 
 test("only a credential-free loopback HTTP endpoint is contacted, and the service must confirm PID and version", async () => {

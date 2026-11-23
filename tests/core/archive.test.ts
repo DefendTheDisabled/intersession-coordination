@@ -501,6 +501,26 @@ describe("restore staging (CP-int-015 Part R)", () => {
     },
   );
 
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "as an ordinary POSIX user, a read-only `_archive` with a writable project folder restores and keeps the archive, since the archive is only read",
+    async () => {
+      const root = await newRoot();
+      const log = terminalLog(5);
+      const dir = await makeJob(root, log);
+      await archiveJob(dir, 1, noop);
+      const archiveDir = join(root, "proj", "_archive");
+      await chmod(archiveDir, 0o555);
+      try {
+        expect(await restoreJob(dir, noop)).toBe(dir);
+        expect(await readFile(join(dir, "events.jsonl"), "utf8")).toBe(log);
+        expect(await readdir(archiveDir)).toEqual(["job-a.tar.gz"]);
+      } finally {
+        await chmod(archiveDir, 0o755);
+      }
+      expect(await staged(root)).toEqual([]);
+    },
+  );
+
   test("a crashed restore's leftover is invisible to job listing, never removed by another restore, and named as possibly still in use", async () => {
     const root = await newRoot();
     const dir = await makeJob(root, terminalLog(5));
@@ -644,8 +664,12 @@ describe("restore staging (CP-int-015 Part R)", () => {
       const dir = await makeJob(root, log);
       const project = join(root, "proj"), archiveDir = join(project, "_archive");
       await mkdir(archiveDir);
-      expect(spawnSync("mount", ["-t", "tmpfs", "-o", "size=64m", "isc-test-archive", archiveDir]).status).toBe(0);
-      let mounted = true;
+      // Until the unmount is verified, the root leaves the cleanup list, so cleanup can never delete through the mount.
+      roots.splice(roots.indexOf(root), 1);
+      if (spawnSync("mount", ["-t", "tmpfs", "-o", "size=64m", "isc-test-archive", archiveDir]).status !== 0) {
+        roots.push(root);
+        throw new Error("the probe mount succeeded but this one did not");
+      }
       try {
         expect((await stat(archiveDir)).dev).not.toBe((await stat(project)).dev);
         await archiveJob(dir, 1, noop);
@@ -656,11 +680,12 @@ describe("restore staging (CP-int-015 Part R)", () => {
         expect(await readdir(archiveDir)).toEqual(["job-a.tar.gz"]);
         expect((await readdir(project)).sort()).toEqual(["_archive", "job-a"]);
       } finally {
-        mounted = spawnSync("umount", [archiveDir]).status !== 0;
+        // Back on the cleanup list only once the mount is shown gone: the unmount succeeded and `_archive` is on the project's filesystem again.
+        const unmounted = spawnSync("umount", [archiveDir]).status === 0 && (await stat(archiveDir)).dev === (await stat(project)).dev;
+        if (unmounted) roots.push(root);
+        else console.error(`kept ${root}: its tmpfs mount at ${archiveDir} could not be shown removed; unmount it, then remove the folder`);
+        expect(unmounted).toBe(true);
       }
-      // Cleanup removes the root only once the mount is gone, so it never deletes through a mount point.
-      expect(mounted).toBe(false);
-      expect((await stat(archiveDir)).dev).toBe((await stat(project)).dev);
     },
   );
 

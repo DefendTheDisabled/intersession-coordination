@@ -10,7 +10,8 @@
  * it serializes, serializes before it publishes, and publishes before it removes; if a
  * step fails, at least one known-good copy remains. Restore validates the whole member tree
  * before it extracts a single byte, stages and verifies the job out of sight, then moves it
- * into place in one rename; it never overwrites or merges a live destination.
+ * into place in one rename; it never overwrites or merges a live job, though on POSIX the
+ * rename can replace an empty directory created at the destination after its check.
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -509,9 +510,11 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
         { archive: archivePath, job: dest });
     }
 
-    // --- 5. Publish in one rename, never over an existing destination ---------
+    // --- 5. Publish in one rename, after checking the destination is absent ---
     // A concurrent restorer that renamed first leaves a nonempty destination, which a
     // directory rename refuses on every supported OS; the loser reports it as occupied.
+    // On POSIX the rename can replace an empty directory created after the check; nothing
+    // in it is lost, and no partial job is visible either way.
     if (await destinationPresent(dest)) throw occupied();
     try {
       await rename(staged, dest);

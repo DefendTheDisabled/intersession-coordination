@@ -109,7 +109,7 @@ function loopback(reg: Registration): string {
     || url.search || url.hash || url.pathname !== "/") throw new Refusal(`the service registration at ${reg.file} names no loopback HTTP endpoint`);
   return url.origin;
 }
-const incarnation = (reg: Registration, origin: string) => JSON.stringify([resolve(reg.file), reg.id, reg.pid, origin,
+const incarnation = (reg: Registration, origin: string) => JSON.stringify([reg.physical, reg.id, reg.pid, origin,
   reg.password === undefined ? "" : createHash("sha256").update(reg.password).digest("hex")]);
 
 /**
@@ -117,18 +117,23 @@ const incarnation = (reg: Registration, origin: string) => JSON.stringify([resol
  * its own registration by renaming a new file into place, so a link there was put by someone else and can name a
  * different home's service. The folders above it may be links (a state home kept on another disk, for example): the
  * service writes through the same path, so both see the same file.
+ *
+ * The folder is resolved first, and the file is then checked and read in that physical folder, so a link on the way
+ * that is moved during the check cannot make the check and the read concern different homes. The physical path is
+ * what the binding records. A file replaced in that same folder between the check and the read is not detected.
  */
 async function checkedPath(files: HostFiles, file: string): Promise<string> {
   const missing = () => new Refusal(`no service registration at ${file}; ISC never starts a service`);
-  // The path itself first: a link there is refused even when its target differs only in letter case.
-  const leaf = await (files.lstat ?? lstat)(file).catch(() => { throw missing(); });
-  if (leaf.isSymbolicLink() || !leaf.isFile()) throw new Refusal(`the service registration ${file} is a link to another file`);
-  const real = await files.realpath(file).catch(() => { throw missing(); });
-  const folder = await files.realpath(dirname(file)).catch(() => null);
-  if (folder === null || !sameFile(real, join(folder, basename(file))))
-    throw new Refusal(`the service registration ${file} is a link to another file`);
-  // Read what was checked: the physical file, not the path again, which a rename could point elsewhere meanwhile.
-  return real;
+  const linked = () => new Refusal(`the service registration ${file} is a link to another file`);
+  const folder = await files.realpath(dirname(file)).catch(() => { throw missing(); });
+  const physical = join(folder, basename(file));
+  // A link there is refused even when its target differs only in letter case.
+  const leaf = await (files.lstat ?? lstat)(physical).catch(() => { throw missing(); });
+  if (leaf.isSymbolicLink() || !leaf.isFile()) throw linked();
+  // A regular file's real path is its own; on a case-insensitive filesystem it may differ only in letter case.
+  const real = await files.realpath(physical).catch(() => { throw missing(); });
+  if (!sameFile(real, physical)) throw linked();
+  return physical;
 }
 
 /**
