@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { Chain, Delivery, ReachSession } from "./reach.js";
 import { declaredRegistration, loopbackHost, shellRegistration } from "./service-location.js";
 
@@ -105,9 +105,17 @@ function loopback(reg: Registration): string {
 const incarnation = (reg: Registration, origin: string) => JSON.stringify([resolve(reg.file), reg.id, reg.pid, origin,
   reg.password === undefined ? "" : createHash("sha256").update(reg.password).digest("hex")]);
 
+/**
+ * The registration file must be the file of that name in its folder, not a link to another file: the service replaces
+ * its own registration by renaming a new file into place, so a link there was put by someone else and can name a
+ * different home's service. The folders above it may be links (a state home kept on another disk, for example): the
+ * service writes through the same path, so both see the same file.
+ */
 async function noRedirect(files: HostFiles, file: string): Promise<void> {
   const real = await files.realpath(file).catch(() => { throw new Refusal(`no service registration at ${file}; ISC never starts a service`); });
-  if (!sameFile(real, file)) throw new Refusal(`the service registration ${file} resolves through a filesystem redirect`);
+  const folder = await files.realpath(dirname(file)).catch(() => null);
+  if (folder === null || !sameFile(real, join(folder, basename(file))))
+    throw new Refusal(`the service registration ${file} is a link to another file`);
 }
 
 /**

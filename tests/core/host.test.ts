@@ -94,9 +94,36 @@ test("missing, unreadable, malformed and redirected registrations refuse; ISC ne
     expect((await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call())).reason).toBe(`the service registration at ${file} is unreadable or malformed`);
   }
   await register(s, file);
-  const redirected: HostFiles = { readFile: (p) => readFile(p, "utf8"), realpath: async (p) => join(dirname(p), "elsewhere.json") };
-  expect((await createHost({ XDG_STATE_HOME: state }, { files: redirected }).chain("ses_b", call())).reason).toBe(`the service registration ${file} resolves through a filesystem redirect`);
+  // The registration itself resolving to another file is a link someone else put there (the service renames its own file into place).
+  const { realpath } = await import("node:fs/promises");
+  const redirected: HostFiles = { readFile: (p) => readFile(p, "utf8"), realpath: async (p) => resolve(p) === resolve(file) ? join(dirname(p), "elsewhere.json") : realpath(p) };
+  expect((await createHost({ XDG_STATE_HOME: state }, { files: redirected }).chain("ses_b", call())).reason).toBe(`the service registration ${file} is a link to another file`);
   expect(s.requests).toHaveLength(0);
+});
+
+test("a state home kept through a folder link binds on both routes; a registration that is itself a link to another home's refuses", async () => {
+  const { symlink } = await import("node:fs/promises");
+  const s = serve(), other = serve({ pid: 9 }), physical = await home(), alias = join(await home(), "state-link");
+  await register(s, join(physical, "opencode", "service-local.json")); add(s, "ses_b");
+  // A junction needs no privilege on Windows; elsewhere a directory symlink.
+  await symlink(physical, alias, process.platform === "win32" ? "junction" : "dir");
+  expect((await createHost({ XDG_STATE_HOME: alias }).chain("ses_b", call())).complete).toBe(true);
+  const viaAlias = join(alias, "opencode", "service-local.json");
+  expect((await createHost({ ISC_HOST_PID: String(s.pid), OPENCODE_SERVICE_FILE: viaAlias }).chain("ses_b", call())).complete).toBe(true);
+  // The same file spelled through the link, but the leaf resolving elsewhere, refuses before any request.
+  const { realpath } = await import("node:fs/promises");
+  const leaf: HostFiles = { readFile: (p) => readFile(p, "utf8"), realpath: async (p) => resolve(p) === resolve(viaAlias) ? join(physical, "other.json") : realpath(p) };
+  const before = s.requests.length;
+  expect((await createHost({ XDG_STATE_HOME: alias }, { files: leaf }).chain("ses_b", call())).reason).toBe(`the service registration ${viaAlias} is a link to another file`);
+  expect(s.requests.length).toBe(before);
+  if (process.platform !== "win32") { // a real file link, which Windows grants only with a privilege
+    const elsewhere = await register(other, join(await home(), "opencode", "service-local.json")); add(other, "ses_b");
+    const linked = await home();
+    await mkdir(join(linked, "opencode"), { recursive: true });
+    await symlink(elsewhere, join(linked, "opencode", "service-local.json"), "file");
+    expect((await createHost({ XDG_STATE_HOME: linked }).chain("ses_b", call())).reason).toBe(`the service registration ${join(linked, "opencode", "service-local.json")} is a link to another file`);
+    expect(other.requests).toHaveLength(0);
+  }
 });
 
 test("only a credential-free loopback HTTP endpoint is contacted, and the service must confirm PID and version", async () => {
