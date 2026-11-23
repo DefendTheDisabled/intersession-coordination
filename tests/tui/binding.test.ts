@@ -127,7 +127,7 @@ describe("the home's ISC settings", () => {
   const home = "/h", f = join(home, "config", "opencode", "isc.jsonc"), drv = resolve("/i/oc-interlink-v2.ts")
   const read = (value: object) => readHomeSettings(home, fake({ [f]: JSON.stringify({ root: resolve("/isc"), ...value }) }))
   test("missing file or no root: no root, with the file named; a relative root is refused", () => {
-    expect(readHomeSettings(home, fake({ "/h/state/x": "" }))).toMatchObject({ root: null, rootMissing: `no ISC settings at ${f}, the config folder beside this service's state folder; a home whose config and state are not side by side shows no jobs`, client: { kind: "absent" }, problems: [] })
+    expect(readHomeSettings(home, fake({ "/h/state/x": "" }))).toMatchObject({ root: null, rootMissing: `no ISC settings at ${f}, the config folder beside this service's state folder; a home whose config and state are not side by side shows no jobs with this acf-opencode`, client: { kind: "absent" }, problems: [] })
     expect(readHomeSettings(home, fake({ [f]: "{ // no root\n}" }))).toMatchObject({ root: null, rootMissing: `ISC has no root in ${f}` })
     expect(readHomeSettings(home, fake({ [f]: '{ "root": "rel" }' })).rootMissing).toBe(`ISC's root in ${f} is not an absolute path`)
     expect(readHomeSettings(home, fake({ [f]: "{" })).rootMissing).toBe(`ISC's settings in ${f} are unreadable`)
@@ -175,6 +175,12 @@ describe("the home's ISC settings", () => {
     expect(unknown({ ...fake({ [f]: "{}" }), read: () => null })).toBe("unknown") // exists, cannot be read
     expect(unknown(fake({ [f]: "{}" }))).toBe("absent") // control: readable, with no client named
   })
+  test("the settings read are the verified target's, never the name read again after the check", () => {
+    // A rename between the check and the read could make the name lead elsewhere; reading the real path closes that.
+    const kept = join(home, "settings", "isc.jsonc"), own = JSON.stringify({ root: resolve("/isc") }), swapped = JSON.stringify({ root: resolve("/other/isc") })
+    const files: Files = { ...fake({ [f]: own, [kept]: own }, { moved: { [f]: kept } }), read: (p) => resolve(p) === resolve(f) ? swapped : resolve(p) === resolve(kept) ? own : null }
+    expect(readHomeSettings(home, files).root).toBe(resolve("/isc"))
+  })
   test("realFiles: only a path that does not exist is missing", () => {
     const d = dir("kinds"), file = write(join(d, "f.txt"), "x")
     expect(realFiles.kind(join(d, "none.txt"))).toBeNull(); expect(realFiles.kind(join(file, "below"))).toBeNull() // ENOENT, ENOTDIR
@@ -220,6 +226,10 @@ describe("the Interlink client", () => {
     expect(ownedClientRefusal({ driver: real, config: bunfig, legacy: false, origin: "settings" }, named, files)).toBeNull()
     const dangling = { ...files, real: (p: string) => resolve(p) === named ? null : files.real(p) }
     expect((selectClient(settings({ kind: "named", driver: named, legacy: false }), bundle, dangling) as { missing: string }).missing).toBe(`Interlink's command-line client was not found at ${named}`)
+    // bunfig.toml chooses what Bun loads first: it must be the regular file beside the driver's real path, not a link.
+    const linkedConfig = fake({ [real]: "", [bunfig]: "", [named]: "" }, { moved: { [named]: real, [bunfig]: resolve("/elsewhere/bunfig.toml") } })
+    expect((selectClient(settings({ kind: "named", driver: named, legacy: false }), bundle, linkedConfig) as { missing: string }).missing).toBe(`Interlink's bunfig.toml was not found beside ${real}`)
+    expect((selectClient(settings({ kind: "named", driver: named, legacy: false }), bundle, fake({ [real]: "", [bunfig]: "", [named]: "" }, { moved: { [named]: real }, other: [bunfig] })) as { missing: string }).missing).toContain("bunfig.toml was not found")
     const toFolder = fake({ [join(real, "x")]: "", [named]: "" }, { moved: { [named]: real } })
     expect((selectClient(settings({ kind: "named", driver: named, legacy: false }), bundle, toFolder) as { missing: string }).missing).toBe(`Interlink's command-line client was not found at ${named}`)
   })
@@ -261,6 +271,34 @@ describe("binding, in order", () => {
     expect("refused" in r && r.refused).toContain(expected); expect(reads).not.toContain(x.settingsFile)
   }
   const EVS_A = `evs_${"a".repeat(32)}`, EVS_A2 = `evs_${"b".repeat(32)}`, EVS_B = `evs_${"c".repeat(32)}`
+  /** A server reporting its own config folder (acf-opencode's experimental paths), as one info answer with its PID. */
+  const reporting = (pid: number, config: string, ids?: string[]) => ({ client: { server: { info: async () => ({ pid, experimental: { paths: { config, state: "x", configDirs: [] },
+    ...(ids ? { eventStreamClients: ids.length, eventStreamIDs: ids } : {}) } }) } } }) as any
+  test("a state folder reached through a link binds, but without the service's reported config folder the settings beside the link are not read; with it, that folder's settings are", async () => {
+    // Home A holds the service; home B holds a junction (or directory link) to A's state folder and its own settings.
+    const a = home({ settings: { root: resolve(tmp, "a-root") } }), b = dir("homeB"), alias = join(b, "state")
+    symlinkSync(a.base, alias, process.platform === "win32" ? "junction" : "dir")
+    const bSettings = write(join(b, "config", "opencode", "isc.jsonc"), JSON.stringify({ root: resolve(tmp, "b-root") }))
+    const older = spied(), r = await bindHome(api(4242), undefined, { files: older.f, env: { XDG_STATE_HOME: alias }, argv: PLAIN }) as HomeBinding
+    expect(r.registration).toMatchObject({ base: alias, pid: 4242 })
+    expect(r.settings.root).toBeNull(); expect(r.settings.rootMissing).toContain("is reached through a link, and this acf-opencode does not report where its service's settings are")
+    expect(r.settings.client.kind).toBe("unknown"); expect(older.reads).not.toContain(resolve(bSettings))
+    const newer = spied(), n = await bindHome(reporting(4242, join(a.h, "config", "opencode")), undefined, { files: newer.f, env: { XDG_STATE_HOME: alias }, argv: PLAIN }) as HomeBinding
+    expect(n.settings.root).toBe(resolve(tmp, "a-root")); expect(newer.reads).not.toContain(resolve(bSettings))
+    expect(configOf({ ...n, rev: 1 }, { bun: "B", iscCli: "I" }).iscConfigHome).toBe(resolve(join(a.h, "config")))
+  })
+  test("default XDG folders (~/.config beside ~/.local/state, not side by side): the reported config folder shows jobs; without it, the diagnosis; a folder from a server not proved to be this window's is never read", async () => {
+    const user = dir("user"), state = join(user, ".local", "state"), config = join(user, ".config", "opencode")
+    register(state, 4242); const own = write(join(config, "isc.jsonc"), JSON.stringify({ root: resolve(tmp, "user-root") }))
+    const env = { XDG_STATE_HOME: state }
+    const shown = await bindHome(reporting(4242, config), undefined, { files: realFiles, env, argv: PLAIN }) as HomeBinding
+    expect(shown.settings).toMatchObject({ root: resolve(tmp, "user-root"), rootMissing: null })
+    const older = await bindHome(api(4242), undefined, { files: realFiles, env, argv: PLAIN }) as HomeBinding
+    expect(older.settings.root).toBeNull(); expect(older.settings.rootMissing).toContain("the config folder beside this service's state folder")
+    // The same reported folder in an answer from a server whose stream list does not hold this window's stream: refused, unread.
+    const spy = spied(), r = await bindHome(reporting(4242, config, [EVS_B]), undefined, { files: spy.f, env, argv: PLAIN, ownID: () => EVS_A })
+    expect("refused" in r && r.refused).toContain("this window reconnected to a different service"); expect(spy.reads).not.toContain(resolve(own))
+  })
   test("the plugin's client must reach the service this window's stream is on: same service binds; one that lists another service's streams refuses and asks to reopen; zero settings reads", async () => {
     const settings = { root: resolve(tmp, "isc-root") }
     // The same service after a reconnect (same endpoint): its list holds this window's stream.

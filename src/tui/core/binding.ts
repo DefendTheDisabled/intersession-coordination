@@ -10,9 +10,10 @@
  * its own state folder's registration. A registration's URL means what it means in this process's network
  * namespace, as it does for OpenCode itself.
  *
- * Supported layout: a home keeps `<home>/config` and `<home>/state` side by side. The host tells a window neither
- * where its service's settings are nor which ISC root the service uses, so the settings beside the proved state
- * folder are the only ones it can show are this service's: another layout shows no jobs, and says why.
+ * Settings: acf-opencode's server info reports the service's own config folder (`experimental.paths.config`), so the
+ * window reads ISC's settings there, in any layout, from the server it has proved. An older acf-opencode reports none;
+ * then the settings beside the registration's state folder are read (`<home>/config` beside `<home>/state`), only
+ * when no link on the registration's path could put them in another home.
  */
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
@@ -73,19 +74,20 @@ export function ownFile(path: string, files: Files): string | null {
 }
 
 /**
- * Why a home's settings file is not read, or null: it must be a regular file inside the home by real path, whether it
- * is the file itself or a link to another file in the same home. Settings choose a program the console runs and the
- * jobs it shows, so a file outside the home, which could be another home's, is never read.
+ * The settings file's real path, or why it is not read: it must be a regular file inside `scope` by real path, whether
+ * it is the file itself or a link to another file in the same place. Settings choose a program the console runs and
+ * the jobs it shows, so a file outside, which could be another home's, is never read. The caller reads the real path
+ * returned, never the original name again, which a rename could point elsewhere meanwhile.
  */
-function homeFileRefusal(file: string, home: string, files: Files): string | null {
-  if (files.kind(file) === "unreadable") return `${file} could not be examined`
-  const real = files.real(file), realHome = files.real(home)
-  if (real === null) return `${file} could not be resolved`
+function settingsTarget(file: string, scope: string, files: Files): { real: string } | { refused: string } {
+  if (files.kind(file) === "unreadable") return { refused: `${file} could not be examined` }
+  const real = files.real(file), realScope = files.real(scope)
+  if (real === null) return { refused: `${file} could not be resolved` }
   const kind = files.kind(real)
-  if (kind === "unreadable") return `${file} could not be examined`
-  if (kind !== "file") return `${file} is not a regular file`
-  if (realHome === null || !within(real, realHome)) return `${file} is not inside the home`
-  return null
+  if (kind === "unreadable") return { refused: `${file} could not be examined` }
+  if (kind !== "file") return { refused: `${file} is not a regular file` }
+  if (realScope === null || !within(real, realScope)) return { refused: `${file} is not inside the home` }
+  return { real }
 }
 
 export type CandidateSource = "state" | "config" | "viewer"
@@ -194,17 +196,43 @@ export type HomeSettings = {
 }
 export const settingsFile = (home: string) => join(home, "config", "opencode", "isc.jsonc")
 
+/**
+ * Where the settings are read: the file, the folder a link there must stay inside, the `XDG_CONFIG_HOME` ISC's command
+ * line is given, and what to say when the file does not exist; or why no settings can be shown to be this service's.
+ */
+export type SettingsLocation = { file: string; scope: string; configHome: string; missing: string }
+/** The settings beside the registration's state folder, for an acf-opencode that does not report its config folder. */
+export const siblingSettings = (home: string): SettingsLocation => ({ file: settingsFile(home), scope: home, configHome: join(home, "config"),
+  missing: `no ISC settings at ${settingsFile(home)}, the config folder beside this service's state folder; a home whose config and state are not side by side shows no jobs with this acf-opencode` })
+
+/**
+ * Where this service's settings are. The config folder the proved server reports (`opencode` under the service's
+ * `XDG_CONFIG_HOME`), when it reports one; otherwise the folder beside the registration's state folder, but only when
+ * the registration's path has no link on it: through a link, the folder beside it can be another home's.
+ */
+export function settingsLocation(registration: Pick<Registration, "file" | "home">, reported: unknown, files: Files): SettingsLocation | { refused: string } {
+  const config = reported && typeof reported === "object" && !Array.isArray(reported) ? (reported as { config?: unknown }).config : undefined
+  if (typeof config === "string" && isAbsolute(config)) {
+    const file = join(config, "isc.jsonc"), configHome = dirname(resolve(config))
+    return { file, scope: configHome, configHome, missing: `no ISC settings at ${file}, in the config folder this service reports` }
+  }
+  if (regularFile(registration.file, files)) return { refused: `${registration.file} is reached through a link, and this acf-opencode does not report where its service's settings are, so the settings beside it cannot be shown to be this service's` }
+  return siblingSettings(registration.home)
+}
+
+/** Settings that were not read, with the reason: no root, and a client selection that is unknown, never absent. */
+export const unreadSettings = (file: string, reason: string): HomeSettings => ({ file, root: null, rootMissing: reason, launcher: undefined, client: { kind: "unknown", reason }, problems: [] })
+
 /** The home's `isc.jsonc`: `root` and the optional `console` key. The window part never writes it. */
-export function readHomeSettings(home: string, files: Files): HomeSettings {
-  const file = settingsFile(home)
+export function readHomeSettings(home: string, files: Files, where: SettingsLocation = siblingSettings(home)): HomeSettings {
+  const file = where.file
   const out: HomeSettings = { file, root: null, rootMissing: `ISC has no root in ${file}`, launcher: undefined, client: { kind: "absent" }, problems: [] }
-  // No settings file: nothing is selected. The window looks only in this home's config folder, beside the state folder
-  // the service registers in: the one place it can show belongs to this service.
-  if (files.kind(file) === null) return { ...out, rootMissing: `no ISC settings at ${file}, the config folder beside this service's state folder; a home whose config and state are not side by side shows no jobs` }
+  // No settings file: nothing is selected.
+  if (files.kind(file) === null) return { ...out, rootMissing: where.missing }
   const unread = (reason: string) => { out.rootMissing = reason; out.client = { kind: "unknown", reason }; return out }
-  const refused = homeFileRefusal(file, home, files)
-  if (refused) return unread(`ISC's settings are not read: ${refused}`)
-  const text = files.read(file)
+  const target = settingsTarget(file, where.scope, files)
+  if ("refused" in target) return unread(`ISC's settings are not read: ${target.refused}`)
+  const text = files.read(target.real)
   if (text === null) return unread(`ISC's settings in ${file} could not be read`)
   let v: unknown
   try { v = JSON.parse(stripJsonc(text)) } catch { return unread(`ISC's settings in ${file} are unreadable`) }
@@ -276,8 +304,9 @@ export function selectClient(settings: HomeSettings, bundled: Client | { missing
   const driver = files.real(s.driver)
   if (!isFile(driver)) return { missing: `Interlink's command-line client was not found at ${s.driver}` }
   if (s.legacy) return { driver, config: null, legacy: true, origin: "settings" }
+  // Its bunfig.toml must be the regular file beside that real path, not a link: it chooses what Bun loads first.
   const config = join(dirname(driver), "bunfig.toml")
-  if (!isFile(files.real(config))) return { missing: `Interlink's bunfig.toml was not found beside ${driver}` }
+  if (regularFile(config, files)) return { missing: `Interlink's bunfig.toml was not found beside ${driver}` }
   return { driver, config, legacy: false, origin: "settings" }
 }
 

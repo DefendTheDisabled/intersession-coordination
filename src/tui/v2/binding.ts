@@ -10,8 +10,8 @@
  * ISC's and Interlink's own checks remain the effect boundary.
  */
 import { join } from "node:path"
-import { bundledClient, candidates, matchRegistration, ownedClientRefusal, readHomeSettings, readRegistration, realFiles, registrationFile, sameRegistration, selectClient, windowEndpoint,
-  type Client, type Files, type HomeSettings, type Registration, type WindowEndpoint } from "../core/binding.ts"
+import { bundledClient, candidates, matchRegistration, ownedClientRefusal, readHomeSettings, readRegistration, realFiles, registrationFile, sameRegistration, selectClient, settingsFile, settingsLocation,
+  unreadSettings, windowEndpoint, type Client, type Files, type HomeSettings, type Registration, type WindowEndpoint } from "../core/binding.ts"
 import type { Runner } from "../core/isc.ts"
 import { launcherOf, type Launcher } from "../core/new-window.ts"
 import { run, type RunConfig } from "../core/run.ts"
@@ -33,10 +33,12 @@ export const UNLISTED = "the service this window's console reaches did not list 
  * without the read (an older acf-opencode) is bound on the PID alone; the registration then checks that PID and
  * this window's endpoint, and Linux Stop server is never offered there.
  */
-export async function serverProof(api: ServerInfoApi, ownID: (() => string | undefined) | undefined, signal?: AbortSignal): Promise<{ pid: unknown } | { refused: string }> {
+export async function serverProof(api: ServerInfoApi, ownID: (() => string | undefined) | undefined, signal?: AbortSignal): Promise<{ pid: unknown; paths?: unknown } | { refused: string }> {
   // The plugin's client is read here, at each call, so a host whose client follows a reconnect is used as it is now.
   const info = () => api.client.server.info({ signal })
-  if (typeof ownID !== "function") return { pid: (await info()).pid }
+  // The service's own folders come from the same answer as its PID, so they are the proved server's.
+  const paths = (server: { experimental?: unknown }) => { const x = server.experimental as { paths?: unknown } | null | undefined; return x && typeof x === "object" ? x.paths : undefined }
+  if (typeof ownID !== "function") { const server = await info(); return { pid: server.pid, paths: paths(server) } }
   const before = ownID()
   if (typeof before !== "string" || !before) return { refused: "this window's event stream is not connected right now" }
   const server = await info()
@@ -44,7 +46,7 @@ export async function serverProof(api: ServerInfoApi, ownID: (() => string | und
   const x = server.experimental as { eventStreamIDs?: unknown } | null | undefined, ids = x && typeof x === "object" ? x.eventStreamIDs : undefined
   if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return { refused: UNLISTED }
   if (!ids.includes(before)) return { refused: RECONNECTED }
-  return { pid: server.pid }
+  return { pid: server.pid, paths: paths(server) }
 }
 
 export type HomeBinding = {
@@ -55,6 +57,8 @@ export type HomeBinding = {
   endpoint: WindowEndpoint
   registration: Registration
   settings: HomeSettings
+  /** The `XDG_CONFIG_HOME` ISC's command line is given: the folder holding the settings read. */
+  configHome: string
   /** The client the controls use, or why there is none (Stop server and Interrupt are then hidden). */
   client: Client | null; clientMissing: string | null
   /** The owned service a viewer-hint binding was proved against; the controls reclassify on their own. */
@@ -81,7 +85,7 @@ export function configOf(home: Bound | null, base: Pick<RunConfig, "bun" | "iscC
   if ("refused" in home) return { ...base, iscRootMissing: home.refused }
   const client = home.client
   return {
-    ...base, iscConfigHome: join(home.registration.home, "config"),
+    ...base, iscConfigHome: home.configHome,
     ...(home.settings.root ? { iscRoot: home.settings.root } : { iscRootMissing: home.settings.rootMissing ?? "ISC has no root" }),
     ...(client ? { interlinkV2: client.driver, ...(client.config ? { interlinkV2Config: client.config } : {}), ...(client.legacy ? { interlinkV2Legacy: true } : {}) } : {}),
   }
@@ -119,11 +123,14 @@ export async function bindHome(api: ServerInfoApi, signal?: AbortSignal, inputs:
     if ("problem" in again || !sameRegistration({ ...again, file: registration.file }, registration)) return { refused: "the viewer hint's registration changed while it was being classified" }
     viewerOwned = s
   }
-  const settings = readHomeSettings(registration.home, files)
+  // The proved server's own config folder when it reports one; otherwise, only without links, the one beside its state.
+  const where = settingsLocation(registration, server.paths, files)
+  const settings = "refused" in where ? unreadSettings(settingsFile(registration.home), where.refused) : readHomeSettings(registration.home, files, where)
+  const configHome = "refused" in where ? join(registration.home, "config") : where.configHome
   const chosen = selectClient(settings, bundled, files)
   let client: Client | null = "missing" in chosen ? null : chosen, clientMissing: string | null = "missing" in chosen ? chosen.missing : null
   if (client && viewerOwned) { const refusal = ownedClientRefusal(client, viewerOwned.driver, files); if (refusal) { client = null; clientMissing = refusal } }
-  return { key: keyOf(registration), endpoint, registration, settings, client, clientMissing, ...(viewerOwned ? { viewerOwned } : {}), launcher: launcherOf(settings.launcher, registration.base, process.platform) }
+  return { key: keyOf(registration), endpoint, registration, settings, configHome, client, clientMissing, ...(viewerOwned ? { viewerOwned } : {}), launcher: launcherOf(settings.launcher, registration.base, process.platform) }
 }
 
 /**
