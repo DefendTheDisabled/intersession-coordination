@@ -32,7 +32,9 @@ async function direct(argv: string[], extra: Record<string, string> = {}, onStdo
   const p = Bun.spawn([process.execPath, "--no-env-file", CLI, "--root", r.root, ...argv], { env, stdout: "pipe", stderr: "pipe", windowsHide: true })
   const stderr = new Response(p.stderr).text(), decoder = new TextDecoder()
   let stdout = ""
-  for await (const chunk of p.stdout) { stdout += decoder.decode(chunk, { stream: true }); onStdout?.(stdout) }
+  // A reader loop, not `for await`: the host's TypeScript library does not declare ReadableStream async-iterable.
+  const reader = p.stdout.getReader()
+  for (let next = await reader.read(); !next.done; next = await reader.read()) { stdout += decoder.decode(next.value, { stream: true }); onStdout?.(stdout) }
   const code = await p.exited
   return { ok: code === 0, code, stdout, stderr: await stderr, timedOut: false, aborted: false, error: code === 0 ? null : `exit code ${code}`, elapsedMs: Date.now() - started }
 }
