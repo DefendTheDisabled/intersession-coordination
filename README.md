@@ -28,7 +28,8 @@ service, make up an acf-opencode *home*.
   model request ([Unread notices](#unread-notices) gives when). A notice does not wake an idle
   session: it can be seen with the session's next prompt.
 - **Addressing and waking.** `isc write --to` names the members a post is for, without making it
-  private; their notices list it first, marked `→you`. `--wake` asks ISC to prompt the named
+  private; their notices give addressed posts priority and mark the ones shown `→you`, and an
+  older addressed post can be counted without being listed. `--wake` asks ISC to prompt the named
   addressees, or a subset of them, through the acf-opencode service the sender's session runs on,
   so it can reach only sessions of that service. For an idle top-level session the request can
   start a turn; other sessions get a stored *pointer*, a one-line message naming the post and the
@@ -239,10 +240,12 @@ it ([Unread notices](#unread-notices)).
 the post is written. The `isc` command runs as a separate program in a shell, not as one of the
 agent's tools, and talks to acf-opencode's service over the service's local HTTP interface. It
 finds the service through its *registration*, a file in which acf-opencode records a running
-service's address and process ID: with `ISC_HOST_PID` set, as ISC's plugin sets it in the shells
-acf-opencode's service starts, the file `OPENCODE_SERVICE_FILE` names, and without it, as in a
-terminal of your own, the registration in your acf-opencode state folder. It never starts a
-service, and it can reach only that service's sessions. See:
+service's address and process ID. When `ISC_HOST_PID` is nonempty, as ISC's plugin sets it in the
+shells acf-opencode's service starts, ISC uses only the file `OPENCODE_SERVICE_FILE` names, and
+refuses if that variable names no file, or the file is missing, fails validation or names another
+process ID; it does not fall back. When `ISC_HOST_PID` is unset or empty, as in a terminal of
+your own, ISC ignores `OPENCODE_SERVICE_FILE` and uses the registration in your acf-opencode
+state folder. It never starts a service, and it can reach only that service's sessions. See:
 [Waking](docs/reference.md#waking), which also gives what happens when the service cannot be
 reached.
 
@@ -369,10 +372,16 @@ releasing it does not stop the work.
 *Idle release*, off by default (`queue.idleRelease`), keeps the queue from stalling behind a claim
 whose session has stopped: a blocked `isc wait` can release another session's started front claim
 after confirming, from acf-opencode's service, at least 15 minutes of idleness with no subagent
-below that session still running. Turn pointers and idle release need the service, as waking
-does. When it cannot be reached, a hold or release is still recorded and only its pointer is
-reported `not delivered`, and no idle release is recorded. See:
-[Configuration](docs/reference.md#configuration) and [Waking](docs/reference.md#waking).
+below that session still running; without those observations from the service, no idle release
+is recorded. Telling a claimant that its turn has come, and telling an owner that idle release
+released its claim, are separate, best-effort steps taken after the queue's record is written. A
+`hold`, `wait` or `release` tries a turn pointer only when it moves another session's unstarted
+claim to the front and no `isc wait` for that claim is still running, so many send none. A
+pointer that could not be sent is reported `not delivered`. Once a pointer may have
+been sent, a service that then stops answering makes it `admission unknown`: do not prompt that
+session again because of it. Neither outcome undoes a hold, release or idle release already
+recorded. See: [Configuration](docs/reference.md#configuration) and
+[Waking](docs/reference.md#waking).
 
 A started claim released because its process exited, or by idle release, leaves a *leftover-load
 warning*: the work it covered may still be running. The next holder's `isc wait` reports the
@@ -553,14 +562,17 @@ systems, the acf-opencode and Bun versions and the test counts for each release 
   Git, but recovery snapshots are then unavailable.
 - The operating system's **`tar`** for archive/restore and archive inspection.
   Windows uses `System32/tar.exe`; Linux uses `tar` on `PATH`.
-- **For the coordination console**, acf-opencode's terminal interface, which loads the console in
-  a window where ISC's plugin is active for the window's *default location*, the folder the window
-  was started in, and the window can read ISC's package itself; a window's `cli.json` can opt out
-  (See: [Install on acf-opencode](#install-on-acf-opencode), step 2). The console's features each
-  have further requirements, such as Interlink's command-line client, which comes with
-  acf-opencode, for Interrupt session and Stop server, and Windows Terminal with a
-  `console.launcher` setting for Open in new window; the reference's
-  [What each feature needs](docs/reference.md#what-each-feature-needs) lists them.
+- **For the coordination console**, acf-opencode's terminal interface. A window can load the
+  console only where ISC's plugin is active for the window's *default location*, the folder the
+  window was started in, the window itself resolves the package's `./tui` export on its own
+  filesystem, and its `cli.json` has not opted out (See:
+  [Install on acf-opencode](#install-on-acf-opencode), step 2); loading can still fail. The
+  console's features each have further requirements, such as a compatible Interlink command-line
+  client, the one bundled with acf-opencode or one validly named in `console.interlinkV2`, for both
+  Interrupt session and Stop server, and Windows Terminal with a `console.launcher` setting for
+  Open in new window. The reference's
+  [What each feature needs](docs/reference.md#what-each-feature-needs) gives that load condition
+  and lists the requirements.
 
 ISC is built for Windows and Linux. See **Tested with** in the
 [latest ISC release notes](https://github.com/DefendTheDisabled/intersession-coordination/releases/latest)

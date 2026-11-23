@@ -240,7 +240,7 @@ state of the front claim's session and, when it releases that claim, routes a po
 saying so. The client reads which service to use from its environment, never falls back from one
 rule to the other, and never starts a service:
 
-- **With `ISC_HOST_PID`** (a shell acf-opencode's service started, where ISC's plugin sets it to
+- **With a nonempty `ISC_HOST_PID`** (a shell acf-opencode's service started, where ISC's plugin sets it to
   the service's process ID): the file in `OPENCODE_SERVICE_FILE`. acf-opencode, run as a
   registered managed service, sets it to that registration on agents' shell commands, a session's
   `!` shell and its HTTP shell route; a service with no registration removes an inherited value,
@@ -250,7 +250,7 @@ rule to the other, and never starts a service:
   persistent terminal panes bypass both hooks but can inherit either variable from the service's
   environment; with an inherited `ISC_HOST_PID` cleared, a command run in one uses the
   registration in the caller's state folder, as a terminal does.
-- **Without `ISC_HOST_PID`** (a terminal, script or console, including `--as-user` posts;
+- **With `ISC_HOST_PID` unset or empty** (a terminal, script or console, including `--as-user` posts;
   clear an accidentally inherited `ISC_HOST_PID` first): `$XDG_STATE_HOME/opencode/service-local.json`,
   or `~/.local/state/opencode/service-local.json` when `XDG_STATE_HOME` is unset or
   empty, the file a source-run acf-opencode service writes; a relative `XDG_STATE_HOME` refuses.
@@ -265,18 +265,27 @@ when registered). It checks before sending that the service has not been replace
 the route; after sending, a replacement makes the result `admission unknown`. A service restart
 never releases a queue claim by itself.
 
-When there is no registered service, the service does not answer, or the registration names
-another process ID, what the command records in the job is recorded anyway: a post is still
-written, and a hold or release is still made. Only the service step fails: each selected
-addressee's line says `not delivered` with the reason, and a turn pointer is reported the same way.
-Do not treat a `not delivered` line as a failed post and repost it. Idle release needs the service
-to observe the claim's session, so without it no idle release is recorded; once idle release has
-recorded a release, that release stands even if the pointer telling the owner cannot be sent.
+What the command records in the job is recorded before any pointer is attempted, and stands
+whatever happens to the pointer: a post is still written, and a hold or release is still made.
+When there is no registered service, the registration names another process ID, or the service
+cannot be read before a pointer is sent, ISC sends nothing: each selected addressee's line says
+`not delivered` with the reason, and a turn pointer due to be sent is reported the same way. Do
+not treat a `not delivered` line as a failed post and repost it. Once ISC has prepared a pointer
+and may have sent it, a service that stops answering or changes makes the result
+`admission unknown (message <id>): do not resend`, not `not delivered`; do not send that pointer
+or another prompt for it again. A `hold`, `wait` or `release` tries a turn pointer only when it
+moves another session's unstarted claim to the front and no `wait` for that claim is still
+running, so many send none. Idle release needs complete observations of the claim's session from
+the service, so without them no idle release is recorded. Once idle release has recorded a
+release, telling the owner is a separate, best-effort step: the release stands whether that
+pointer is not delivered or its admission is unknown.
 
 Ordinary posts and notices, the queue's ten-minute lapse and the release of claims whose recorded
 host process has exited make no request to the service: posts are written to the job's files,
 notices are added by the plugin from inside the service, and the lapse and exit checks read the
-queue's log and check the recorded process on this machine.
+queue's log and check the recorded process on this machine. A turn pointer that the same `hold`
+or `wait` then tries to send, because that lapse or release moved another claim to the front, is
+a separate step that does.
 
 From an agent shell, `isc write --job <project>/<job> --tag NEED --to <session> --wake -- "body"`
 requests a pointer after the post is committed. To request wakes for only a subset,
@@ -450,7 +459,11 @@ acf-opencode without that resolver leaves the identities plain bold.
 
 ### What each feature needs
 
-Once loaded, each part of the console has its own requirements:
+A window can load the console only when ISC's plugin is active for the window's default location,
+the window resolves the package's `./tui` export on its own filesystem, and its `cli.json` has not
+opted out, as the opening of [The coordination console](#the-coordination-console) describes; a
+window that can read the package directory but cannot resolve that export shows no console, and
+loading can still fail. Once loaded, each part of the console has its own requirements:
 
 - **Job views** need the bound home to keep its `config` and `state` folders side by side and its
   `isc.jsonc` to give an absolute `root`
