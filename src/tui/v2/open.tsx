@@ -9,7 +9,7 @@ import { LOADING, queueLines, technicalLine } from "../core/present.ts"
 import { fitRow, nativeRows, nativeTree, nativeUuid, nativeDetails, nativeGroups, sessionCount, stateSentence, validSession } from "../core/session-v2.ts"
 import { baseMode, copyRoute, goBack, outerRoute } from "./host.ts"
 import { claimRight, onRightClick } from "./context-menu.tsx"
-import { runPrimary, showSessionActions, serverItems, stopDetails } from "./actions.tsx"
+import { newWindowReason, runPrimary, showSessionActions, serverItems, stopDetails } from "./actions.tsx"
 import { launcherLine } from "../core/new-window.ts"
 import { usePresence, useService } from "./presence.ts"
 import { serviceTechnical } from "./binding.ts"
@@ -111,6 +111,7 @@ function SessionDetails(props: { c: Console; params?: Record<string, unknown> })
         <Show when={parent()}>{(s) => <text fg={theme().textMuted}>{`Started by ${nativeUuid(s().id, s())}${s().title ? ` · "${s().title}"` : ""}`}</text>}</Show>
         <Show when={info()}>{(s) => <text fg={theme().textMuted}>{`Created ${stamp(s().time.created)} · last active ${stamp(s().time.updated)}`}</text>}</Show>
         <Show when={c.serviceOutcome()}>{(line) => <text fg={theme().textMuted}>{line()}</text>}</Show>
+        <Show when={process.platform === "win32" && info() && newWindowReason(c, info()!.location.directory)}>{(line) => <text fg={theme().textMuted}>{line()}</text>}</Show>
         <Show when={process.platform !== "win32" && info() && launcherLine(home()?.settings.launcher, { sessionID: String(id), directory: info()!.location.directory })}>{(line) => <text fg={theme().textMuted}>{line()}</text>}</Show>
         <For each={stopDetails(c)}>{(line) => <text fg={theme().textMuted}>{line}</text>}</For>
         <Show when={technical()}>{(line) => <Lines api={api} lines={[line()]} />}</Show>

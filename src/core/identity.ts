@@ -83,7 +83,9 @@ export function resolveParticipant(
   if (supplied != null && supplied.length === 0) {
     throw fail("VALIDATION", "--uuid was supplied with an empty value", { uuid: supplied });
   }
-  const raw = supplied != null ? supplied : envSession ?? hostSession;
+  // An empty ISC_SESSION is a cleared variable, not a chosen identity: the host's session decides then. A nonempty
+  // one still comes first, and an explicit empty --uuid still refuses (above).
+  const raw = supplied != null ? supplied : envSession ? envSession : hostSession;
   if (raw == null || raw.length === 0) {
     throw fail("USAGE", "no participant identity: supply --uuid <uuid|session> or set ISC_SESSION or OPENCODE_SESSION_ID");
   }

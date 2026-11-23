@@ -51,7 +51,7 @@ export async function deriveGitRoots(cwd: string): Promise<GitRoots> {
 export function projectFromMainRoot(mainRoot: string): string {
   const name = basename(mainRoot);
   if (!isValidProject(name)) {
-    throw fail("VALIDATION", `repository basename '${name}' is not a valid ISC project name`, { project: name });
+    throw fail("VALIDATION", `repository basename '${name}' is not a valid ISC project name; give the job's full address, <project>/<job>, instead`, { project: name });
   }
   return name;
 }

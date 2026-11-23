@@ -20,7 +20,8 @@ statement.
 
 ISC reads `$XDG_CONFIG_HOME/opencode/isc.jsonc`, or
 `~/.config/opencode/isc.jsonc` when `XDG_CONFIG_HOME` is unset or empty. JSON comments and
-trailing commas are supported.
+trailing commas are supported, and so is one UTF-8 byte-order mark at the start of the file, as
+Windows Notepad saves one.
 
 ```jsonc
 {
@@ -70,8 +71,9 @@ The displayed values are the defaults apart from the explicit root.
   work runs elsewhere.
 - The `console` key holds the coordination console's own settings; ISC's plugin and CLI accept it
   and ignore it ([The coordination console](#the-coordination-console)).
-- ISC warns about unknown keys, including the former `interlink` setting, which is now
-  ignored. Use the types and ranges shown here. Malformed JSONC or a configuration validation
+- ISC warns about unknown keys, including the former `interlink` setting, and ignores them; a key
+  named like something every JavaScript object has, such as `constructor` or `toString`, is an
+  unknown key like any other. Use the types and ranges shown here. Malformed JSONC or a configuration validation
   failure prevents CLI operations from mutating jobs and disables the plugin's notices, automatic
   archiving and shell exports for that activation. An *activation* is one start of ISC's plugin
   for one location (the folder a session works in) in acf-opencode's service; the plugin reads
@@ -145,7 +147,12 @@ member, is unread for that member; groups have no separate cursors. Git recovery
 other job files may coexist with them.
 
 Use `--job <id>` for a job in the current repository's project namespace,
-`--job <project>/<id>` for another namespace, or an absolute job-directory path.
+`--job <project>/<id>` for another namespace, or an absolute job-directory path. The current
+repository's namespace is its main checkout's folder name, used exactly: a name outside the
+project-name form (ASCII letters, digits, `.`, `_` and `-`, starting with a letter, digit or `_`,
+up to 128 characters), such as `Team Tools` or `日本語`, refuses a bare `--job <id>`, and ISC does
+not rewrite it. Give such a repository's jobs a full `<project>/<id>` address, and use the same
+project name as the identity's originating project.
 `isc status` discovers live jobs under the selected root. A CLI `--root` or
 absolute job path does not change which root the plugin scans for notices.
 
@@ -154,7 +161,8 @@ session ID from `OPENCODE_SESSION_ID` in your agent shell. `init`, `join`, `hold
 require that full identity with `--uuid`. The other commands that act as a member (`write`,
 `list`, `read`, `dismiss`, `leave`, `close`, `edit`, `edit-done`, `wait` and `release`) take the
 session from `--uuid`, which may then be a full identity or a session ID, or else from
-`ISC_SESSION` or `OPENCODE_SESSION_ID` in the agent's shell; for these commands, which act as an
+`ISC_SESSION` or `OPENCODE_SESSION_ID` in the agent's shell (an empty `ISC_SESSION` counts as unset;
+an empty `--uuid` is refused); for these commands, which act as an
 existing member, a full identity must match the one the session last joined with. A repeat `join`
 is different: it records the full identity it is given, so it can change the agent or project
 label. `status`, `view`, `watch`, `archive`, `restore` and `queue` act as no member and take no
@@ -257,11 +265,20 @@ rule to the other, and never starts a service:
   `OPENCODE_SERVICE_FILE` is ignored here, so a value inherited from an agent shell cannot
   redirect the post. A caller that has itself matched a service's registration to its process ID
   may pass that file and that PID together; ISC then checks them as it does in an agent shell.
+  acf-opencode's launcher sets `XDG_CONFIG_HOME` and `XDG_STATE_HOME` for the windows and service
+  it starts, not for the terminal it was run from. To wake from a terminal through a launcher home's
+  service, set both in that terminal to the home's `config` and `state` folders; otherwise the
+  terminal reaches the service of its own state folder, or none. A job root (`--root` or
+  `ISC_ROOT`) chooses where jobs are, not which service is reached. Without a matched file and
+  process ID, only the source-run registration name `service-local.json` is looked for.
 
 ISC refuses a registration reached through a filesystem link (its real path, with every folder on
 the way resolved, must be the path it was given), one that does not name a local loopback `http:`
-address, and a service whose `/api/info` does not report the registered process ID (and version,
-when registered). It checks before sending that the service has not been replaced since it chose
+address (any address in 127.0.0.0/8, `[::1]` or `localhost`, with no credentials, path, query or
+fragment), and a service whose `/api/info` does not report the registered process ID (and version,
+when registered). If the state folder is reached through a symbolic link or junction, use its real
+path instead, for the service and for the caller alike: set `XDG_STATE_HOME` to the folder the
+link points to. It checks before sending that the service has not been replaced since it chose
 the route; after sending, a replacement makes the result `admission unknown`. A service restart
 never releases a queue claim by itself.
 
@@ -402,7 +419,14 @@ the job is read, as in a live job. Only then does the restore rename the folder 
 step: until then no job is visible, so readers and writers never see a partial one. A damaged
 archive, a failed check or an interruption before the rename leaves no job behind, and the archive
 is kept; an interruption after the rename leaves the complete job. Anything already at the job's
-path, a dangling link included, refuses the restore.
+path, a dangling link included, refuses the restore. That one-step rename needs the project's
+`_archive` folder on the same file system as the project's jobs, as it is unless `_archive` is
+made a link or mount point to another volume. If it is on another volume, the rename fails (the
+system cannot move a folder between volumes in one step): the restore fails with an internal error
+(exit 1) that names the move into place, says the archive is retained and nothing was restored,
+and gives the system's reason; it removes its staging folder, keeps the archive and makes no job
+visible. Restore such a job after putting
+`_archive` back on the jobs' volume; ISC does not copy a job into place instead.
 
 An interrupted restore can leave its hidden staging folder, `_archive/.<job>.isc-tmp-restore-*`:
 ISC never reads it, it never blocks a later restore, and each restore of that job names it in a
@@ -493,12 +517,21 @@ loading can still fail. Once loaded, each part of the console has its own requir
   ([What it reads, and how each is proved](#what-it-reads-and-how-each-is-proved)).
 - **Interrupt session and Stop server** need Interlink's command-line client: the one bundled with
   acf-opencode, or one named in `console.interlinkV2` ([Settings](#settings)).
-- **Copy** uses the terminal's clipboard support and, where there is one, the desktop's clipboard.
-- **Opening a job's plan** uses the default application; on Linux that needs `xdg-open` and a
-  handler for the file's type ([Platforms](#platforms)).
-- **Open in new window** needs Windows Terminal and a valid `console.launcher` setting; on Linux
-  there is no such item, and Details can show the launcher's command instead
-  ([Settings](#settings)).
+- **Copy** needs either one of two routes, as acf-opencode's own Copy does: the host clipboard,
+  which OpenTUI writes, or the terminal's clipboard escape (OSC 52), which the console asks the
+  terminal to act on. Copy counts as done when the host clipboard was written or the terminal was
+  asked; a terminal asked to copy may not support it, and the console cannot read the clipboard
+  back to check. No particular clipboard program is required.
+- **Opening a job's plan** uses the file's default application: on Windows through Windows
+  PowerShell's `Start-Process`, on Linux through `xdg-open`, which needs a handler for the file's
+  type and a desktop session to reach ([Platforms](#platforms)). The console's own Plan view does
+  not use either.
+- **Open in new window** needs a valid `console.launcher` setting and Windows Terminal, which the
+  console starts through Windows Terminal's WindowsApps alias, `wt.exe` in the signed-in user's
+  `%LOCALAPPDATA%\Microsoft\WindowsApps` (as Windows records it, not as a window's environment may
+  have moved it); without that alias the launch fails and Details says why. That alias is this
+  item's dependency, not the console's. On Linux there is no such item, and Details can show the
+  launcher's command instead ([Settings](#settings)).
 - **Stop server on Linux** needs acf-opencode's event-stream count, the stream IDs and the window's
   own stream ID ([Stop server on Linux](#stop-server-on-linux)).
 - **The User Tasks link** needs acf-opencode's `session.user_tasks` command, reachable and enabled
@@ -512,9 +545,9 @@ input itself, and proves it before using it:
 
 | Input | Where it comes from | Proof |
 |---|---|---|
-| Bun | The window's own runtime | Its executable is named `bun` |
+| Bun | The window's own runtime, the executable running the window, whatever its file is named | Bun running source files. A window running a compiled program, whose entry lies in Bun's embedded file system, starts no ISC or Interlink command line, since that program would start itself again. The Bun version is not checked |
 | ISC's command-line tool | This package's own `src/cli/isc.ts` | The same package, so the same ISC version |
-| The window's endpoint | How acf-opencode reached its server: the one `--server <url>` an attach-only window was started with, or, in a default-mode window, the registration in its own state folder, which it connects through | A local loopback HTTP address. A remote `--server`, two of them, or `--standalone` binds the window to no home |
+| The window's endpoint | How acf-opencode reached its server: the one `--server <url>` an attach-only window was started with, or, in a default-mode window, the registration in its own state folder, which it connects through | A local loopback HTTP address (any address in 127.0.0.0/8, `[::1]` or `localhost`). A remote `--server`, two of them, or `--standalone` binds the window to no home |
 | The window's service | The registration, `<state>/opencode/service-local.json`, that names that endpoint and the PID the window's server reports. `<state>` is tried in order: `XDG_STATE_HOME` (or `~/.local/state`); the `state` folder beside `XDG_CONFIG_HOME`; Interlink's viewer hint, `OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME`. Interlink puts that hint in the environment of a *viewer*, a window it opens on a test service it owns, and its attach command for such a service supplies it too. A default-mode window takes only the first | A regular file, not redirected: neither the file nor any folder on its path is a link or junction, so its real path is the path given. It must name the window's endpoint and the server's PID; the same PID at another endpoint is another service. The viewer hint counts only in an attach-only window, and only once Interlink, with the client bundled with this window's acf-opencode, classifies that home as a test service it owns, describing that same registration (its file, the service's native ID and its endpoint), and the registration is unchanged afterwards; until then none of that home's settings are read. The *native ID* is the ID acf-opencode gives the service when it starts and records in the registration; unlike the process ID it names one start of the service, and unlike the endpoint it is not reused by a later service at the same address |
 | ISC's root and the console settings | `<home>/config/opencode/isc.jsonc`, where `<home>` holds that registration's `state` folder | A regular file inside that home by its real path. Missing, or without `root`: the console says `ISC has no root in <file>` and posts nothing |
 | Interlink's command-line client | `console.interlinkV2`, else, when that setting is absent, the client bundled with the acf-opencode checkout the window runs from | A regular file with its `bunfig.toml` beside it, unless `interlinkV2Legacy` is `true` (then an older client without one is accepted, but only for a service Interlink does not own). For a test service Interlink owns, a `console.interlinkV2` client must be the one that created it, by real path: Interlink's answer names that client, and the console sends that home's lifecycle actions only through it, because the creating client's code wrote the home's ownership records and another copy, even a nearly identical one, may read them under different rules. Only a missing `isc.jsonc`, or one without `console.interlinkV2`, counts as absent. An invalid setting, or an `isc.jsonc` that exists but cannot be read (no permission, a parse error, a redirect, not an object), never falls back to the bundled client. Without a client, Interrupt session and Stop server are hidden and Details says why; Open sessions still lists the sessions |
@@ -626,8 +659,14 @@ there or in `cmd.exe`, after the console's checks, so the console checks each ar
   launcher script under that home's `launcher` folder. A list whose fixed absolute paths all lie
   outside that home is refused; this catches a value copied from another home's settings, but does
   not prove that a list naming something in this home opens this home.
-- The session's folder must lie outside that home: the console offers the item only for sessions
-  working in folders outside the home, and none for a folder inside it.
+- Where the list runs the daily home launcher script `Start-OcV2Daily.ps1`, which refuses folders
+  inside its home, the session's folder must lie outside that home, so the console offers the
+  item only for sessions working in folders outside it. acf-opencode's public launcher, its
+  `acf.cmd` or Bun-direct `launcher.ts run` value, takes any existing folder, so with it the item
+  is also offered for a folder inside the home.
+
+When the setting is present but cannot open a session (it is invalid, or that session's folder
+fails a check above), the item is hidden and the session's Details says why.
 
 These are the console's own checks, chosen for how Windows Terminal and `cmd.exe` parse a command
 line; they are not a statement about every version of either. An unset or malformed value hides
@@ -643,10 +682,10 @@ anything.
 
 | | Windows | Linux |
 |---|---|---|
-| Copy | The terminal's clipboard support and the desktop clipboard | The same |
-| Open a job's plan | Its default application | `xdg-open`, which needs a handler for the file's type. It runs with only the variables a desktop needs, from the console's own environment: `HOME`, `PATH`, `LANG`, `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_CURRENT_DESKTOP`, `XDG_DATA_DIRS` and `XDG_CONFIG_DIRS`. These outcomes are reported separately: `xdg-open was not found` when the program is missing, `xdg-open answered <code>` when it exits with an error code (a missing handler shows this way too; the console does not learn the reason), and no answer yet after 15 seconds, when the file may still open |
+| Copy | The host clipboard, or the terminal's clipboard escape (OSC 52); either is enough | The same |
+| Open a job's plan | Its default application, through Windows PowerShell's `Start-Process` | `xdg-open`, which needs a handler for the file's type. It runs with only these variables, from the console's own environment: `HOME`, `PATH`, `LANG`, `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_CURRENT_DESKTOP`, `XDG_DATA_DIRS` and `XDG_CONFIG_DIRS`. A handler chosen through a user's `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is not seen, since those variables are not passed (in the window they may name OpenCode's own folders rather than the desktop's), so the desktop's default for the file type may open it instead. These outcomes are reported separately: `xdg-open was not found` when the program is missing, `xdg-open answered <code>` when it exits with an error code (a missing handler shows this way too; the console does not learn the reason), and no answer yet after 15 seconds, when the file may still open |
 | The load line (`OpenCode: CPU …`) | The service's process tree | The same, from `/proc` |
-| Open in new window | Windows Terminal running a valid launcher value | No item; with a valid launcher value, Details shows the launcher's command to run in another terminal |
+| Open in new window | Windows Terminal, through its WindowsApps alias, running a valid launcher value | No item; with a valid launcher value, Details shows the launcher's command to run in another terminal |
 | Interrupt session | Interlink's command-line client | The same |
 | Stop server | Proved Interlink-owned test services | The same, only in an attach-only window whose latest check found its own event stream to be the only one counted. The first confirmation can stop the service; the console asks again only before accepting work that Interlink reports in use. See: [Stop server on Linux](#stop-server-on-linux) |
 
@@ -727,7 +766,11 @@ test homes), as Interlink's viewers and attach command provide them; and no stop
 waiting for Interlink's answer or ended with an unknown outcome in this window. A *run* is one
 start of the test service by Interlink, named by two IDs Interlink gives it, an instance ID and a
 generation, both new each time Interlink starts the service; a reconnect of the window does not
-change them. Otherwise Details says why there are none. When the service has no session rows, and
+change them. Otherwise Details says why there are none. The commands say to run the stop again,
+listing what Interlink reported in use, only after Interlink's in-use refusal, the reply that
+comes before any effect (`retired: false`, the report, `exact current acceptance required`, and no
+`stoppingKept`); after any other reply, including one with `stoppingKept`, they direct to the
+read-only check and the agent that owns the test service, never to the stop again. When the service has no session rows, and
 so no session Details page, Open sessions shows the same lines: the reason with its time and the
 commands where they apply.
 

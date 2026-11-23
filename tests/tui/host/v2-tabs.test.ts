@@ -370,7 +370,7 @@ hostTest("the console's strips are the window's own tabs first, then the saved l
   const check = (text: string) => {
     const a: any = { ui: {}, data: {} }
     const make = compile(text, ["createConsole"], { ...solid, Flights, join, RootWatch: class { close() {} }, run: async () => ({}), readJobs: async () => ok({ root: "x", jobs: [] }), keySet: () => new Set(), revOf: () => null,
-      ownIscCli: () => "C:/isc.ts", bunOk: () => true, configOf: (_h: any, base: any) => base, freshBinding: async () => { throw new Error("not under test") }, refusedRun: () => ({ ok: false }),
+      ownIscCli: () => "C:/isc.ts", runtimeRefusal: () => null, configOf: (_h: any, base: any) => base, freshBinding: async () => { throw new Error("not under test") }, refusedRun: () => ({ ok: false }),
       clientStrip: () => ({ key: "client" }), savedStrips: () => [{ key: "saved:global" }, { key: "saved:cwd:x" }] })
     const r = root(() => make.createConsole(a))
     expect(r.out.strips().map((s: any) => s.key)).toEqual(["client", "saved:global", "saved:cwd:x"]); r.dispose()

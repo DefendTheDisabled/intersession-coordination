@@ -53,7 +53,8 @@ export function configPath(): string {
  */
 export function stripJsonc(src: string): string {
   let out = "";
-  let i = 0;
+  // One leading byte-order mark (Notepad saves UTF-8 with one) marks the encoding; it is not part of the text.
+  let i = src.charCodeAt(0) === 0xfeff ? 1 : 0;
   while (i < src.length) {
     const c = src[i] as string;
     if (c === '"') {
@@ -123,7 +124,10 @@ export function mergeConfig(parsed: unknown, warn: (m: string) => void): LoadedC
   };
 
   let explicitRoot: string | null = null;
-  if ("root" in parsed) {
+  // Only the file's own keys, looked up only among declared settings: a name every object inherits (`constructor`,
+  // `toString`, `__proto__`) is an unknown key like any other, warned about and ignored, never mistaken for a setting.
+  const declared = <T>(table: Record<string, T>, name: string): T | undefined => Object.hasOwn(table, name) ? table[name] : undefined;
+  if (Object.hasOwn(parsed, "root")) {
     const r = parsed.root;
     if (typeof r !== "string" || r.length === 0 || !isAbsolute(r)) {
       throw fail("VALIDATION", "config 'root' must be a nonempty absolute path string", { key: "root" });
@@ -135,12 +139,12 @@ export function mergeConfig(parsed: unknown, warn: (m: string) => void): LoadedC
     if (key === "root") continue;
     // The coordination console's own settings: read only by ISC's window part (src/tui), outside this file's schema.
     if (key === "console") continue;
-    const group = SPEC[key];
+    const group = declared(SPEC, key);
     if (!group) { warn(`isc: ignoring unknown configuration key '${key}'`); continue; }
     const supplied = parsed[key];
     if (!isPlainObject(supplied)) throw fail("VALIDATION", `config '${key}' must be an object`, { key });
     for (const leaf of Object.keys(supplied)) {
-      const rule = group[leaf];
+      const rule = declared(group, leaf);
       if (!rule) { warn(`isc: ignoring unknown configuration key '${key}.${leaf}'`); continue; }
       const v = supplied[leaf];
       const dotted = `${key}.${leaf}`;

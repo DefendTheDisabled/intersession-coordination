@@ -248,7 +248,7 @@ hostTest("v2 reconciled-route family: unchanged data identity remounts job AND a
 function consoleOf(text: string, over: Record<string, any> = {}) {
   const calls: any[] = [], closed: any[] = [], fresh: any[] = []
   const deps = { ...solid, Flights, join, RootWatch: class { close() { closed.push("watch") } }, run: async (r: any, config: any, o: any) => { calls.push({ r, config, o }); return { ok: true } },
-    readJobs: over.readJobs ?? (async () => ok({ root: "x", jobs: [] })), ownIscCli: () => "C:/pkg/src/cli/isc.ts", bunOk: () => true, clientStrip: () => ({}), savedStrips: () => [],
+    readJobs: over.readJobs ?? (async () => ok({ root: "x", jobs: [] })), ownIscCli: () => "C:/pkg/src/cli/isc.ts", runtimeRefusal: over.runtimeRefusal ?? (() => null), clientStrip: () => ({}), savedStrips: () => [],
     atRoot: compile(between(source("shared.tsx"), "export const atRoot", "const refusedRun"), ["atRoot"]).atRoot,
     refusedRun: (error: string) => ({ ok: false, code: null, stdout: "", stderr: "", timedOut: false, aborted: false, error, elapsedMs: 0 }),
     configOf: (home: any, base: any) => ({ ...base, ...(home && !("refused" in home) ? { iscRoot: "C:/fixture/isc", iscConfigHome: "C:/fixture/home/config" } : { iscRootMissing: "not bound" }) }),
@@ -293,6 +293,24 @@ hostTest("createConsole takes no options: its runtime is this process's Bun and 
   await check(code)
   for (const [from, to] of [["get config() { return configOf(home(), { bun: process.execPath, iscCli }) }", "config: configOf(null, { bun: process.execPath, iscCli })"],
     ["{ bun: process.execPath, iscCli }) }", "{ bun: \"C:/bun.exe\", iscCli }) }"]] as const) await expect(check(mutant(code, from, to))).rejects.toThrow()
+})
+
+hostTest("the runner starts children with the window's own executable, whatever it is named; a window running a compiled program starts none; mutation killed", async () => {
+  const code = consoleCode()
+  const check = async (text: string) => {
+    // Bun under another file name (a version manager's bun-1.4.4.exe, say) is still Bun: the runner reads and posts with it.
+    const plain = consoleOf(text, { runtimeRefusal: (main: string) => main === Bun.main ? null : "wrong main" })
+    expect((await plain.c.runner({ tool: "isc", op: "status" })).ok).toBe(true); expect(plain.calls.length).toBe(1)
+    plain.dispose()
+    // A compiled program would start itself again: every tool refuses, with the reason, and nothing starts.
+    const compiled = consoleOf(text, { runtimeRefusal: () => "this window runs a compiled program, not Bun on source files" })
+    for (const r of [{ tool: "isc", op: "status" }, { tool: "isc", op: "write", job: "p/j", body: "x" }, { tool: "interlink-v2", op: "interrupt" }]) {
+      const result = await compiled.c.runner(r as any); expect(result.ok).toBe(false); expect(result.error).toContain("compiled program")
+    }
+    expect(compiled.calls).toEqual([]); compiled.dispose()
+  }
+  await check(code)
+  await expect(check(mutant(code, "if (runtime) return refusedRun", "if (false) return refusedRun"))).rejects.toThrow()
 })
 
 hostTest("a new ISC root drops the old root's drafts, page positions and job lists, and bumps the key its job pages remount on; mutation killed", async () => {

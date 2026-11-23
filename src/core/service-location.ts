@@ -19,6 +19,14 @@ export function shellRegistration(env: NodeJS.ProcessEnv): string | null {
   return file;
 }
 
+/**
+ * True for a loopback host as a parsed URL spells it: `localhost`, any IPv4 address in 127.0.0.0/8, or IPv6 `[::1]`.
+ * The URL parser has already written an IPv4 address in its four-number form and an IPv6 one in its shortest form.
+ * A service may listen on any loopback address it is configured for, not only 127.0.0.1.
+ */
+export const loopbackHost = (hostname: string): boolean =>
+  hostname === "localhost" || hostname === "[::1]" || /^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(hostname);
+
 /** Without a PID: the source channel's registration in the caller's declared state home (the host's default when unset). */
 export function declaredRegistration(env: NodeJS.ProcessEnv, home: () => string = homedir): string {
   const xdg = env.XDG_STATE_HOME;

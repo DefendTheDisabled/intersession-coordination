@@ -14,7 +14,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { Chain, Delivery, ReachSession } from "./reach.js";
-import { declaredRegistration, shellRegistration } from "./service-location.js";
+import { declaredRegistration, loopbackHost, shellRegistration } from "./service-location.js";
 
 export interface HostCall { signal: AbortSignal; deadline: number; description?: string; incarnation?: string }
 export interface Host {
@@ -94,11 +94,11 @@ function decodeRegistration(text: string, file: string): Registration | undefine
     ...(item.version === undefined ? {} : { version: item.version as string }),
     ...(item.password === undefined ? {} : { password: item.password as string }) };
 }
-/** Loopback HTTP only, without credentials, path, query or fragment; the origin is what requests use. */
+/** Loopback HTTP only (any loopback address), without credentials, path, query or fragment; the origin is what requests use. */
 function loopback(reg: Registration): string {
   let url: URL;
   try { url = new URL(reg.url); } catch { throw new Refusal(`the service registration at ${reg.file} names no loopback HTTP endpoint`); }
-  if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) || url.username || url.password
+  if (url.protocol !== "http:" || !loopbackHost(url.hostname) || url.username || url.password
     || url.search || url.hash || url.pathname !== "/") throw new Refusal(`the service registration at ${reg.file} names no loopback HTTP endpoint`);
   return url.origin;
 }

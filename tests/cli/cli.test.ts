@@ -9,8 +9,8 @@
  * ISC_ROOT cannot mask a missing-identity failure.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -383,5 +383,20 @@ describe("edit target refusal (§5.3, §6.3.14; lock-break claim)", () => {
     expect(r.stderr).toContain("ISC-reserved temporary name pattern");
     expect(await readFile(join(jobDir, claim), "utf8")).toBe("2147483647\n");
     expect(await readFile(join(jobDir, "events.jsonl"), "utf8")).toBe(before);
+  });
+});
+describe("a checkout whose folder name is not a project name", () => {
+  test("a bare job ID is refused with the reason and the remedy; the full address works from the same checkout and root", async () => {
+    const top = cwd;
+    try { for (const name of ["Team Tools", "日本語"]) {
+      const repo = join(top, name);
+      await mkdir(repo, { recursive: true });
+      expect(spawnSync("git", ["init", "-q", repo], { windowsHide: true }).status).toBe(0);
+      cwd = repo;
+      const bare = expectFailure(await isc(R("init", "--job", "demo", "--uuid", "a@team-tools:ses_alpha", "--title", "T")), 5);
+      expect(bare.stderr).toContain(`repository basename '${name}' is not a valid ISC project name; give the job's full address, <project>/<job>, instead`);
+      expect((await isc(R("init", "--job", `team-tools/demo-${name === "Team Tools" ? "a" : "b"}`, "--uuid", "a@team-tools:ses_alpha", "--title", "T"))).code).toBe(0);
+      cwd = top;
+    } } finally { cwd = top; }
   });
 });

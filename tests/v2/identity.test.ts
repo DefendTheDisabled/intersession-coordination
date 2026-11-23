@@ -42,7 +42,18 @@ describe("T-11 post-join precedence (one home in identity.ts)", () => {
     expect(resolveParticipant(state, null, "ses_b", true, "ses_c").sessionId).toBe("ses_b");
     expect(resolveParticipant(state, undefined, undefined, true, "ses_c").sessionId).toBe("ses_c");
     expect(() => resolveParticipant(state, "", "ses_b", true, "ses_c")).toThrow("empty value");
-    expect(() => resolveParticipant(state, null, "", true, "ses_c")).toThrow("no participant identity");
+  });
+
+  test("an empty ISC_SESSION is a cleared variable: the host's session decides; a nonempty bad one and an explicit empty --uuid still refuse", async () => {
+    expect(resolveParticipant(state, null, "", true, "ses_c").sessionId).toBe("ses_c");
+    expect(() => resolveParticipant(state, null, "", true, undefined)).toThrow("no participant identity");
+    expect(() => resolveParticipant(state, null, "not a session!", true, "ses_c")).toThrow("neither a full ISC UUID nor a session ID");
+    expect(() => resolveParticipant(state, null, "ses_never", true, "ses_c")).toThrow("never joined");
+    expect(() => resolveParticipant(state, "", "", true, "ses_c")).toThrow("empty value");
+    // The real CLI, as a wrapper that clears the old variable leaves it.
+    const cleared = await cli({ ISC_SESSION: "", OPENCODE_SESSION_ID: "ses_c" });
+    expect(cleared.code).toBe(0); expect(JSON.parse(cleared.stdout).command).toBe("list");
+    expect((await cli({ ISC_SESSION: "", OPENCODE_SESSION_ID: "ses_c" }, ["--uuid", ""])).code).not.toBe(0);
   });
 
   test("the real CLI wires the fallback, keeps precedence and names both missing variables", async () => {

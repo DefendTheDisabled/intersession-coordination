@@ -4,7 +4,7 @@ import { MacOSScrollAccel, type BoxRenderable, type ScrollAcceleration, type Syn
 import { useTerminalDimensions } from "@opentui/solid"
 import { join } from "node:path"
 import { createContext, createMemo, createSignal, ErrorBoundary, For, onCleanup, Show, useContext, type JSX } from "solid-js"
-import { bunOk, ownIscCli } from "../core/binding.ts"
+import { ownIscCli, runtimeRefusal } from "../core/binding.ts"
 import type { TextClipboard } from "../core/clipboard.ts"
 import { Flights } from "../core/flight.ts"
 import { readJobs, type Runner } from "../core/isc.ts"
@@ -104,7 +104,9 @@ export function createConsole(api: Context): Console {
       : expect?.root !== undefined && expect.root !== rootKey() ? "refused: this window's ISC root changed, so nothing was sent" : null
     const before = changed()
     if (before) return refusedRun(before)
-    if (!["isc", "interlink-v2"].includes(request.tool) || !bunOk(config.bun)) return refusedRun("unsupported console runtime or reader")
+    if (!["isc", "interlink-v2"].includes(request.tool)) return refusedRun("unsupported console reader")
+    const runtime = runtimeRefusal(Bun.main)
+    if (runtime) return refusedRun(`refused: ${runtime}`)
     let wake: { serviceFile: string; hostPid: number } | undefined
     if (request.op === "write") {
       const who = request.wake ?? []

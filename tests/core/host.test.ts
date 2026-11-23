@@ -9,6 +9,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createHost, generateMessageId, type HostFiles } from "../../src/core/host.js";
 import { Reach } from "../../src/core/reach.js";
+import { loopbackHost } from "../../src/core/service-location.js";
 import { add, idleRow, json, pendingRow, register, serve, type Service, sourceHome, stopServices, tempHome as home } from "../helpers/fake-service.js";
 
 afterEach(stopServices);
@@ -113,6 +114,34 @@ test("only a credential-free loopback HTTP endpoint is contacted, and the servic
   expect(s.requests.every((r) => r.path === "/api/info")).toBe(true);
   await register(s, file, { version: undefined });
   expect((await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call())).complete).toBe(true); // an undeclared version is not compared
+});
+
+test("a service on another loopback address (127.0.0.2) is local and reached with its credentials; a near non-loopback address or a wrong PID is not", async () => {
+  const s = serve({ hostname: "127.0.0.2", password: "pw" }), { state, file } = await sourceHome(s); add(s, "ses_b");
+  expect(s.url).toStartWith("http://127.0.0.2:");
+  const chain = await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call());
+  expect(chain.complete).toBe(true);
+  expect(s.requests.length).toBeGreaterThan(0); expect(s.requests.every((q) => q.headers.authorization === `Basic ${Buffer.from("opencode:pw").toString("base64")}`)).toBe(true);
+  // The same registration shape naming a near address outside 127.0.0.0/8: refused before any request.
+  let fetches = 0; const fetcher = async (u: string, i: RequestInit) => { fetches++; return fetch(u, i); };
+  const port = new URL(s.url).port;
+  for (const url of [`http://128.0.0.2:${port}/`, `http://127.0.0.2.example.com:${port}/`, `http://[::2]:${port}/`]) {
+    await register(s, file, { url });
+    expect((await createHost({ XDG_STATE_HOME: state }, { fetcher }).chain("ses_b", call())).reason).toBe(`the service registration at ${file} names no loopback HTTP endpoint`);
+  }
+  expect(fetches).toBe(0);
+  // The right address with another PID is another service.
+  const before = s.requests.length;
+  await register(s, file, { pid: 4243 });
+  expect((await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call())).reason).toBe(`the service at ${file} did not confirm its registration`);
+  expect(s.requests.slice(before).every((q) => q.path === "/api/info")).toBe(true);
+});
+
+test("loopback is 127.0.0.0/8, ::1 however written, and localhost, as the URL parser spells them", () => {
+  for (const url of ["http://127.0.0.1:1/", "http://127.0.0.2:1/", "http://127.255.255.254:1/", "http://[::1]:1/", "http://[0:0:0:0:0:0:0:1]:1/", "http://localhost:1/", "http://127.1:1/"])
+    expect(loopbackHost(new URL(url).hostname)).toBe(true);
+  for (const url of ["http://128.0.0.1:1/", "http://126.255.255.255:1/", "http://[::2]:1/", "http://0.0.0.0:1/", "http://127.0.0.1.example.com:1/", "http://localhost.example.com:1/", "http://10.0.0.1:1/"])
+    expect(loopbackHost(new URL(url).hostname)).toBe(false);
 });
 
 // ---------------------------------------------------------------------------

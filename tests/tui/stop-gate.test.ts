@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import type { OwnedService } from "../../src/tui/core/service-v2.ts"
+import { hostPath, hostTest } from "./host/host.ts"
 import { posixQuote, sampleStreams, stopRoute, streamGate, unknownStopRoute, type StreamSample } from "../../src/tui/core/stop-gate.ts"
 
 // Linux Stop server's gate: count 1 AND live IDs exactly [own ID], from one sample whose two own-ID reads agree, taken
@@ -83,6 +85,20 @@ describe("the route the user can run himself", () => {
     const text = lines.join("\n")
     expect(text).not.toMatch(/user-approved: the user confirmed|--accept '[^<]|--accept-active '[^<]|token|password/)
     expect(/^user-approved:\s*\S/.test("<REASON>")).toBe(false) // typed as shown, Interlink's own check refuses it
+  })
+  test("the same command is repeated only after Interlink's refusal before any effect, never after a reply from a stop already begun", () => {
+    const text = (stopRoute("r", service, inputs) as string[]).join("\n").replace(/\n\s*/g, " ")
+    // Repeat: retired false, the items listed, the exact pre-effect refusal and no stoppingKept.
+    expect(text).toContain('refuses with "exact current acceptance required" and has no stoppingKept. After exactly that reply, if you accept ending that work, run the same command again')
+    // Any other reply, stoppingKept included, sends the user to the read-only check, not to the command.
+    expect(text).toContain("Any other reply, including one with stoppingKept or another refusal, may follow a stop already begun: do not run the command again; go to step 4.")
+  })
+  hostTest("Interlink's receipts tell the two apart as the recipe says: the refusal before any effect has no stoppingKept, every reply after the stop began has one", () => {
+    const lifecycle = readFileSync(hostPath("acf/skills/sub-instance-interlink/v2/lifecycle.ts"), "utf8")
+    const before = lifecycle.indexOf('refusal: "exact current acceptance required; stale/missing items refuse"'), intent = lifecycle.indexOf('lifecycleAudit(homeLock, current, operation, "intent", "retire"')
+    expect(before).toBeGreaterThan(0); expect(intent).toBeGreaterThan(before)
+    expect(lifecycle.slice(lifecycle.lastIndexOf("\n", before), before)).not.toContain("stoppingKept")
+    expect(lifecycle.slice(intent)).toContain('stoppingKept: latest?.state !== "released"')
   })
   test("no route without the creating driver or without the roots", () => {
     expect(stopRoute("r", { ...service, driver: undefined }, inputs)).toBe("Interlink's receipt does not name the driver that created this test service")

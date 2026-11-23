@@ -87,9 +87,9 @@ export const TIMEOUTS_MS = {
 
 // Grammars. The ISC ones are byte-identical to ISC's model.ts (RE_PROJECT, RE_JOB_ID).
 const RE_JOB = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
-const RE_SES = /^ses_[A-Za-z0-9]+$/
+/** A native session ID: what the host issues and accepts starts with `ses` (its own rule); nothing else is assumed. */
+const nativeSession = (id: unknown): id is string => typeof id === "string" && id.startsWith("ses") && !id.includes("\0")
 const RE_HANDLE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
-const UNSAFE_PATH = /[\0\r\n";%^&|<>!]/
 // ISC's addressee grammars (isc src/core/model.ts RE_UUID, RE_SESSION): a full identity or a session.
 const RE_UUID = /^[A-Za-z][A-Za-z0-9._-]{0,63}@[A-Za-z0-9_][A-Za-z0-9._-]{0,127}:[A-Za-z0-9_][A-Za-z0-9._-]{0,255}$/
 const RE_SESSION_ISC = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,255}$/
@@ -108,8 +108,13 @@ const KEYS: Record<string, readonly string[]> = {
   "interlink-v2:interrupt": ["serviceFile", "session", "instance", "generation"],
 }
 
+/**
+ * A path a child receives: absolute, so it means one place whatever the working directory, and without NUL, which no
+ * argument or environment value can carry. Every child is started without a shell (`shell: false`), its arguments
+ * passed as a list, so `&`, `;`, `%`, `^`, `!`, quotes or spaces in a folder name are data, never commands.
+ */
 const absolute = (value: unknown): value is string =>
-  typeof value === "string" && isAbsolute(value) && !UNSAFE_PATH.test(value)
+  typeof value === "string" && isAbsolute(value) && !value.includes("\0")
 
 /** The reason recorded with a Stop server the user confirmed. Built here only, for the confirmed menu path. */
 export const STOP_REASON = "user-approved: the user confirmed Stop server in the console"
@@ -130,14 +135,14 @@ export function template(request: unknown, config: RunConfig): { ok: true; templ
   for (const name of Object.keys(r)) {
     if (name !== "tool" && name !== "op" && !allowed.includes(name)) return refuse(`field '${name}' is not part of ${key}`)
   }
-  if (!absolute(config.bun)) return refuse("bun must be an absolute path without shell metacharacters")
+  if (!absolute(config.bun)) return refuse("bun must be an absolute path")
   if (r.tool === "interlink-v2") {
-    if (!absolute(config.interlinkV2)) return refuse("Interlink's command-line client must be an absolute path without shell metacharacters")
-    if (!config.interlinkV2Legacy && !absolute(config.interlinkV2Config)) return refuse("Interlink's bunfig.toml must be an absolute path without shell metacharacters")
+    if (!absolute(config.interlinkV2)) return refuse("Interlink's command-line client must be an absolute path")
+    if (!config.interlinkV2Legacy && !absolute(config.interlinkV2Config)) return refuse("Interlink's bunfig.toml must be an absolute path")
     const runtime = config.interlinkV2Legacy ? ["--no-env-file"] : [`--config=${config.interlinkV2Config}`, "--no-env-file", "--no-install"]
     const il = (args: string[], timeoutMs: number) => ({ ok: true as const, template: { script: config.interlinkV2!, args, timeoutMs, runtime } })
     if (r.op === "interrupt") {
-      if (!absolute(r.serviceFile) || typeof r.session !== "string" || !RE_SES.test(r.session)) return refuse("interrupt needs an absolute service file and a session ID")
+      if (!absolute(r.serviceFile) || !nativeSession(r.session)) return refuse("interrupt needs an absolute service file and a session ID")
       const args = ["interrupt", "--service-file", r.serviceFile, "--session", r.session, "--json"]
       if (r.instance !== undefined || r.generation !== undefined) {
         if (typeof r.instance !== "string" || !RE_HANDLE.test(r.instance) || typeof r.generation !== "string" || !RE_HANDLE.test(r.generation)) return refuse("an owned interrupt needs both exact handles")
@@ -145,7 +150,7 @@ export function template(request: unknown, config: RunConfig): { ok: true; templ
       }
       return il(args, TIMEOUTS_MS.interrupt)
     }
-    if (!absolute(r.directory)) return refuse("the directory must be an absolute path without shell metacharacters")
+    if (!absolute(r.directory)) return refuse("the directory must be an absolute path")
     const args = ["instance-address", "--directory", r.directory, "--json"]
     if (r.op === "address") { if (!absolute(r.serviceFile)) return refuse("the service file must be absolute"); args.push("--service-file", r.serviceFile) }
     else {
@@ -167,9 +172,9 @@ export function template(request: unknown, config: RunConfig): { ok: true; templ
   }
   if (config.iscRoot === undefined) return refuse(config.iscRootMissing ?? "ISC has no root")
   for (const [label, value] of Object.entries({ iscCli: config.iscCli, iscRoot: config.iscRoot })) {
-    if (!absolute(value)) return refuse(`${label} must be an absolute path without shell metacharacters`)
+    if (!absolute(value)) return refuse(`${label} must be an absolute path`)
   }
-  if (config.iscConfigHome !== undefined && !absolute(config.iscConfigHome)) return refuse("the home's config folder must be an absolute path without shell metacharacters")
+  if (config.iscConfigHome !== undefined && !absolute(config.iscConfigHome)) return refuse("the home's config folder must be an absolute path")
   const isc = (args: string[], op: keyof typeof TIMEOUTS_MS) =>
     ({ ok: true as const, template: { script: config.iscCli, args: ["--root", config.iscRoot!, ...args], timeoutMs: TIMEOUTS_MS[op], runtime: ["--no-env-file"] } })
   switch (key) {

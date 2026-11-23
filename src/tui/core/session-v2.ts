@@ -18,7 +18,12 @@ export type NativeReader = {
   /** Supplied only where the host admits it (the adapter, on a host with saved layouts): true when `error` proves `id` was deleted. Without it no failure drops a candidate. */
   deleted?: (error: unknown, id: string) => boolean
 }
-export const validSession = (id: unknown): id is string => typeof id === "string" && /^ses_[A-Za-z0-9]+$/.test(id)
+/**
+ * A session ID as the host defines one: a string starting with `ses` (its session schema), however it continues.
+ * The host generates `ses_` plus letters and digits, but it also keeps an ID a user chose (`--session ses_review-2`),
+ * so the console reads either. An action that hands an ID to another program checks what that program can take.
+ */
+export const validSession = (id: unknown): id is string => typeof id === "string" && id.startsWith("ses")
 const why = (e: unknown) => e instanceof Error ? e.message : String(e)
 
 /** Read only missing metadata. The last item MUST have no parent; an unloaded parent's ID is not a confirmed root. */

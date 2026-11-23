@@ -17,10 +17,18 @@ import { win32 } from "node:path"
  * The list is a trusted launcher contract written by the install: the checks below catch a value copied from elsewhere or one Windows Terminal
  * would not pass intact, not a list that deliberately names this home while opening another.
  */
-export type Launcher = { argv: readonly string[]; home: string; registration: string; serviceConfig: string; cmd: boolean }
+export type Launcher = { argv: readonly string[]; home: string; registration: string; serviceConfig: string; cmd: boolean; outsideHomeOnly: boolean }
 export const FOLDER = "{folder}", SESSION = "{session}"
 
 const absolute = (p: string) => /^[A-Za-z]:[\\/]/.test(p)
+/** A session ID as the host defines one (it starts with `ses`); what Windows Terminal can pass on is checked separately (passable). */
+const nativeSession = (id: string) => id.startsWith("ses")
+/**
+ * The daily home's PowerShell launcher, `Start-OcV2Daily.ps1`, opens only existing project folders outside its home and refuses any
+ * other. acf-opencode's public launcher (`acf.cmd`, or its Bun-direct `launcher.ts run`) takes any existing folder, the home's own
+ * included, so the rule follows the launcher the home's setting names, not every launcher.
+ */
+const DAILY_LAUNCHER = /^start-ocv2daily\.ps1$/i
 const safe = (s: string) => !/["\r\n\0]/.test(s)
 /**
  * One argument Windows Terminal passes on intact: it splits its command line at `;` (its command separator), re-quotes an argument with a
@@ -88,17 +96,21 @@ export function launcherOf(option: unknown, stateHome: string | undefined, platf
     if (c < 0 || command === undefined || placeholder(command)) return "the home's console.launcher setting runs cmd.exe without a command after /c"
     if (CMD_COMMAND.test(command)) return "the home's console.launcher setting runs cmd.exe on a command whose path has a space or one of ( ) , = ;, which cmd /c does not keep whole; use the launcher's Bun-direct value"
   }
-  return { argv, home, registration: win32.join(home, "state", "opencode", "service-local.json"), serviceConfig: win32.join(home, "config", "opencode", "service-local.json"), cmd }
+  return { argv, home, registration: win32.join(home, "state", "opencode", "service-local.json"), serviceConfig: win32.join(home, "config", "opencode", "service-local.json"), cmd,
+    outsideHomeOnly: fixed.some((a) => DAILY_LAUNCHER.test(win32.basename(a))) }
 }
 /** The launcher list's fixed absolute paths (its program, script, home), each of which must exist before a launch. */
 export const launcherPaths = (l: Pick<Launcher, "argv">) => l.argv.filter((a) => !placeholder(a) && absolute(a))
 
-/** Why the launcher cannot open this session's folder, or null: it opens only existing project folders outside its home (Start-OcV2Daily.ps1). */
-export function folderRefusal(directory: string, launcher: Pick<Launcher, "home" | "cmd">): string | null {
+/**
+ * Why the launcher cannot open this session's folder, or null: the folder must pass through Windows Terminal (and cmd.exe, when the
+ * launcher runs under it) intact, and the daily home's launcher also opens only folders outside its home (DAILY_LAUNCHER).
+ */
+export function folderRefusal(directory: string, launcher: Pick<Launcher, "home" | "cmd" | "outsideHomeOnly">): string | null {
   const d = directoryArg(directory)
   if (!absolute(directory) || !passable(d)) return "the session's folder cannot be passed on intact"
   if (launcher.cmd && CMD_META.test(d)) return "the session's folder holds a character cmd.exe would act on (& | < > ^ !)"
-  return inside(directory, launcher.home) ? "the home's launcher opens only project folders outside the home" : null
+  return launcher.outsideHomeOnly && inside(directory, launcher.home) ? "the home's launcher opens only project folders outside the home" : null
 }
 
 /**
@@ -146,7 +158,8 @@ export function launchEnvironment(env: Readonly<Record<string, string | undefine
  */
 export function launcherLine(option: unknown, input: { sessionID: string; directory: string }): string | null {
   const argv = templateOf(option)
-  if (typeof argv === "string" || !/^ses_[A-Za-z0-9]+$/.test(input.sessionID)) return null
+  // Single quotes carry any character but NUL; a control character would act on the terminal it is shown in, so such an ID or folder gets no line.
+  if (typeof argv === "string" || !nativeSession(input.sessionID) || [input.sessionID, input.directory].some((s) => /[\u0000-\u001f\u007f-\u009f]/.test(s))) return null
   const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`
   return `To open this session in another terminal: ${argv.map((a) => quote(a === FOLDER ? input.directory : a === SESSION ? input.sessionID : a)).join(" ")}`
 }
@@ -156,7 +169,7 @@ export function launcherLine(option: unknown, input: { sessionID: string; direct
  * whole argument. Nothing is joined into a string, encoded or given to a shell by the console.
  */
 export function terminalCommand(wt: string, launcher: Launcher, input: { sessionID: string; directory: string }): string[] {
-  if (!/^ses_[A-Za-z0-9]+$/.test(input.sessionID)) throw new Error("invalid session ID")
+  if (!nativeSession(input.sessionID)) throw new Error("invalid session ID")
   const refusal = folderRefusal(input.directory, launcher)
   if (refusal) throw new Error(refusal)
   const directory = directoryArg(input.directory)

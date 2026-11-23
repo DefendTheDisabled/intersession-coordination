@@ -123,7 +123,11 @@ ISC also initializes a Git repository inside the job for recovery snapshots of i
 live under one shared root directory, set at installation and normally outside every project, so
 sessions in different projects and worktrees can join the same job. A job's address is
 `<project>/<job>`, such as `my-app/auth-refactor`; given only a job ID, the command-line tool uses
-the current Git repository's name (its main checkout's folder name) as the project.
+the current Git repository's name (its main checkout's folder name) as the project. A project name
+holds only ASCII letters, digits, `.`, `_` and `-`, and starts with a letter, digit or `_`, so that
+it names the same folder on every system. ISC never rewrites a folder name to fit: in a checkout
+named, say, `Team Tools` or `日本語`, a bare job ID is refused with that reason, so give the full
+address, such as `team-tools/demo`, and use the same project name in identities.
 
 Members post with a tag such as `STATUS`, `NEED` or `DONE`. A post goes to the job's `main` group
 unless its writer names another group with `isc write --group`. Every member receives `main`;
@@ -244,8 +248,15 @@ service's address and process ID. When `ISC_HOST_PID` is nonempty, as ISC's plug
 shells acf-opencode's service starts, ISC uses only the file `OPENCODE_SERVICE_FILE` names, and
 refuses if that variable names no file, or the file is missing, fails validation or names another
 process ID; it does not fall back. When `ISC_HOST_PID` is unset or empty, as in a terminal of
-your own, ISC ignores `OPENCODE_SERVICE_FILE` and uses the registration in your acf-opencode
-state folder. It never starts a service, and it can reach only that service's sessions. See:
+your own, ISC ignores `OPENCODE_SERVICE_FILE` and uses the registration `service-local.json` in
+the acf-opencode state folder that terminal's own `XDG_STATE_HOME` names, or in the default state
+folder under the user's home directory when it is unset. acf-opencode's launcher sets
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` for the windows and service it starts, not for the terminal
+it was run from: to wake sessions of a launcher home's service from a terminal, first set both in
+that terminal to the home's `config` and `state` folders. A job root (`--root` or `ISC_ROOT`)
+chooses where jobs are kept, not which service is reached. ISC refuses a registration reached
+through a symbolic link or junction, so name the state folder by its real path. It never starts a
+service, and it can reach only that service's sessions. See:
 [Waking](docs/reference.md#waking), which also gives what happens when the service cannot be
 reached.
 
@@ -442,7 +453,9 @@ sessions are coordinating, inside the window the user already works in:
   running, with their subagents. A session's menu offers the actions that apply to it:
   - Open, Go to tab or Open in new tab: Open when the window has tabs turned off, Go to tab when
     the session's top-level session already has a tab, and Open in new tab otherwise.
-  - Open in new window, on Windows with a valid `console.launcher` setting.
+  - Open in new window, on Windows with a valid `console.launcher` setting and Windows Terminal's
+    WindowsApps alias; Details says why the item is missing when the setting is there but cannot
+    open that session.
   - Interrupt session, for a running session when the console is bound to its service's home,
     Interlink's command-line client is available, and Interlink has classified the service. The
     console is *bound* once it has proved which home's service its window is using: it finds that
@@ -563,8 +576,10 @@ systems, the acf-opencode and Bun versions and the test counts for each release 
   [Waking](docs/reference.md#waking)). **Tested
   with** in each ISC release's notes names the acf-opencode release that ISC release was tested
   with; that does not qualify other acf-opencode or OpenCode releases.
-- **Bun 1.4.4**, the exact version ISC's `package.json` declares (`engines.bun`), to run the
-  TypeScript source directly. There is no build step. ISC makes no claim for other Bun versions.
+- **Bun**, in the range ISC's `package.json` declares (`engines.bun`: `^1.4.4`, that is 1.4.4 or a
+  later 1.x release), to run the TypeScript source directly. There is no build step. The Bun
+  version each ISC release was tested with is under **Tested with** in its release notes; a later
+  version in the range is supported but was not necessarily tested.
 - **Git** for repository-based root/project discovery and job-local recovery
   snapshots. Explicit roots and fully qualified job addresses can work without
   Git, but recovery snapshots are then unavailable.
@@ -577,8 +592,8 @@ systems, the acf-opencode and Bun versions and the test counts for each release 
   [Install on acf-opencode](#install-on-acf-opencode), step 2); loading can still fail. The
   console's features each have further requirements, such as a compatible Interlink command-line
   client, the one bundled with acf-opencode or one validly named in `console.interlinkV2`, for both
-  Interrupt session and Stop server, and Windows Terminal with a `console.launcher` setting for
-  Open in new window. The reference's
+  Interrupt session and Stop server, and, for Open in new window only, a `console.launcher` setting
+  and Windows Terminal reached through its WindowsApps alias. The reference's
   [What each feature needs](docs/reference.md#what-each-feature-needs) gives that load condition
   and lists the requirements.
 
@@ -589,9 +604,11 @@ named there.
 
 ## Install on acf-opencode
 
-Obtain the ISC release whose release notes name your acf-opencode release, then install its
-development/test dependencies if you want to run its checks. Replace `<tag>` with that release's
-tag, such as `v1.0.0`:
+Obtain an ISC release, then install its development/test dependencies if you want to run its
+checks. The release whose release notes name your acf-opencode release under **Tested with** is
+the tested pairing, and the one to choose when there is one; another ISC release works with an
+acf-opencode release that provides what [Requirements and compatibility](#requirements-and-compatibility)
+lists, untested. Replace `<tag>` with the release's tag, such as `v1.0.0`:
 
 ```sh
 git clone https://github.com/DefendTheDisabled/intersession-coordination

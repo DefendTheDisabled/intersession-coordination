@@ -1,6 +1,8 @@
 import "./clock-24h.ts"
 import { describe, expect, test } from "bun:test"
 import { spawn } from "node:child_process"
+import { chmodSync, copyFileSync, linkSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { childEnvironment, cleanEnvironment, IDENTITY_VARIABLES, INTERLINK_ROOTS, run, STOP_REASON, template, type RunConfig } from "../../src/tui/core/run.ts"
 
@@ -43,9 +45,10 @@ describe("argument-template allowlist", () => {
     [{ tool: "interlink-v1", op: "instances" }, "not an allowed read"],
     [{ tool: "interlink-v2", op: "send", session: "ses_a" }, "not an allowed read"],
     [{ tool: "interlink-v2", op: "retire-instance", home: at("h") }, "not an allowed read"],
-    [{ tool: "interlink-v2", op: "interrupt", serviceFile: at("f"), session: "ses_a --json" }, "session ID"],
+    [{ tool: "interlink-v2", op: "interrupt", serviceFile: at("f"), session: "msg_a" }, "session ID"],
+    [{ tool: "interlink-v2", op: "interrupt", serviceFile: at("f"), session: "ses_a\0b" }, "session ID"],
     [{ tool: "interlink-v2", op: "address", serviceFile: at("f"), directory: "relative" }, "directory"],
-    [{ tool: "interlink-v2", op: "address", serviceFile: at("f"), directory: at("a&b") }, "directory"],
+    [{ tool: "interlink-v2", op: "address", serviceFile: at("f"), directory: at("a\0b") }, "directory"],
     [{ tool: "interlink-v2", op: "retire", home: at("h"), directory: at("d"), instance: "i", generation: "g", accepted: { dependencies: [], active: [], incomplete: [], extra: [] } }, "exact acceptance"],
     [["isc", "status"], "not an object"],
     [null, "not an object"],
@@ -67,6 +70,56 @@ describe("argument-template allowlist", () => {
     expect(template({ tool: "isc", op: "status" }, { ...config(), iscCli: "isc.ts" }).ok).toBe(false)
     expect(template({ tool: "isc", op: "status" }, { ...config(), bun: "bun" }).ok).toBe(false)
     expect(template({ tool: "interlink-v2", op: "home-address", home: at("h"), directory: at("d") }, { ...config(), interlinkV2: "oc.ts" }).ok).toBe(false)
+  })
+
+  test("a host-issued session ID is the host's: any ID starting with ses is one argument to Interrupt session", () => {
+    const F = at("state", "opencode", "service-local.json")
+    for (const session of ["ses_abc", "ses_review-2", "ses_a --json"])
+      expect(args({ tool: "interlink-v2", op: "interrupt", serviceFile: F, session }).args).toEqual(["interrupt", "--service-file", F, "--session", session, "--json"])
+  })
+})
+
+/**
+ * Folder names are data. Every child starts without a shell, so punctuation a shell would act on reaches it literally;
+ * only a relative path (its meaning depends on the working directory) and NUL (no argument can carry it) refuse.
+ */
+describe("legal folder names reach the real child literally", () => {
+  const NAME = process.platform === "win32" ? "R&D café;rates%PATH%^!(x),=[y] 'q'" : `R&D café;rates%PATH%^!(x),=[y] 'q' "d" $HOME`
+  test("an absolute punctuated, Unicode root, config home, Interlink folder and service file round-trip through the child; relative and NUL refuse before a start", async () => {
+    const top = mkdtempSync(join(tmpdir(), "isc-run-literal-")), dir = join(top, NAME)
+    try {
+      mkdirSync(dir, { recursive: true })
+      const cli = join(dir, "fake-cli.ts"), bunfig = join(dir, "bunfig.toml")
+      copyFileSync(FAKE, cli); copyFileSync(join(import.meta.dir, "fixtures", "bunfig.toml"), bunfig)
+      const root = join(dir, "root & ü"), configHome = join(dir, "config %x%"), folder = join(dir, "project & co"), file = join(dir, "state ;", "service-local.json")
+      const base: RunConfig = { bun: process.execPath, iscCli: cli, iscRoot: root, iscConfigHome: configHome, interlinkV2: cli, interlinkV2Config: bunfig }
+      const isc = await run({ tool: "isc", op: "status" }, base)
+      expect(isc.ok).toBe(true)
+      const got = JSON.parse(isc.stdout)
+      expect(got.argv).toEqual(["--root", root, "status", "--json"])
+      expect(got.cwd.toLowerCase()).toBe(dir.toLowerCase())
+      expect(got.vars.XDG_CONFIG_HOME).toBe(configHome)
+      const il = await run({ tool: "interlink-v2", op: "address", serviceFile: file, directory: folder }, base)
+      expect(il.ok).toBe(true)
+      expect(JSON.parse(il.stdout).argv).toEqual(["instance-address", "--directory", folder, "--json", "--service-file", file])
+      // The same shapes, relative or with NUL, refuse with nothing started.
+      for (const [request, over] of [[{ tool: "isc", op: "status" }, { iscRoot: "root & ü" }], [{ tool: "isc", op: "status" }, { iscRoot: `${root}\0x` }],
+        [{ tool: "isc", op: "status" }, { iscConfigHome: "config %x%" }], [{ tool: "interlink-v2", op: "address", serviceFile: file, directory: "project & co" }, {}],
+        [{ tool: "interlink-v2", op: "address", serviceFile: file, directory: `${folder}\0` }, {}]] as const) {
+        let spawned = 0
+        const r = await run(request, { ...base, ...over }, { spawner: ((...a: Parameters<typeof spawn>) => { spawned++; return spawn(...a) }) as typeof spawn })
+        expect(r.error).toStartWith("refused:"); expect(spawned).toBe(0)
+      }
+    } finally { rmSync(top, { recursive: true, force: true }) }
+  })
+
+  test("Bun under another file name runs the child: the runner never looks at the executable's name", async () => {
+    const top = mkdtempSync(join(tmpdir(), "isc-run-bun-name-")), renamed = join(top, process.platform === "win32" ? "bun-1.4.4.exe" : "bun-1.4.4")
+    try {
+      try { linkSync(process.execPath, renamed) } catch { copyFileSync(process.execPath, renamed); chmodSync(renamed, 0o755) }
+      const r = await run({ tool: "isc", op: "status" }, config(at("echo"), { bun: renamed }))
+      expect(r.ok).toBe(true); expect(JSON.parse(r.stdout).argv).toEqual(["--root", at("echo"), "status", "--json"])
+    } finally { rmSync(top, { recursive: true, force: true }) }
   })
 })
 

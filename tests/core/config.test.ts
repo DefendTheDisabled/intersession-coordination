@@ -153,6 +153,27 @@ describe("boundaries fail closed (§9.1, §9.2)", () => {
     expect(warnings.some((w) => w.includes("'nope'"))).toBe(true);
     expect(warnings.some((w) => w.includes("'notice.bogus'"))).toBe(true);
   });
+
+  test("an unknown key named like something every object has is still only unknown; a mistyped known key still invalidates the file", async () => {
+    // Names an object inherits are no settings: they warn and the file's real settings still apply.
+    const text = '{"constructor":"x","toString":"y","__proto__":{"a":1},"hasOwnProperty":1,"notice":{"maxItems":3,"toString":"z","constructor":"w"},"archive":{"enabled":false}}';
+    const warnings: string[] = [];
+    const cfg = await loadConfig((m) => void warnings.push(m), await withFile(text));
+    expect(cfg.values.notice.maxItems).toBe(3); expect(cfg.values.archive.enabled).toBe(false);
+    for (const key of ["constructor", "toString", "__proto__", "hasOwnProperty", "notice.toString", "notice.constructor"])
+      expect(warnings).toContain(`isc: ignoring unknown configuration key '${key}'`);
+    // The same file with a known key of the wrong type is still refused whole.
+    expect(await codeOf(text.replace('"enabled":false', '"enabled":"false"'))).toBe("VALIDATION");
+  });
+
+  test("a leading UTF-8 byte-order mark (as Notepad saves) is read; malformed JSONC after one is still refused", async () => {
+    const valid = '\uFEFF{\n  // comment\n  "notice": { "maxItems": 4, },\n}\n';
+    const cfg = await loadConfig(noop, await withFile(valid));
+    expect(cfg.values.notice.maxItems).toBe(4);
+    expect(await codeOf('\uFEFF{ "notice": { "maxItems": 4 } /* unterminated')).toBe("VALIDATION");
+    expect(await codeOf('\uFEFF{ not json }')).toBe("VALIDATION");
+    expect(await codeOf('\uFEFF\uFEFF{}')).toBe("VALIDATION"); // one mark is the encoding; a second is content
+  });
 });
 
 describe("the file the plugin creates (§9)", () => {

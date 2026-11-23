@@ -106,6 +106,26 @@ test("cold/failing/malformed active snapshots never become Idle; two mutations k
   const validate = mutate(nativeText, 'v.type !== "running"', 'false'); await expect(check(build(validate))).rejects.toThrow()
 })
 
+test("an ID the host issued in another spelling (--session ses_review-2) is read beside a generated one, each with its own metadata; a non-session key or a mismatched reply never reads as Idle; mutation killed", async () => {
+  const GEN = "ses_xture0001"
+  const check = async (mod: typeof native) => {
+    const rows = [s("ses_review-2"), s(GEN)], tabs = strip("ses_review-2", GEN)
+    const read = await mod.readNative([tabs], reader(rows, ["ses_review-2"]))
+    expect(read.errors.size).toBe(0); expect([...read.active!]).toEqual(["ses_review-2"])
+    expect([read.sessions.get("ses_review-2")!.id, read.sessions.get(GEN)!.id]).toEqual(["ses_review-2", GEN])
+    expect(mod.nativeRows(mod.nativeTree(read, undefined, 100)).map((r) => [r.key, r.state])).toEqual([["ses_review-2", "Running"], [GEN, "Idle"]])
+    // Otherwise identical replies: a key that is no session ID makes the activity sample unreadable, and a reply for another session is no metadata.
+    const badKey = await mod.readNative([tabs], { ...reader(rows), active: async () => ({ "ses_review-2": { type: "running" as const }, msg_x: { type: "running" as const } }) })
+    expect(badKey.active).toBeNull(); expect(mod.nativeTree(badKey).map((n) => n.state.label)).toEqual(["Unknown", "Unknown"])
+    const wrong = reader(rows, ["ses_review-2"]), mismatch = { ...wrong, get: async (id: string) => id === "ses_review-2" ? s("ses_other") : wrong.get(id) }
+    const mixed = await mod.readNative([tabs], mismatch)
+    expect(mixed.errors.get("ses_review-2")).toBe("session metadata is unreadable")
+    expect(mod.nativeTree(mixed).find((n) => n.id === GEN)!.state.label).toBe("Unknown") // work it could not read is never counted as none
+  }
+  await check(build())
+  await diesByAssertionAsync(() => check(build(mutateOnce(nativeText, 'typeof id === "string" && id.startsWith("ses")', 'typeof id === "string" && /^ses_[A-Za-z0-9]+$/.test(id)'))))
+})
+
 test("missing/cyclic/invalid ancestry never promotes an unloaded parent; four mutations killed", async () => {
   const check = async (mod: typeof native) => {
     const incomplete = reader([s("ses_child", "ses_parent")])
@@ -185,7 +205,7 @@ function actionFixture(text = actionText, proc: Proc = WINDOWS) {
     bound: boundHome(), home: () => c.bound, root: 0, rootKey: () => c.root,
     stopGate: () => c.gate, setStopGate: (g: any) => { c.gate = g }, ownStreamID: undefined, service: () => ({ kind: "shared" }), serviceOutcome: () => null, setServiceOutcome: (s: string) => { c.serviceOutcome = () => s }, notes: () => new Map(), note: (...args: any[]) => notes.push(args), closeMenu() {}, touchDrafts() {}, runner() {} }
   let answer: any = { kind: "sent", seq: 1, recipients: 1, wakes: [{ reached: true, text: "woke root" }] }, launched: any = { kind: "handed-off" }
-  const f = compile(text, ["sessionItems", "participantItems", "chooseParticipant", "showActions", "showSessionDetails", "mention", "wake", "stopServer", "serverItems", "stopDetails", "interruptSession", "interruptNotice", "openWindow"], { USER, folderRefusal, nativeRows: native.nativeRows, nativeTree: native.nativeTree, rootOf: native.rootOf, validSession: native.validSession, sessionGone: native.sessionGone, ...service, ...gate, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, STOP_NOT_STOPPED, STOP_UNCONFIRMED, interruptConfirm, INTERRUPT_TOAST,
+  const f = compile(text, ["sessionItems", "participantItems", "chooseParticipant", "showActions", "showSessionDetails", "mention", "wake", "stopServer", "serverItems", "stopDetails", "interruptSession", "interruptNotice", "openWindow", "newWindowReason"], { USER, folderRefusal, nativeRows: native.nativeRows, nativeTree: native.nativeTree, rootOf: native.rootOf, validSession: native.validSession, sessionGone: native.sessionGone, ...service, ...gate, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, STOP_NOT_STOPPED, STOP_UNCONFIRMED, interruptConfirm, INTERRUPT_TOAST,
     existsSync: () => false, join, openInDefaultApp: async () => ({ ok: true }), process: proc, revOf: (h: any) => h?.rev ?? null, ...stamps, goToSession: async (_c: any, id: string) => { nav.push(id) }, fire: (fn: any) => void fn(),
     launchWindow: async (...args: any[]) => { launches.push(args); if (launched instanceof Error) throw launched; return await launched },
     copyWith: async (_clipboard: unknown, value: string) => { copied.push(value); return { ok: true } }, showToast: (_api: any, t: any) => toast.push(t), showCursorMenu: (_c: any, at: any, items: any) => menus.push({ at, items }), copyRoute: (r: any) => r,
@@ -233,7 +253,7 @@ test("the tab item says what Open does here: a new tab, the tab it has (a child'
 // fixtures follow Windows path rules, such as case-insensitive comparison, so they run on Windows only.
 test.skipIf(process.platform !== "win32")("Open in new window: second, in any window of the home (an agent's watch window too), only with the home launcher, the session's folder outside the home and a binding to the service registered in the launcher's home; a fresh proof before each launch; hand-off, failure and unknown are shown, the reason goes to Details, nothing retries; seven mutations killed by assertion", async () => {
   const launcher = { argv: ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-File", "C:\\h\\launch\\Start-Daily.ps1", "-OcHome", "C:\\h", "-Verb", "open", "-Project", "{folder}", "-OpenSession", "{session}"],
-    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false }, session = s("ses_a")
+    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false, outsideHomeOnly: true }, session = s("ses_a")
   const bound = { stateHome: "C:/h/state", file: "C:\\H\\state\\opencode\\service-local.json", pid: 7, nativeID: "native_a" }
   const inHome = { ...s("ses_a"), location: { directory: "C:\\h\\config\\opencode" } }
   const check = async (text: string) => {
@@ -249,6 +269,9 @@ test.skipIf(process.platform !== "win32")("Open in new window: second, in any wi
     expect(titles({ id: "ses_a", resolved: true, session })).toEqual(["Open in new tab", "Open in new window", "Details", "Copy session ID"])
     expect(titles({ id: "ses_a", resolved: true, session: inHome })).toEqual(["Open in new tab", "Details", "Copy session ID"]) // the launcher opens only folders outside its home
     expect(titles({ id: "ses_a", resolved: true })).toEqual(["Open in new tab", "Details", "Copy session ID"]) // no directory known
+    // Details says why the item is missing when the home sets a launcher; a folder it can open gives no line, and no launcher setting none.
+    expect(a.f.newWindowReason(a.c, inHome.location.directory)).toContain("outside the home"); expect(a.f.newWindowReason(a.c, "C:/fixture/demo")).toBeNull()
+    const launcherSet = a.c.launcher; a.c.launcher = () => "not configured"; expect(a.f.newWindowReason(a.c, inHome.location.directory)).toBeNull(); a.c.launcher = launcherSet
     expect(titles({ id: "ses_a", resolved: false, session })).toEqual(["Details", "Copy session ID"])
     expect(titles({ id: "ses_a", resolved: true, session, state: { label: "Unknown" } })).toEqual(["Details", "Open in new tab", "Open in new window", "Copy session ID"])
     const run = async () => { a.f.sessionItems(a.c, { id: "ses_a", resolved: true, session }).find((i: any) => i.id === "new-window").run(); for (let i = 0; i < 12; i++) await Promise.resolve() }
@@ -277,7 +300,7 @@ test.skipIf(process.platform !== "win32")("Open in new window: second, in any wi
 // fixtures follow Windows path rules, such as case-insensitive comparison, so they run on Windows only.
 test.skipIf(process.platform !== "win32")("Open in new window checks at the click that the service still has the session: a resolving one launches; one the service says is deleted, or one it cannot confirm, is refused with nothing started; two mutations killed by assertion", async () => {
   const launcher = { argv: ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-File", "C:\\h\\launch\\Start-Daily.ps1", "-OcHome", "C:\\h", "-Verb", "open", "-Project", "{folder}", "-OpenSession", "{session}"],
-    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false }, session = s("ses_a")
+    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false, outsideHomeOnly: true }, session = s("ses_a")
   const bound = { stateHome: "C:/h/state", file: "C:\\H\\state\\opencode\\service-local.json", pid: 7, nativeID: "native_a" }
   // The client's typed 404 (sessionGone): for this session, and the confusable one naming another session.
   const gone = (id: string) => Object.assign(new Error("session not found"), { _tag: "SessionNotFoundError", sessionID: id })
@@ -325,7 +348,7 @@ test("Participant Actions: explicit Wake/Mention only in open jobs, user exclude
 })
 test("an item, menu or dialog left open across a new root or a rebind does nothing but say it is out of date, and is never aimed at the new one; controls act once; four mutations killed by assertion", async () => {
   const launcher = { argv: ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-File", "C:\\h\\launch\\Start-Daily.ps1", "-OcHome", "C:\\h", "-Verb", "open", "-Project", "{folder}", "-OpenSession", "{session}"],
-    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false }, session = s("ses_a")
+    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false, outsideHomeOnly: true }, session = s("ses_a")
   const bound = { stateHome: "C:/h/state", file: "C:\\H\\state\\opencode\\service-local.json", pid: 7, nativeID: "native_a" }
   const by = "Builder-GPT@demo:ses_a", STALE = stamps.STALE
   const check = async (text: string) => {

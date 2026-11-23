@@ -15,8 +15,9 @@
  */
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { stripJsonc } from "../../core/config.ts"
+import { loopbackHost } from "../../core/service-location.ts"
 
 /** The three reads binding needs, injectable for tests. `real` and `read` answer null when the path is missing or unreadable. */
 export type Files = {
@@ -75,14 +76,15 @@ export type Registration = { file: string; pid: number; nativeID: string; url: s
 export const registrationFile = (base: string) => join(base, "opencode", "service-local.json")
 
 /**
- * A local service endpoint as its origin (`http://127.0.0.1:28920`), or null. The same rule Interlink applies to a
- * registration: plain HTTP on a loopback name, with no credentials, path, query or fragment.
+ * A local service endpoint as its origin (`http://127.0.0.1:28920`), or null. The rule ISC's own service client
+ * applies to a registration: plain HTTP on a loopback address (any in 127.0.0.0/8, `[::1]` or `localhost`), with no
+ * credentials, path, query or fragment.
  */
 export function loopbackOrigin(value: unknown): string | null {
   if (typeof value !== "string") return null
   let url: URL
   try { url = new URL(value) } catch { return null }
-  return url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && !url.username && !url.password && !url.search && !url.hash && url.pathname === "/"
+  return url.protocol === "http:" && loopbackHost(url.hostname) && !url.username && !url.password && !url.search && !url.hash && url.pathname === "/"
     ? url.origin : null
 }
 
@@ -256,5 +258,13 @@ export function ownedClientRefusal(client: Client, creatingDriver: string | unde
 /** This package's own ISC command line, from this module's folder (`src/tui/core`). Always the same ISC version as the window part. */
 export const ownIscCli = (here: string) => join(here, "..", "..", "cli", "isc.ts")
 
-/** Bun itself: the runtime this window runs on, by its basename. */
-export const bunOk = (exe: string) => /^bun(\.exe)?$/i.test(basename(exe))
+/**
+ * Why this window's own runtime cannot start ISC's command line or Interlink's client, or null. The console starts
+ * them with the executable running the window (`process.execPath`), whatever its file is named. That works when the
+ * window runs Bun on source files. A program built with `bun build --compile`, whose entry (`main`, Bun.main) lies in
+ * Bun's embedded file system, would start its own program again instead. Which Bun version runs is not checked here.
+ */
+export function runtimeRefusal(main: string | undefined): string | null {
+  return main && /^(?:\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(main)
+    ? "this window runs a compiled program, not Bun on source files, so it cannot start ISC's or Interlink's command line" : null
+}

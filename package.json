@@ -11,7 +11,7 @@
   "files": ["src", "schemas", "THIRD_PARTY_NOTICES"],
   "license": "MIT",
   "repository": "https://github.com/DefendTheDisabled/intersession-coordination",
-  "engines": { "bun": "1.4.4" },
+  "engines": { "bun": "^1.4.4" },
   "scripts": {
     "test": "bun test",
     "typecheck": "bun run --bun tsc --noEmit && bun run --bun tsc -p tsconfig.tui.json",

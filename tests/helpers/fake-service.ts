@@ -25,10 +25,12 @@ export const idleRow = (id: string, created: number): Row => ({ id, type: "idle"
 export const pendingRow = (id: string, session: string, fields: Row = {}): Row =>
   ({ id, sessionID: session, type: "synthetic", payload: { text: "pointer" }, delivery: "steer", time: { created: 1 }, ...fields });
 
-export function serve(options: { pid?: number; version?: string; password?: string } = {}): Service {
+/** `hostname`: the loopback address it listens on (127.0.0.1 unless a test names another). */
+export function serve(options: { pid?: number; version?: string; password?: string; hostname?: string } = {}): Service {
   const s: Service = { url: "", pid: options.pid ?? 4242, version: options.version ?? "local", ...(options.password ? { password: options.password } : {}),
     requests: [], sessions: new Map(), active: new Set(), rows: new Map(), inbox: new Map(), failing: new Set(), admit: "inbox", stop: () => {} };
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+  const hostname = options.hostname ?? "127.0.0.1";
+  const server = Bun.serve({ hostname, port: 0, async fetch(req) {
     const url = new URL(req.url), headers: Record<string, string> = {};
     req.headers.forEach((v, k) => { headers[k] = v; });
     const seen: Seen = { method: req.method, path: url.pathname, search: url.search, headers, ...(req.method === "POST" ? { body: await req.json() } : {}) };
@@ -60,7 +62,7 @@ export function serve(options: { pid?: number; version?: string; password?: stri
     }
     return json({}, 404);
   } });
-  s.url = `http://127.0.0.1:${server.port}/`; s.stop = () => server.stop(true);
+  s.url = `http://${hostname.includes(":") ? `[${hostname}]` : hostname}:${server.port}/`; s.stop = () => server.stop(true);
   services.push(s);
   return s;
 }

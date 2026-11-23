@@ -92,6 +92,16 @@ export async function openWindow(c: Console, launcher: Launcher, captured: Windo
   } catch (e) { c.note(id, String(e)); toast(c, "Failed to open new window") }
   finally { c.opening.delete(id) }
 }
+/**
+ * For Details: why Session Actions has no Open in new window for this session, when the home sets a launcher that
+ * cannot take it (its setting, or this session's folder). Nothing when no launcher is set: the item is optional.
+ */
+export function newWindowReason(c: Console, directory: string | undefined): string | null {
+  const launcher = c.launcher(), h = c.home()
+  if (typeof launcher === "string") return h && !("refused" in h) && h.settings.launcher !== undefined ? `Open in new window is not offered: ${launcher}.` : null
+  const refusal = directory ? folderRefusal(directory, launcher) : "the session's folder is not known"
+  return refusal ? `Open in new window is not offered for this session: ${refusal}.` : null
+}
 export const showSessionActions = (c: Console, node: NativeNode, at?: MenuPoint) => showActions(c, "Session Actions", sessionItems(c, node), at)
 export const runPrimary = (c: Console, node: NativeNode) => sessionItems(c, node)[0]?.run()
 const participantSession = (by: string) => { const id = by.slice(by.lastIndexOf(":") + 1); return validSession(id) ? id : null }

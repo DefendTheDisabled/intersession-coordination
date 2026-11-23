@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
-import { bundledClient, candidates, loopbackOrigin, matchRegistration, ownedClientRefusal, readHomeSettings, realFiles, regularFile, selectClient, windowEndpoint, type Files, type HomeSettings } from "../../src/tui/core/binding.ts"
+import { bundledClient, candidates, loopbackOrigin, matchRegistration, ownedClientRefusal, readHomeSettings, realFiles, regularFile, runtimeRefusal, selectClient, windowEndpoint, type Files, type HomeSettings } from "../../src/tui/core/binding.ts"
 import { run } from "../../src/tui/core/run.ts"
 import { bindHome, configOf, freshBinding, RECONNECTED, serviceTechnical, UNLISTED, type HomeBinding, type Refused } from "../../src/tui/v2/binding.ts"
 import { INTERLINK_REFUSED } from "../../src/tui/core/service-v2.ts"
@@ -42,10 +42,23 @@ describe("where the window's service may have registered", () => {
   })
 })
 
+describe("the window's own runtime", () => {
+  test("Bun running source files may start the children, whatever its executable is named; a compiled program may not", () => {
+    // The executable's file name is not consulted at all: only where the window's entry lies.
+    for (const main of ["C:\\acf\\packages\\cli\\src\\index.ts", "/home/u/acf/packages/cli/src/index.ts", Bun.main, undefined]) expect(runtimeRefusal(main)).toBeNull()
+    // Bun's embedded file system, as a compiled program reports its entry on Windows (observed with Bun 1.4.4) and on POSIX.
+    for (const main of ["B:/~BUN/root/opencode.exe", "B:\\~BUN\\root\\opencode.exe", "/$bunfs/root/opencode"]) expect(runtimeRefusal(main)).toContain("compiled program")
+  })
+})
+
 describe("the endpoint this window connects to", () => {
-  test("a local endpoint is plain HTTP on a loopback name, as its origin; anything else is none", () => {
+  test("a local endpoint is plain HTTP on a loopback address, as its origin; anything else is none", () => {
     expect(loopbackOrigin("http://127.0.0.1:28920/")).toBe(URL_A); expect(loopbackOrigin("http://localhost:4096")).toBe("http://localhost:4096"); expect(loopbackOrigin("http://[::1]:4096")).toBe("http://[::1]:4096")
-    for (const bad of ["https://127.0.0.1:1", "http://10.0.0.2:1", "http://u:p@127.0.0.1:1", "http://127.0.0.1:1/api", "http://127.0.0.1:1/?q", "not a url", 7, undefined]) expect(loopbackOrigin(bad)).toBeNull()
+    // Any address in 127.0.0.0/8 is loopback, as is IPv6 ::1 however it is written: a service configured for one is local.
+    expect(loopbackOrigin("http://127.0.0.2:4096")).toBe("http://127.0.0.2:4096"); expect(loopbackOrigin("http://127.255.255.254:1")).toBe("http://127.255.255.254:1")
+    expect(loopbackOrigin("http://[0:0:0:0:0:0:0:1]:4096")).toBe("http://[::1]:4096")
+    for (const bad of ["https://127.0.0.1:1", "http://10.0.0.2:1", "http://128.0.0.1:1", "http://126.255.255.255:1", "http://127.0.0.1.example.com:1", "http://[::2]:1", "http://0.0.0.0:1",
+      "http://u:p@127.0.0.1:1", "http://u:p@127.0.0.2:1", "http://127.0.0.1:1/api", "http://127.0.0.1:1/?q", "not a url", 7, undefined]) expect(loopbackOrigin(bad)).toBeNull()
   })
   test("attach-only: the one --server value before any --, in either spelling; two, or a remote one, refuse", () => {
     const env = { XDG_STATE_HOME: resolve("/h/state") }
@@ -104,6 +117,9 @@ describe("the home's ISC settings", () => {
     expect(readHomeSettings(home, fake({ [f]: "{ // no root\n}" }))).toMatchObject({ root: null, rootMissing: `ISC has no root in ${f}` })
     expect(readHomeSettings(home, fake({ [f]: '{ "root": "rel" }' })).rootMissing).toBe(`ISC's root in ${f} is not an absolute path`)
     expect(readHomeSettings(home, fake({ [f]: "{" })).rootMissing).toBe(`ISC's settings in ${f} are unreadable`)
+    // A byte-order mark before the settings (Notepad's UTF-8) is read like ISC itself reads it; malformed text after one is still unreadable.
+    expect(readHomeSettings(home, fake({ [f]: `\uFEFF${JSON.stringify({ root: resolve("/isc") })}` })).root).toBe(resolve("/isc"))
+    expect(readHomeSettings(home, fake({ [f]: "\uFEFF{" })).rootMissing).toBe(`ISC's settings in ${f} are unreadable`)
   })
   test("a redirected file, or one whose real path is another home's, is not read", () => {
     const planted = JSON.stringify({ root: resolve("/other/isc"), console: { interlinkV2: resolve("/other/driver.ts") } })
