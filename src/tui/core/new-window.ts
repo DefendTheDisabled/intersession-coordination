@@ -24,7 +24,7 @@ const absolute = (p: string) => /^[A-Za-z]:[\\/]/.test(p)
 /** A session ID as the host defines one (it starts with `ses`); what Windows Terminal can pass on is checked separately (passable). */
 const nativeSession = (id: string) => id.startsWith("ses")
 /**
- * The daily home's PowerShell launcher, `Start-OcV2Daily.ps1`, opens only existing project folders outside its home and refuses any
+ * ISC's developers' own daily launcher script, `Start-OcV2Daily.ps1`, opens only existing project folders outside its home and refuses any
  * other. acf-opencode's public launcher (`acf.cmd`, or its Bun-direct `launcher.ts run`) takes any existing folder, the home's own
  * included, so the rule follows the launcher the home's setting runs, not every launcher: it applies when PowerShell itself runs that
  * script as its `-File` operand, not when the name, or a `-File`, only appears among the arguments PowerShell hands to something else.
@@ -126,7 +126,7 @@ export const launcherPaths = (l: Pick<Launcher, "argv">) => l.argv.filter((a) =>
 
 /**
  * Why the launcher cannot open this session's folder, or null: the folder must pass through Windows Terminal (and cmd.exe, when the
- * launcher runs under it) intact, and the daily home's launcher also opens only folders outside its home (DAILY_LAUNCHER).
+ * launcher runs under it) intact, and the developers' daily launcher script also opens only folders outside its home (DAILY_LAUNCHER).
  */
 export function folderRefusal(directory: string, launcher: Pick<Launcher, "home" | "cmd" | "outsideHomeOnly">): string | null {
   const d = directoryArg(directory)
