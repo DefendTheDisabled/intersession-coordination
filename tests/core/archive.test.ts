@@ -646,12 +646,15 @@ describe("restore staging (CP-int-015 Part R)", () => {
   const mountable = ((): string | null => {
     if (process.platform !== "linux") return "a second filesystem is mounted only on Linux";
     if (process.getuid?.() !== 0) return "mounting a second filesystem needs root";
-    const { mkdtempSync, rmdirSync } = require("node:fs") as typeof import("node:fs");
+    const { mkdtempSync, rmdirSync, statSync } = require("node:fs") as typeof import("node:fs");
     const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
     const probe = mkdtempSync(join(tmpdir(), "isc-mount-probe-"));
+    // The probe folder is removed only once it is shown to be on its parent's filesystem again: never through a mount.
+    const onParent = () => statSync(probe).dev === statSync(tmpdir()).dev;
     const mounted = spawnSync("mount", ["-t", "tmpfs", "-o", "size=1m", "isc-mount-probe", probe]);
-    const unmounted = mounted.status === 0 ? spawnSync("umount", [probe]).status === 0 : true;
-    if (unmounted) rmdirSync(probe);
+    if (mounted.status === 0) spawnSync("umount", [probe]);
+    if (!onParent()) return `the probe mount at ${probe} could not be shown removed; it is kept: unmount it, then remove the folder`;
+    rmdirSync(probe);
     return mounted.status === 0 ? null : `mount refused: ${String(mounted.stderr).trim() || `exit ${mounted.status}`}`;
   })();
   if (mountable && process.platform === "linux") console.log(`skipping the second-filesystem restore test: ${mountable}`);
@@ -667,7 +670,9 @@ describe("restore staging (CP-int-015 Part R)", () => {
       // Until the unmount is verified, the root leaves the cleanup list, so cleanup can never delete through the mount.
       roots.splice(roots.indexOf(root), 1);
       if (spawnSync("mount", ["-t", "tmpfs", "-o", "size=64m", "isc-test-archive", archiveDir]).status !== 0) {
-        roots.push(root);
+        // A failed mount may still have left one: back on the cleanup list only when `_archive` is on the project's filesystem.
+        if ((await stat(archiveDir)).dev === (await stat(project)).dev) roots.push(root);
+        else console.error(`kept ${root}: ${archiveDir} is on another filesystem after a failed mount; unmount it, then remove the folder`);
         throw new Error("the probe mount succeeded but this one did not");
       }
       try {

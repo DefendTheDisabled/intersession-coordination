@@ -160,14 +160,15 @@ test("a state folder link moved while the registration is checked: the file is c
   const s = serve(), other = serve({ pid: 9 }), a = await home(), b = await home();
   await register(s, join(a, "opencode", "service-local.json")); add(s, "ses_b");
   await register(other, join(b, "opencode", "service-local.json")); add(other, "ses_b");
-  // Never created: these operations stand for a link that leads to A until something is examined through it, then to B.
+  // Never created: these operations stand for a link that leads to A until it is first resolved or examined, then to B.
+  // So any read or check through the link after its folder is resolved would reach B.
   const alias = join(await home(), "state-link");
   const { realpath, lstat } = await import("node:fs/promises");
   let target = a;
   const through = (p: string) => { const r = relative(alias, resolve(p)); return r === "" || (!r.startsWith("..") && !isAbsolute(r)) ? join(target, r) : null; };
   const files: HostFiles = {
     readFile: (p) => readFile(through(p) ?? p, "utf8"),
-    realpath: async (p) => realpath(through(p) ?? p),
+    realpath: async (p) => { const t = through(p), real = await realpath(t ?? p); if (t) target = b; return real; },
     lstat: async (p) => { const t = through(p), info = await lstat(t ?? p); if (t) target = b; return info; },
   };
   const r = await createHost({ XDG_STATE_HOME: alias }, { files }).chain("ses_b", call());
