@@ -19,7 +19,7 @@ import { chooseParticipant, openPlan, showParticipantActions } from "./actions.t
 import { atRoot, clicked, colors, EMPTY_BORDER, fire, JobId, jobDir, keyText, Lines, nativeScroll, navigate, onRootChange, Page, PLACE, RE_JOB, ROUTES, showToast, SPLIT_BORDER, type Console, type Draft, type HeaderSpec } from "./shared.tsx"
 
 export function JobRoute(props: { c: Console; params?: Record<string, unknown> }) {
-  // ff09 reconciles data in place on same-name navigation. Key by the values we read, not the data object.
+  // The acf-opencode host reconciles data in place on same-name navigation. Key by the values we read, not the data object.
   // The copy is no snapshot: Solid compiles a dynamic prop to a getter, so it is re-made from the CURRENT data on every read. Core hands the page the route's
   // reconciled store proxy, so a return-route-only change reaches it without a remount. tests/v2-tabs.test.ts runs these wrappers behind the host's own PluginRoute.
   // Remounted for another job, the archive flag, or a new ISC root (rootKey): a page shows one root's files.

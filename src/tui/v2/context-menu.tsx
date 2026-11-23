@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-/** Native ff09 TabContextMenu pattern: terminal coordinates through a root Portal, never sidebar-clipped. */
+/** Native TabContextMenu pattern: terminal coordinates through a root Portal, never sidebar-clipped. */
 // Adapted from OpenCode's TabContextMenu, packages/tui/src/component/session-tabs.tsx; see THIRD_PARTY_NOTICES.
 import { BoxRenderable, type ScrollBoxRenderable } from "@opentui/core"
 import { Portal, useTerminalDimensions } from "@opentui/solid"
@@ -34,7 +34,7 @@ function CursorMenu(props: { c: Console; menu: Menu; close: () => void }) {
     if (scroll) { if (i < scroll.scrollTop) scroll.scrollTo(i); else if (i >= scroll.scrollTop + scroll.height) scroll.scrollTo(i - scroll.height + 1) }
   }
   // Native TabContextMenu owns the window's menu mode, not a focused-renderable target scope.
-  // A Portal's focus target did not make its keys reachable on the native ff09 walk.
+  // A Portal's focus target did not make its keys reachable when walked against the acf-opencode host.
   onCleanup(api.keymap.mode.push("menu"))
   api.keymap.layer(() => ({ mode: "menu", commands: [
     { id: "dialog.select.prev", title: "Previous action", run: () => move(-1) },

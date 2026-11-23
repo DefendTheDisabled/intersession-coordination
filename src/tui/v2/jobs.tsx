@@ -94,7 +94,7 @@ export function JobsDialog(props: { c: Console }) {
   ] }))
   onMount(() => { if (input && !input.isDestroyed) input.focus() })
   const notices = () => jobsNotices(c.jobs(), archived(), archUpdate())
-  // Native DialogSelect caps its actual rows, not a full-height empty viewport (ff09 dialog-select.tsx:280).
+  // Native DialogSelect caps its actual rows, not a full-height empty viewport (OpenCode's dialog-select.tsx).
   const listHeight = createMemo(() => {
     const list = filtered()
     let rows = list.length
