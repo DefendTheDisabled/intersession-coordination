@@ -138,6 +138,8 @@ describe("the route the user can run himself", () => {
       { ...viewer, OPENCODE_INTERLINK_V2_SCRATCH_ROOT: "/tmp/scratch" }, { ...viewer, OPENCODE_INTERLINK_V2_STATE_ROOT: "relative" }, {}])
       expect(routeInputs(service, base, env, "/b")).toEqual({ bun: "/b", scratchRoot: "/home/fixture", controlRoot: null })
     expect(routeInputs(service, null, viewer, "/b").controlRoot).toBeNull() // an unbound window proves no state home
+    // On POSIX a backslash is part of a folder's name, so it never ends the home's own name early.
+    if (process.platform !== "win32") expect(routeInputs({ ...service, home: "/home/fixture/test\\home" }, null, {}, "/b").scratchRoot).toBe("/home/fixture")
   })
   test("after an unconfirmed stop: only what is unknown, the read-only check and the owner; never a retire command", () => {
     const lines = unknownStopRoute(service, inputs)

@@ -18,6 +18,7 @@
  */
 import { spawn } from "node:child_process"
 import { dirname, isAbsolute } from "node:path"
+import { realFiles, settingsForChild, type Files, type ProvedSettings } from "./binding.ts"
 
 export type RunConfig = {
   /** Absolute Bun executable. Never `bun x`. */
@@ -30,6 +31,11 @@ export type RunConfig = {
   iscRootMissing?: string
   /** The bound home's `config` folder: an ISC child's `XDG_CONFIG_HOME`, so it reads the service's own `isc.jsonc`. */
   iscConfigHome?: string
+  /**
+   * The settings file the root came from, as the window read it. Each ISC child is started only after it is checked
+   * again (binding.ts settingsForChild), and is then given that check's `XDG_CONFIG_HOME` instead of `iscConfigHome`.
+   */
+  iscSettings?: ProvedSettings
   /** Interlink's command-line client, for the selected-service reads, Interrupt and owned-home retirement. */
   interlinkV2?: string
   /** The client's `bunfig.toml`, passed as ONE `--config=<path>` argument (split, Bun 1.4.4 exits 0 without running). */
@@ -261,7 +267,7 @@ export type Spawner = typeof spawn
 export function run(
   request: unknown,
   config: RunConfig,
-  options: { signal?: AbortSignal; env?: Record<string, string | undefined>; spawner?: Spawner; timeoutMs?: number; onStdout?: (soFar: string) => void; wake?: WakeService } = {},
+  options: { signal?: AbortSignal; env?: Record<string, string | undefined>; spawner?: Spawner; timeoutMs?: number; onStdout?: (soFar: string) => void; wake?: WakeService; files?: Files } = {},
 ): Promise<RunResult> {
   const started = Date.now()
   const fail = (error: string, extra: Partial<RunResult> = {}): RunResult =>
@@ -270,6 +276,13 @@ export function run(
   if (!built.ok) return Promise.resolve(fail(`refused: ${built.reason}`))
   if (options.wake !== undefined && (!absolute(options.wake.serviceFile) || !Number.isSafeInteger(options.wake.hostPid) || options.wake.hostPid <= 0)) return Promise.resolve(fail("refused: invalid wake service"))
   if (options.signal?.aborted) return Promise.resolve(fail("aborted before start", { aborted: true }))
+  // An ISC child reads its settings itself: only after the file the root came from still checks out, through the folder that check names.
+  let effective = config
+  if ((request as ReadRequest).tool === "isc" && config.iscSettings) {
+    const checked = settingsForChild(config.iscSettings, options.files ?? realFiles)
+    if ("refused" in checked) return Promise.resolve(fail(`refused: ${checked.refused}`))
+    effective = { ...config, iscConfigHome: checked.configHome }
+  }
   const { script, args, timeoutMs, runtime } = built.template
   const effect = (request as ReadRequest).tool === "interlink-v2" && ["retire", "interrupt"].includes((request as ReadRequest).op)
   return new Promise((resolve) => {
@@ -277,7 +290,7 @@ export function run(
     try {
       child = (options.spawner ?? spawn)(config.bun, [...runtime, script, ...args], {
         cwd: dirname(script),
-        env: childEnvironment(request as ReadRequest, config, options.env ?? process.env, options.wake),
+        env: childEnvironment(request as ReadRequest, effective, options.env ?? process.env, options.wake),
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
         shell: false,

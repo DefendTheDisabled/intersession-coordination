@@ -11,13 +11,14 @@
  * namespace, as it does for OpenCode itself.
  *
  * Settings: acf-opencode's server info reports the service's own config folder (`experimental.paths.config`), so the
- * window reads ISC's settings there, in any layout, from the server it has proved. An older acf-opencode reports none;
- * then the settings beside the registration's state folder are read (`<home>/config` beside `<home>/state`), only
- * when no link on the registration's path could put them in another home.
+ * window reads ISC's settings there, wherever that folder is, from the server it has proved. An older acf-opencode
+ * reports none; then the settings beside the registration's state folder are read (`<home>/config` beside
+ * `<home>/state`), only when no link on the registration's path could put them in another home. Each ISC command the
+ * console runs checks the settings file again first (settingsForChild).
  */
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { stripJsonc } from "../../core/config.ts"
 import { loopbackHost } from "../../core/service-location.ts"
 
@@ -38,12 +39,13 @@ export const realFiles: Files = {
   read: (path) => { try { return readFileSync(path, "utf8") } catch { return null } },
 }
 
-const norm = (p: string, platform = process.platform) => { const r = resolve(p).replace(/[\\/]+$/, ""); return platform === "win32" ? r.toLowerCase() : r }
+// resolve() already drops a trailing separator; on POSIX a backslash is part of a name, never a separator.
+const norm = (p: string, platform = process.platform) => { const r = resolve(p); return platform === "win32" ? r.toLowerCase() : r }
 export const samePath = (a: string, b: string, platform = process.platform) => norm(a, platform) === norm(b, platform)
-/** True when `p` is `dir` or inside it. */
+/** True when `p` is `dir` or inside it, by whole path components: `<dir>/..settings` is inside, `<dir>/../x` is not. */
 export const within = (p: string, dir: string, platform = process.platform) => {
   const rel = relative(norm(dir, platform), norm(p, platform))
-  return rel === "" || (!!rel && !rel.startsWith("..") && !isAbsolute(rel))
+  return rel === "" || (!isAbsolute(rel) && rel.split(sep)[0] !== "..")
 }
 
 /** A regular file that is not a link and whose real path is its own: no redirected folder on the way either. */
@@ -79,7 +81,7 @@ export function ownFile(path: string, files: Files): string | null {
  * the jobs it shows, so a file outside, which could be another home's, is never read. The caller reads the real path
  * returned, never the original name again, which a rename could point elsewhere meanwhile.
  */
-function settingsTarget(file: string, scope: string, files: Files): { real: string } | { refused: string } {
+export function settingsTarget(file: string, scope: string, files: Files): { real: string } | { refused: string } {
   if (files.kind(file) === "unreadable") return { refused: `${file} could not be examined` }
   const real = files.real(file), realScope = files.real(scope)
   if (real === null) return { refused: `${file} could not be resolved` }
@@ -193,6 +195,10 @@ export type HomeSettings = {
   client: ClientSetting
   /** One reason per invalid `console` value; each hides only its own feature. */
   problems: string[]
+  /** The file read, by real path, and the folder it had to be inside: what each ISC command checks again (settingsForChild). */
+  real?: string; scope?: string
+  /** Why the settings were not read (changed, unreadable, or not shown to be this service's). Absent when read or missing. */
+  unread?: string
 }
 export const settingsFile = (home: string) => join(home, "config", "opencode", "isc.jsonc")
 
@@ -205,23 +211,67 @@ export type SettingsLocation = { file: string; scope: string; configHome: string
 export const siblingSettings = (home: string): SettingsLocation => ({ file: settingsFile(home), scope: home, configHome: join(home, "config"),
   missing: `no ISC settings at ${settingsFile(home)}, the config folder beside this service's state folder; a home whose config and state are not side by side shows no jobs with this acf-opencode` })
 
+const named = (path: string, name: string) => process.platform === "win32" ? basename(path).toLowerCase() === name : basename(path) === name
+
 /**
  * Where this service's settings are. The config folder the proved server reports (`opencode` under the service's
- * `XDG_CONFIG_HOME`), when it reports one; otherwise the folder beside the registration's state folder, but only when
- * the registration's path has no link on it: through a link, the folder beside it can be another home's.
+ * `XDG_CONFIG_HOME`), when it reports its folders; otherwise the folder beside the registration's state folder, but only
+ * when the registration's path has no link on it: through a link, the folder beside it can be another home's. A report
+ * without a usable config folder refuses rather than falling back to that guess.
+ *
+ * A link at the settings file may lead to another file inside the folder the settings are bounded by: the home holding
+ * the reported config and state folders side by side, when the registration this window matched is in that state
+ * folder; otherwise the reported config folder's parent. Only the proved server's report decides that, never where a
+ * link to its state folder sits.
  */
 export function settingsLocation(registration: Pick<Registration, "file" | "home">, reported: unknown, files: Files): SettingsLocation | { refused: string } {
-  const config = reported && typeof reported === "object" && !Array.isArray(reported) ? (reported as { config?: unknown }).config : undefined
-  if (typeof config === "string" && isAbsolute(config)) {
-    const file = join(config, "isc.jsonc"), configHome = dirname(resolve(config))
-    return { file, scope: configHome, configHome, missing: `no ISC settings at ${file}, in the config folder this service reports` }
+  if (reported !== undefined) {
+    const paths = reported && typeof reported === "object" && !Array.isArray(reported) ? reported as { config?: unknown; state?: unknown } : null
+    const config = paths?.config
+    if (typeof config !== "string" || !isAbsolute(config)) return { refused: "this service reports its folders, but not an absolute config folder, so where its settings are is unknown" }
+    // ISC's command line finds its settings as <XDG_CONFIG_HOME>/opencode/isc.jsonc, so another folder name could not be given to it.
+    if (!named(config, "opencode")) return { refused: `this service reports its config folder as ${config}, which is not an opencode folder, so ISC's command line could not be given it` }
+    const folder = resolve(config), file = join(folder, "isc.jsonc"), configHome = dirname(folder)
+    return { file, scope: sharedHome(folder, paths!.state, registration, files) ?? configHome, configHome, missing: `no ISC settings at ${file}, in the config folder this service reports` }
   }
   if (regularFile(registration.file, files)) return { refused: `${registration.file} is reached through a link, and this acf-opencode does not report where its service's settings are, so the settings beside it cannot be shown to be this service's` }
   return siblingSettings(registration.home)
 }
 
+/**
+ * The home holding the config and state folders the service reports side by side (`<home>/config/opencode` and
+ * `<home>/state/opencode`), when the registration this window matched is physically in that state folder; else null.
+ */
+function sharedHome(config: string, state: unknown, registration: Pick<Registration, "file">, files: Files): string | null {
+  if (typeof state !== "string" || !isAbsolute(state)) return null
+  const home = dirname(dirname(config))
+  if (!samePath(home, dirname(dirname(resolve(state))))) return null
+  const reported = files.real(state), registered = files.real(dirname(registration.file))
+  return reported !== null && registered !== null && samePath(reported, registered) ? home : null
+}
+
 /** Settings that were not read, with the reason: no root, and a client selection that is unknown, never absent. */
-export const unreadSettings = (file: string, reason: string): HomeSettings => ({ file, root: null, rootMissing: reason, launcher: undefined, client: { kind: "unknown", reason }, problems: [] })
+export const unreadSettings = (file: string, reason: string): HomeSettings => ({ file, root: null, rootMissing: reason, launcher: undefined, client: { kind: "unknown", reason }, problems: [], unread: reason })
+
+/** The settings an ISC command is given: the file the window read, its real path then, and the folder it had to be inside. */
+export type ProvedSettings = { file: string; real: string; scope: string }
+/**
+ * Checks the window's settings again just before an ISC command runs, and gives the `XDG_CONFIG_HOME` it reads them
+ * through. The command opens `<XDG_CONFIG_HOME>/opencode/isc.jsonc` itself, so the file must still lead, inside its
+ * folder, to the same real file the window read: a file edited in place still does; one now leading to another file
+ * refuses until the console reads its settings again. Where that real file is itself `<folder>/opencode/isc.jsonc`,
+ * the command is given `<folder>`, its physical path, so no link on the way is followed again; a settings file that
+ * is a link to another file in the home is followed through the link just checked. A change between this check and
+ * the command's own read is not detected.
+ */
+export function settingsForChild(proved: ProvedSettings, files: Files): { configHome: string } | { refused: string } {
+  const configHome = dirname(dirname(proved.file))
+  if (!named(proved.file, "isc.jsonc") || !named(dirname(proved.file), "opencode")) return { refused: `ISC's command line cannot be given ${proved.file}` }
+  const now = settingsTarget(proved.file, proved.scope, files)
+  if ("refused" in now) return { refused: `ISC's settings are not read: ${now.refused}` }
+  if (!samePath(now.real, proved.real)) return { refused: `${proved.file} now leads to another file than the one this window read; the console reads its settings again when this window next binds` }
+  return named(now.real, "isc.jsonc") && named(dirname(now.real), "opencode") ? { configHome: dirname(dirname(now.real)) } : { configHome }
+}
 
 /** The home's `isc.jsonc`: `root` and the optional `console` key. The window part never writes it. */
 export function readHomeSettings(home: string, files: Files, where: SettingsLocation = siblingSettings(home)): HomeSettings {
@@ -229,7 +279,7 @@ export function readHomeSettings(home: string, files: Files, where: SettingsLoca
   const out: HomeSettings = { file, root: null, rootMissing: `ISC has no root in ${file}`, launcher: undefined, client: { kind: "absent" }, problems: [] }
   // No settings file: nothing is selected.
   if (files.kind(file) === null) return { ...out, rootMissing: where.missing }
-  const unread = (reason: string) => { out.rootMissing = reason; out.client = { kind: "unknown", reason }; return out }
+  const unread = (reason: string) => { out.rootMissing = reason; out.client = { kind: "unknown", reason }; out.unread = reason; return out }
   const target = settingsTarget(file, where.scope, files)
   if ("refused" in target) return unread(`ISC's settings are not read: ${target.refused}`)
   const text = files.read(target.real)
@@ -237,6 +287,7 @@ export function readHomeSettings(home: string, files: Files, where: SettingsLoca
   let v: unknown
   try { v = JSON.parse(stripJsonc(text)) } catch { return unread(`ISC's settings in ${file} are unreadable`) }
   if (!v || typeof v !== "object" || Array.isArray(v)) return unread(`ISC's settings in ${file} are unreadable`)
+  out.real = target.real; out.scope = where.scope
   const s = v as Record<string, unknown>
   if ("root" in s) {
     if (typeof s.root === "string" && s.root && isAbsolute(s.root)) { out.root = resolve(s.root); out.rootMissing = null }

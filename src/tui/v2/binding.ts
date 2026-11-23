@@ -84,9 +84,11 @@ export function configOf(home: Bound | null, base: Pick<RunConfig, "bun" | "iscC
   if (!home) return { ...base, iscRootMissing: "this window is not bound to its service's home yet" }
   if ("refused" in home) return { ...base, iscRootMissing: home.refused }
   const client = home.client
+  const s = home.settings
   return {
     ...base, iscConfigHome: home.configHome,
-    ...(home.settings.root ? { iscRoot: home.settings.root } : { iscRootMissing: home.settings.rootMissing ?? "ISC has no root" }),
+    // The root and the settings file it came from, which each ISC command checks again before it runs.
+    ...(s.root ? { iscRoot: s.root, ...(s.real && s.scope ? { iscSettings: { file: s.file, real: s.real, scope: s.scope } } : {}) } : { iscRootMissing: s.rootMissing ?? "ISC has no root" }),
     ...(client ? { interlinkV2: client.driver, ...(client.config ? { interlinkV2Config: client.config } : {}), ...(client.legacy ? { interlinkV2Legacy: true } : {}) } : {}),
   }
 }

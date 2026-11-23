@@ -63,10 +63,11 @@ export type RouteInputs = { bun: string; scratchRoot: string; controlRoot: strin
 /**
  * The roots for this service, from evidence about it alone, never from defaults or from whatever this window's
  * environment happens to hold. The scratch root is the owned home's own folder: Interlink keeps each home it owns
- * directly inside its scratch root and refuses a stop under any other. The control root is known only when Interlink
- * opened this window as a viewer of this service: its viewer hint names this window's own state home, and the roots
- * beside it are the ones it recorded for that service. Otherwise the command names no control root, and the route
- * says to run it where the service was created.
+ * directly inside its scratch root and refuses a stop under any other. The control root is known only when this window
+ * carries Interlink's viewer hint for this service (its viewer and its attach command supply one): the hint names this
+ * window's own state home, and the roots beside it are the ones it recorded for that service. Otherwise the command
+ * names no control root, and the route says to run it where the service was created; a different control root there
+ * makes Interlink refuse rather than act on another service.
  */
 export function routeInputs(service: OwnedService, stateBase: string | null, env: Readonly<Record<string, string | undefined>>, bun: string): RouteInputs {
   const scratchRoot = dirname(service.home)

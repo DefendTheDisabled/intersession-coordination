@@ -855,9 +855,30 @@ test("rebinding: the latest bind started wins; a reconnect to the same registrat
     expect(twice.c.starts).toBe(2); expect(twice.c.resets).toBe(0); expect(twice.c.roots).toEqual(["/rA"]) // two refusals in a row: one recovery
   }
   await check(rebindCode)
-  for (const [from, to] of [["if (seq !== c.bindSeq) return", "if (false) return"], ["...(sameRegistration ? { settings:", "...(false ? { settings:"],
+  for (const [from, to] of [["if (seq !== c.bindSeq) return", "if (false) return"], ["...(sameRegistration && !withheld ? { settings:", "...(false ? { settings:"],
     ["if (act) c.resetRoot()", ""], ['if ("refused" in published) return', 'if ("refused" in published) { c.activation = null; return }'],
     ["else c.startRoot()", ""], ["if (act) c.resetRoot()\n    else c.startRoot()", "c.startRoot()"], ["} else if (recovering) {", "} else if (false) {"]] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
+})
+test("the same registration with settings that could not be read this time: no root, so no ISC command runs, but the root and its pages wait for the next bind that reads them; three mutations killed", async () => {
+  const unread = (key: string) => reg(key, null, { settings: { root: null, rootMissing: "ISC's settings are not read: x is not inside the home", launcher: "L1", unread: "ISC's settings are not read: x is not inside the home" } })
+  const check = async (text: string) => {
+    const x = presenceFixture(text); await x.bindTo(reg("A", "/rA"))
+    await x.bindTo(unread("A"))
+    // Withheld: the binding carries no root and the reason, while nothing of the root is dropped.
+    expect(x.c.home()).toMatchObject({ key: "A", rev: 2, settings: { root: null, rootMissing: "ISC's settings are not read: x is not inside the home" } })
+    expect(x.c.roots).toEqual(["/rA"]); expect(x.c.resets).toBe(0); expect(x.c.activation).toMatchObject({ key: "A", root: "/rA" })
+    // Read again: the same root returns, and its pages, which had no root meanwhile, read again.
+    await x.bindTo(reg("A", "/edited"))
+    expect(x.c.home()).toMatchObject({ key: "A", rev: 3, settings: { root: "/rA" } }); expect(x.c.roots).toEqual(["/rA"]); expect(x.c.resets).toBe(0); expect(x.c.starts).toBe(2)
+    // Contrast: settings read again with an edited root keep the bound root, as before.
+    const read = presenceFixture(text); await read.bindTo(reg("A", "/rA")); await read.bindTo(reg("A", "/edited"))
+    expect(read.c.home().settings.root).toBe("/rA"); expect(read.c.starts).toBe(1)
+  }
+  await check(rebindCode)
+  for (const [from, to] of [["sameRegistration && !withheld ? { settings:", "sameRegistration ? { settings:"],
+    ["if (withheld) { if (options.refresh !== false) c.refreshService?.(); return }", ""],
+    ['recovering = !!previous && ("refused" in previous || !!previous.settings.unread)', 'recovering = !!previous && "refused" in previous']] as const)
     await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
 })
 test("a classification or sample a rebind spanned is never kept; Windows keeps no sample; three mutations killed", async () => {

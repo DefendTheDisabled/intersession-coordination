@@ -67,7 +67,9 @@ export function usePresence(c: Console, inspect?: string) {
  *
  * What a new revision keeps: the ISC root, for the same registration, including across refused binds in between. A
  * root is read when its registration is first bound and changes only with a new registration, never by editing
- * `isc.jsonc` while the service runs.
+ * `isc.jsonc` while the service runs. A bind of the same registration whose settings could not be read (changed,
+ * unreadable, or no longer shown to be this service's) withholds the root: no ISC command runs, with that reason, but
+ * the root, its pages and drafts are kept for the next bind that reads the settings again.
  * What it does not: the console settings (launcher and Interlink client), which are adopted from each bind,
  * including a reconnect to the same registration, and the service classification and every Stop server sample,
  * which belong to one binding and are read again. A stop whose outcome is unknown stays unknown for its generation.
@@ -81,13 +83,17 @@ export async function rebind(c: Console, signal?: AbortSignal, options: { refres
   // The root last bound (c.activation) outlives a refused bind: a transient refusal neither drops the old root's
   // pages and drafts nor lets the same registration come back with a root edited in the meantime.
   const act = c.activation, sameRegistration = !!act && !("refused" in next) && act.key === next.key
-  const previous = c.home(), recovering = !!previous && "refused" in previous
+  // Unread settings for the same registration: the published binding has no root, so nothing runs on a proof that failed.
+  const withheld = sameRegistration && !("refused" in next) && !!next.settings.unread
+  const previous = c.home(), recovering = !!previous && ("refused" in previous || !!previous.settings.unread)
   const published: Bound = "refused" in next ? { ...next, rev: seq }
-    : { ...next, rev: seq, ...(sameRegistration ? { settings: { ...next.settings, root: act!.root, rootMissing: act!.rootMissing } } : {}) }
+    : { ...next, rev: seq, ...(sameRegistration && !withheld ? { settings: { ...next.settings, root: act!.root, rootMissing: act!.rootMissing } } : {}) }
   c.setStopGate(null); c.setBinding(null); c.setService({ kind: "unknown", reason: "not read" }); c.setServiceOutcome(null)
   c.setHome(published)
   // A refused bind triggers no read, so a refusal cannot start a loop.
   if ("refused" in published) return
+  // The activation, and with it the root's pages and drafts, waits for a bind that reads the settings again.
+  if (withheld) { if (options.refresh !== false) c.refreshService?.(); return }
   c.activation = { key: published.key, root: published.settings.root, rootMissing: published.settings.rootMissing }
   const oldRoot = act?.root ?? null, newRoot = published.settings.root
   if (!act || (oldRoot !== newRoot && !(oldRoot && newRoot && samePath(oldRoot, newRoot)))) {

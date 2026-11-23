@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
-import { bundledClient, candidates, loopbackOrigin, matchRegistration, ownedClientRefusal, ownFile, readHomeSettings, realFiles, regularFile, runtimeRefusal, selectClient, windowEndpoint, type Files, type HomeSettings } from "../../src/tui/core/binding.ts"
+import { bundledClient, candidates, loopbackOrigin, matchRegistration, ownedClientRefusal, ownFile, readHomeSettings, realFiles, regularFile, runtimeRefusal, samePath, selectClient, settingsForChild, settingsLocation, windowEndpoint, within, type Files, type HomeSettings } from "../../src/tui/core/binding.ts"
 import { run } from "../../src/tui/core/run.ts"
 import { bindHome, configOf, freshBinding, RECONNECTED, serviceTechnical, UNLISTED, type HomeBinding, type Refused } from "../../src/tui/v2/binding.ts"
 import { INTERLINK_REFUSED } from "../../src/tui/core/service-v2.ts"
@@ -181,6 +181,57 @@ describe("the home's ISC settings", () => {
     const files: Files = { ...fake({ [f]: own, [kept]: own }, { moved: { [f]: kept } }), read: (p) => resolve(p) === resolve(f) ? swapped : resolve(p) === resolve(kept) ? own : null }
     expect(readHomeSettings(home, files).root).toBe(resolve("/isc"))
   })
+  test("containment is by whole path components: an in-home folder named ..settings is inside, a step out is not; on POSIX a trailing backslash is part of a name", () => {
+    const h = resolve("/h")
+    expect(within(join(h, "..settings", "isc.jsonc"), h)).toBe(true)
+    expect(within(join(h, "..", "x", "isc.jsonc"), h)).toBe(false)
+    expect(within(h, h)).toBe(true)
+    const kept = join(h, "..settings", "isc.jsonc"), own = JSON.stringify({ root: resolve("/isc") })
+    expect(readHomeSettings(home, fake({ [f]: own, [kept]: own }, { moved: { [f]: kept } })).root).toBe(resolve("/isc"))
+    if (process.platform !== "win32") {
+      expect(samePath("/x/h\\", "/x/h")).toBe(false)
+      expect(within("/x/h\\/isc.jsonc", "/x/h")).toBe(false)
+    }
+  })
+  test("with the folders the server reports, a settings link may stay inside the home that holds its config and state side by side, when the matched registration is in that state folder; otherwise inside the config folder's parent", () => {
+    const H = resolve("/sh"), config = join(H, "config", "opencode"), state = join(H, "state", "opencode"), regFile = join(state, "service-local.json")
+    const F = join(config, "isc.jsonc"), kept = join(H, "settings", "isc.jsonc"), outside = resolve("/o/isc.jsonc"), own = JSON.stringify({ root: resolve("/isc") })
+    const read = (files: Files, registration = { file: regFile, home: dirname(dirname(state)) }) => {
+      const where = settingsLocation(registration, { config, state, configDirs: [] }, files)
+      if ("refused" in where) throw new Error(where.refused)
+      return readHomeSettings(registration.home, files, where)
+    }
+    expect(read(fake({ [regFile]: "{}", [F]: own })).root).toBe(resolve("/isc")) // the file itself
+    expect(read(fake({ [regFile]: "{}", [F]: own, [kept]: own }, { moved: { [F]: kept } })).root).toBe(resolve("/isc")) // a link inside that home
+    const out = read(fake({ [regFile]: "{}", [F]: own, [outside]: own }, { moved: { [F]: outside } }))
+    expect(out.root).toBeNull(); expect(out.rootMissing).toContain("is not inside the home") // a link out of it
+    // The window's registration reached through a link: a link to this home's state folder keeps that home; one to elsewhere does not.
+    const viaLink = { file: resolve("/w/state/opencode/service-local.json"), home: resolve("/w") }
+    expect(read(fake({ [regFile]: "{}", [F]: own, [kept]: own }, { moved: { [F]: kept, [dirname(viaLink.file)]: state } }), viaLink).root).toBe(resolve("/isc"))
+    const elsewhere = read(fake({ [regFile]: "{}", [F]: own, [kept]: own, [resolve("/x/state/opencode/r")]: "" }, { moved: { [F]: kept, [dirname(viaLink.file)]: resolve("/x/state/opencode") } }), viaLink)
+    expect(elsewhere.root).toBeNull(); expect(elsewhere.rootMissing).toContain("is not inside the home")
+    // Default XDG folders are not side by side: a link stays inside ~/.config.
+    const U = resolve("/u"), uConfig = join(U, ".config", "opencode"), uState = join(U, ".local", "state", "opencode"), uReg = join(uState, "service-local.json"), uF = join(uConfig, "isc.jsonc")
+    const user = (target: string) => { const files = fake({ [uReg]: "{}", [uF]: own, [target]: own }, { moved: { [uF]: target } }); const where = settingsLocation({ file: uReg, home: join(U, ".local") }, { config: uConfig, state: uState }, files); return readHomeSettings(U, files, where as never) }
+    expect(user(join(U, ".config", "isc-settings", "isc.jsonc")).root).toBe(resolve("/isc"))
+    expect(user(join(U, "settings", "isc.jsonc")).rootMissing).toContain("is not inside the home")
+  })
+  test("a server that reports its folders without a usable config folder is refused, never guessed beside the state folder; without the report, the old rule", () => {
+    const regFile = resolve("/r/state/opencode/service-local.json"), files = fake({ [regFile]: "{}" }), registration = { file: regFile, home: resolve("/r") }
+    for (const reported of [null, {}, { config: "relative/opencode" }, { config: 7 }, [resolve("/r/config/opencode")]])
+      expect(settingsLocation(registration, reported, files)).toEqual({ refused: "this service reports its folders, but not an absolute config folder, so where its settings are is unknown" })
+    expect(settingsLocation(registration, { config: resolve("/r/cfg") }, files)).toEqual({ refused: `this service reports its config folder as ${resolve("/r/cfg")}, which is not an opencode folder, so ISC's command line could not be given it` })
+    expect(settingsLocation(registration, undefined, files)).toMatchObject({ file: join(resolve("/r"), "config", "opencode", "isc.jsonc"), scope: resolve("/r") })
+    expect(settingsLocation(registration, { config: resolve("/r/config/opencode") }, files)).toMatchObject({ file: join(resolve("/r"), "config", "opencode", "isc.jsonc"), scope: join(resolve("/r"), "config") })
+  })
+  test("each ISC command's settings check: the same real file runs, through its physical folder or the in-home link just checked; a link now leading to another file, or out of the home, does not", () => {
+    const H = resolve(home), F = join(H, "config", "opencode", "isc.jsonc"), kept = join(H, "settings", "isc.jsonc"), other = join(H, "settings2", "isc.jsonc"), own = "{}"
+    expect(settingsForChild({ file: F, real: F, scope: H }, fake({ [F]: own }))).toEqual({ configHome: join(H, "config") })
+    expect(settingsForChild({ file: F, real: kept, scope: H }, fake({ [F]: own, [kept]: own }, { moved: { [F]: kept } }))).toEqual({ configHome: join(H, "config") })
+    expect(settingsForChild({ file: F, real: kept, scope: H }, fake({ [F]: own, [other]: own }, { moved: { [F]: other } }))).toEqual({ refused: `${F} now leads to another file than the one this window read; the console reads its settings again when this window next binds` })
+    expect((settingsForChild({ file: F, real: F, scope: H }, fake({ [F]: own, "/o/isc.jsonc": own }, { moved: { [F]: "/o/isc.jsonc" } })) as { refused: string }).refused).toContain("is not inside the home")
+    expect(settingsForChild({ file: join(H, "config", "other", "isc.jsonc"), real: F, scope: H }, fake({ [F]: own }))).toEqual({ refused: `ISC's command line cannot be given ${join(H, "config", "other", "isc.jsonc")}` })
+  })
   test("realFiles: only a path that does not exist is missing", () => {
     const d = dir("kinds"), file = write(join(d, "f.txt"), "x")
     expect(realFiles.kind(join(d, "none.txt"))).toBeNull(); expect(realFiles.kind(join(file, "below"))).toBeNull() // ENOENT, ENOTDIR
@@ -295,9 +346,33 @@ describe("binding, in order", () => {
     expect(shown.settings).toMatchObject({ root: resolve(tmp, "user-root"), rootMissing: null })
     const older = await bindHome(api(4242), undefined, { files: realFiles, env, argv: PLAIN }) as HomeBinding
     expect(older.settings.root).toBeNull(); expect(older.settings.rootMissing).toContain("the config folder beside this service's state folder")
-    // The same reported folder in an answer from a server whose stream list does not hold this window's stream: refused, unread.
+    // The same PID and reported folder from a window with its own-stream read: its own stream listed binds and reads them;
+    // another service's stream list refuses, unread. Only the list differs.
+    const ownStream = spied(), mine = await bindHome(reporting(4242, config, [EVS_A]), undefined, { files: ownStream.f, env, argv: PLAIN, ownID: () => EVS_A }) as HomeBinding
+    expect(mine.settings.root).toBe(resolve(tmp, "user-root")); expect(ownStream.reads).toContain(resolve(own))
     const spy = spied(), r = await bindHome(reporting(4242, config, [EVS_B]), undefined, { files: spy.f, env, argv: PLAIN, ownID: () => EVS_A })
     expect("refused" in r && r.refused).toContain("this window reconnected to a different service"); expect(spy.reads).not.toContain(resolve(own))
+  })
+  test("each ISC command checks the bound settings first: the same file edited in place runs, given its physical config folder; the settings folder swapped for another home's starts nothing", async () => {
+    const x = home({ settings: { root: resolve(tmp, "isc-root") } }), b = await bind(x, realFiles, PLAIN) as HomeBinding
+    const config = configOf({ ...b, rev: 1 }, { bun: process.execPath, iscCli: resolve(tmp, "isc.ts") })
+    expect(config.iscSettings).toMatchObject({ file: x.settingsFile, scope: x.h })
+    const started: any[] = [], spawner = ((...args: any[]) => { started.push(args); throw new Error("not started in this test") }) as any
+    write(x.settingsFile, JSON.stringify({ root: resolve(tmp, "isc-root"), message: { maxBodyChars: 10 } })) // edited in place
+    expect((await run({ tool: "isc", op: "status" }, config, { spawner })).error).toStartWith("spawn failed")
+    expect(started).toHaveLength(1); expect(started[0][2].env.XDG_CONFIG_HOME).toBe(realpathSync.native(join(x.h, "config")))
+    // The opencode folder replaced by a link to another home's: the same name now leads to that home's settings.
+    const other = dir("otherHome"); write(join(other, "config", "opencode", "isc.jsonc"), JSON.stringify({ root: resolve(tmp, "other-root"), message: { maxBodyChars: 1 } }))
+    rmSync(join(x.h, "config", "opencode"), { recursive: true }); symlinkSync(join(other, "config", "opencode"), join(x.h, "config", "opencode"), process.platform === "win32" ? "junction" : "dir")
+    const swapped = await run({ tool: "isc", op: "status" }, config, { spawner })
+    expect(swapped.error).toStartWith("refused: ISC's settings are not read: "); expect(swapped.error).toContain("is not inside the home"); expect(started).toHaveLength(1)
+    // A home whose config folder is a link inside it: the command is given the physical folder, not the link.
+    const y = home({ settings: { root: resolve(tmp, "isc-root") } }), physical = join(y.h, "real-config")
+    renameSync(join(y.h, "config"), physical); symlinkSync(physical, join(y.h, "config"), process.platform === "win32" ? "junction" : "dir")
+    const yb = await bind(y, realFiles, PLAIN, 4242) as HomeBinding
+    expect(yb.settings.root).toBe(resolve(tmp, "isc-root"))
+    await run({ tool: "isc", op: "status" }, configOf({ ...yb, rev: 1 }, { bun: process.execPath, iscCli: resolve(tmp, "isc.ts") }), { spawner })
+    expect(started).toHaveLength(2); expect(started[1][2].env.XDG_CONFIG_HOME).toBe(realpathSync.native(physical))
   })
   test("the plugin's client must reach the service this window's stream is on: same service binds; one that lists another service's streams refuses and asks to reopen; zero settings reads", async () => {
     const settings = { root: resolve(tmp, "isc-root") }
@@ -372,7 +447,8 @@ describe("binding, in order", () => {
     const b = await bind(x, f, PLAIN) as HomeBinding
     expect(b.endpoint).toEqual(DEFAULT(x.base)); expect(b.registration).toMatchObject({ pid: 4242, nativeID: "native_a", url: URL_A, home: x.h, source: "state" }); expect(reads).toContain(x.settingsFile)
     expect(b.client).toBeNull(); expect(b.clientMissing).toContain("does not run from an acf-opencode checkout")
-    expect(configOf({ ...b, rev: 1 }, { bun: "B", iscCli: "I" })).toEqual({ bun: "B", iscCli: "I", iscConfigHome: join(x.h, "config"), iscRoot: resolve(tmp, "isc-root") })
+    expect(configOf({ ...b, rev: 1 }, { bun: "B", iscCli: "I" })).toEqual({ bun: "B", iscCli: "I", iscConfigHome: join(x.h, "config"), iscRoot: resolve(tmp, "isc-root"),
+      iscSettings: { file: x.settingsFile, real: realpathSync.native(x.settingsFile), scope: x.h } })
     expect(configOf({ refused: "why" }, { bun: "B", iscCli: "I" })).toEqual({ bun: "B", iscCli: "I", iscRootMissing: "why" })
     // The same home from an attach-only window on its URL.
     expect(await bind(x, realFiles, ATTACHED())).toMatchObject({ endpoint: ATTACH(), registration: { url: URL_A } })
