@@ -35,9 +35,10 @@ The displayed values are the defaults apart from the explicit root.
 
 - `notice.enabled` turns the plugin's notices on or off: the unread posts and the queue lines
   about a session's own claim (its turn, a lapse, a release). It does not affect the shell
-  exports. It does not stop another session's command from requesting a pointer, but ISC sends a
-  running member no pointer and relies on its notice instead, so with notices off a running
-  member is not told until it reads the job. `maxItems` is per job; both notice limits must be
+  exports, and it does not stop an explicit wake: a wake can still reach an idle top-level session
+  or a session that has left the job. But ISC sends a running active member no pointer whatever
+  the setting, and relies on its notice instead, so with notices off such a member is not told
+  until it reads the job. `maxItems` is per job; both notice limits must be
   positive integers.
 - `message.maxBodyChars` can be set from 200 to 8000; this sets a maximum, not a minimum length
   for each post. `maxSubjectChars` also limits titles, notes, reasons and hold purposes, and must
@@ -109,11 +110,12 @@ session ID from `OPENCODE_SESSION_ID` in your agent shell. `init`, `join`, `hold
 require that full identity with `--uuid`. The other commands that act as a member (`write`,
 `list`, `read`, `dismiss`, `leave`, `close`, `edit`, `edit-done`, `wait` and `release`) take the
 session from `--uuid`, which may then be a full identity or a session ID, or else from
-`ISC_SESSION` or `OPENCODE_SESSION_ID` in the agent's shell; a full identity must match the one
-the session last joined with. `status`, `view`, `watch`, `archive`, `restore` and `queue` act as
-no member and take no identity. ISC checks an identity's form, refuses the agent or session name
-`user` (reserved for user posts), and checks a full identity against the session's latest join;
-it does not check the agent or project part against acf-opencode.
+`ISC_SESSION` or `OPENCODE_SESSION_ID` in the agent's shell; for these commands, which act as an
+existing member, a full identity must match the one the session last joined with. A repeat `join`
+is different: it records the full identity it is given, so it can change the agent or project
+label. `status`, `view`, `watch`, `archive`, `restore` and `queue` act as no member and take no
+identity. ISC checks an identity's form and refuses the agent or session name `user` (reserved for
+user posts); it does not check the agent or project part against acf-opencode.
 
 ## Posts, reading and notices
 
@@ -228,10 +230,10 @@ copy of a session in another home.
 The queue is the open job whose address has the form `global/host-queue-<n>`: ISC treats any job
 at an address of that form as a queue job, so do not give a project the name `global`. `hold`,
 `wait`, `release` and `queue` use the root's open queue job by default; `--job` selects another,
-such as a test queue. The installer or operator creates the first, `global/host-queue-1`, once,
-against the preseeded shared root. An agent session runs it at the operator's request, from its own
-shell with its own full, real identity; ISC refuses the reserved `user` identity here, and the
-job's first record names its creator:
+such as a test queue. The user has an agent session create the first, `global/host-queue-1`, once,
+against the preseeded shared root. The agent runs it from its own shell with its own full, real
+identity; ISC refuses the reserved `user` identity here, and the job's first record names its
+creator:
 
 ```sh
 isc init --job global/host-queue-1 --uuid <operator>@<project>:<session-id> --title "Machine queue"
@@ -293,8 +295,13 @@ agent shell, clear an accidentally inherited `ISC_HOST_PID` before `hold`.
 
 Archives are `<root>/<project>/_archive/<job>.tar.gz`. `status --archived` and
 `view --archive` inspect them without restoring or joining. A restore refuses an existing
-destination. `isc restore` keeps the archive; `isc reopen` restores an archived job the same way
-and then removes the archive. A restore starts the system's `tar` as a separate extractor process,
+destination. `isc restore` keeps the archive. `isc reopen` restores an archived job the same way
+and records the reopen; then, only if that same invocation restored the job, it tries to remove
+the archive. If removal fails, or the job was already live beside an archive (for example after a
+competing restore), the archive stays and ISC warns; the reopen stands. While such an archive
+remains, `isc archive` refuses to overwrite it and automatic archiving skips the job, so look into
+the two copies rather than assume the archive is stale. A restore starts the system's `tar` as a
+separate extractor process,
 which unpacks the archive into a hidden folder under `_archive`, and then checks that the result is
 a valid job: a folder named with a valid job ID, holding readable regular `events.jsonl` and
 `plan.md` files, whose log replays with an accepted opening record and its creator's founding
@@ -413,28 +420,33 @@ The console checks its binding at start and again whenever the window reconnects
 overlap, only the one started last can publish its result, a refusal included. Two things are kept
 apart:
 
-- **The ISC root.** Job pages, the reads that fill them, drafts, and posts and wakes belong to the
-  root. A reconnect to the same registration keeps the ISC root it was bound with, even if a check
-  in between was refused, so `root` takes effect only for a new service. When the root changes,
-  the old root's drafts and job pages are dropped, reads begun under the old root are not shown,
-  and a post or wake not yet started under it sends nothing.
-- **The binding.** Interrupt session, Stop server, Open in new window and the service's
-  classification belong to the binding the item was shown under: under a newer binding, such an
-  item sends nothing. The other console settings take effect at the next reconnect.
+- **The root epoch.** Job pages, the reads that fill them, drafts, posts, wakes and the job items
+  Mention and Wake belong to the ISC root's current *epoch*. A reconnect to the same registration
+  keeps the ISC root it was bound with, even if a check in between was refused, so `root` takes
+  effect only for a new service. A new epoch starts when the root changes, at the console's first
+  binding, and when a binding completes after a refused check, even on the same root. When the
+  root changes, the old root's drafts and job pages are dropped; in every new epoch, reads begun
+  under the earlier one are not shown, open job pages read again, and a post, wake or job item from
+  the earlier epoch that has not started sends nothing.
+- **The binding revision.** Each completed binding is a new revision. Interrupt session, Stop
+  server, Open in new window and the service's classification belong to the revision the item was
+  shown under: under a newer one, such an item sends nothing. The other console settings take
+  effect at the next reconnect.
 
-A rebind to the same registration and root leaves job pages, their reads and items such as Open,
-Copy and Details as they were. An action whose command has already started is never cancelled: it
-completes and the console shows its result, but if the binding changed meanwhile, its effect on
-the service you now see can be unknown; for a post, check the job before posting again. A page shown
-before the console's first binding, or while a check was refused, as while the service restarts,
-reads again once a binding completes. Drafts are kept in the console's memory as you type, and a
-page's scroll position is saved when you leave the page. When the root changes, and when a binding
-completes after none had (at start, or after a refused check), an open job, plan or participants
-page is shown afresh before it could save its scroll position, so that position is lost, and a post
-its message box was still about to send is not sent; the draft text stays unless the root changed.
-A menu or dialog left open across a new root or binding keeps working for Open, Details and Copy;
-an item in it that acts on the job or the service does nothing when chosen but say `This menu is
-out of date; open it again`. A home keeps its `config` and `state` folders side by side.
+Only a binding to the same registration and root, with no refused check since the last one, leaves
+open job pages and their reads as they were; it still makes earlier service items stale. Open, Copy
+and Details are not tied to either: they keep working. A rebind does not cancel an action whose
+command has already started; it is not promised to finish or to show a result. If a post's outcome
+is uncertain, check the job in the root the post was made under before posting again, rather than
+taking the current view as proof it was not written; never resend a wake whose outcome is
+uncertain. Drafts are kept in the console's memory as you type, and a page's scroll position is
+saved when you leave the page. When a new epoch starts, an open job, plan or participants page is
+shown afresh before it could save its scroll position, so that position is lost, and a post its
+message box was still about to send is not sent; the draft text stays unless the root changed. A
+menu or dialog left open across a new epoch or revision does nothing for a stale item when it is
+chosen but say `This menu is out of date; open it again`. A root change also closes the console's
+own menu; a dialog acf-opencode itself shows can stay open. A home keeps its `config` and `state`
+folders side by side.
 
 ### Settings
 
@@ -474,19 +486,22 @@ there or in `cmd.exe`, after the console's checks, so the console checks each ar
   `& | < > ^ " !`, which `cmd.exe` acts on outside quotes or, for `!`, with delayed expansion; a
   `/c` or `/k` must follow, and the command after it may hold no whitespace or `( ) , = ;`, at
   which `cmd /c` splits a command.
-- At least one argument must be an absolute path inside the home whose state folder the console is
-  bound to, such as the launcher script under that home's `launcher` folder, so a value copied from
-  another home's settings opens nothing here.
-- The session's folder must lie outside that home. A home holds the installation's own
-  configuration, state and data rather than projects, so the check treats a folder inside it as not
-  a project folder and offers no item.
+- At least one of the list's fixed arguments (those other than `{folder}` and `{session}`) must be
+  an absolute path inside the home whose state folder the console is bound to, such as the
+  launcher script under that home's `launcher` folder. A list whose fixed absolute paths all lie
+  outside that home is refused; this catches a value copied from another home's settings, but does
+  not prove that a list naming something in this home opens this home.
+- The session's folder must lie outside that home: the console offers the item only for sessions
+  working in folders outside the home, and none for a folder inside it.
 
 These are the console's own checks, chosen for how Windows Terminal and `cmd.exe` parse a command
 line; they are not a statement about every version of either. An unset or malformed value hides
 the item; the console never guesses one. At the click, the service must still have the session.
-On Linux there is no item: when the setting is a structurally valid list and the session's folder
-and ID are known, Details shows the command, quoted for a POSIX shell, for you to run in another
-terminal; the console does not check that it will open anything.
+On Linux there is no item. When the setting is a list that starts with its program and holds
+`{folder}` and `{session}` once each as whole arguments, and the session's ID is known, Details
+shows the command, quoted for a POSIX shell, for you to run in another terminal. None of the
+Windows checks in the list above applies to it, and the console does not check that it will open
+anything.
 
 ### Platforms
 
@@ -497,7 +512,7 @@ terminal; the console does not check that it will open anything.
 | The load line (`OpenCode: CPU …`) | The service's process tree | The same, from `/proc` |
 | Open in new window | Windows Terminal running a valid launcher value | No item; with a valid launcher value, Details shows the launcher's command to run in another terminal |
 | Interrupt session | Interlink's command-line client | The same |
-| Stop server | Proved Interlink-owned test services | The same, only in an attach-only window whose latest check found its own event stream to be the only one counted, with a second confirmation of the work in use. See: [Stop server on Linux](#stop-server-on-linux) |
+| Stop server | Proved Interlink-owned test services | The same, only in an attach-only window whose latest check found its own event stream to be the only one counted. The first confirmation can stop the service; the console asks again only before accepting work that Interlink reports in use. See: [Stop server on Linux](#stop-server-on-linux) |
 
 ### Stop server on Linux
 
@@ -513,10 +528,11 @@ bound to no home at all. See:
 ID, the count and the stream IDs), then its own stream ID again. A sample is used only if the
 window's stream ID, the ID of its current event-stream subscription, which a reconnect replaces, is
 the same before and after the server's answer, and the answer comes from the server that was
-classified. The console takes a sample each time it classifies the service: when Open sessions or
-a session's Details page opens, each minute while either is open, on reconnect and after each
-binding. It also takes one before every request it sends. A sample is not refreshed just because
-another client leaves; Details says when the latest was taken.
+classified. While Open sessions or a session's Details page is open, the console classifies the
+service when the page opens, each minute, on reconnect and after each binding, and takes a sample
+each time that classification finds the service owned. It also takes one before every retire
+request it sends. A sample is not refreshed just because another client leaves; Details says when
+the latest was taken.
 
 **What the check covers.** It counts event-stream subscriptions held at the moment of the sample,
 including any the server has not yet noticed are gone: the 15-second heartbeat is how often the
@@ -525,31 +541,38 @@ HTTP without a stream never appears, and a client or work that arrives after the
 seen. The check lowers the chance of stopping a service another window is using; it does not
 establish that the window is the service's only client, or that no work is starting.
 
-**A stop, in Interlink's two phases.** Each request the console sends Interlink is sent only when a
-fresh sample shows the server that was classified, a count of one, and a stream list holding
-exactly the window's own ID; any other sample sends nothing and says `Not stopped`. Interlink then:
+**A stop, in Interlink's two phases.** Each retire request the console sends Interlink is sent only
+when a fresh sample shows the server that was classified, a count of one, and a stream list
+holding exactly the window's own ID; any other sample sends nothing and says `Not stopped`.
+Interlink then:
 
 1. Checks what is in use. If that is not exactly what the request accepts (something more is in
    use, or something accepted no longer is), it stops nothing and answers with a report of what
    is in use: the *in-use refusal*, which changes nothing on the service.
-2. Otherwise records its intent to stop, marks the service stopping, shuts down the service's
-   persistent terminal panes, and checks what is in use again. If that final check no longer
-   matches what was accepted, it refuses with the service kept stopping and its panes already shut
-   down; the console reports `Stop not confirmed`. If it matches, Interlink stops the service
-   gracefully, never by force on Linux; work admitted after the final check can be ended, or left
-   waiting if the stop does not finish.
+2. Otherwise records its intent to stop, marks the service stopping, requests the shutdown of the
+   service's persistent terminal panes, and checks what is in use again. The panes may close even
+   if that request is not confirmed. If the final check no longer matches what was accepted,
+   Interlink refuses with the service kept stopping and its panes possibly already closed; the
+   console reports `Stop not confirmed`. If it matches, Interlink goes on to stop the service
+   gracefully, never by force on Linux, and that can still fail; work admitted after the final
+   check can be ended, or left waiting if the stop does not finish. Any outcome of this phase other
+   than a confirmed stop is `Stop not confirmed`, which is not permission to retry.
 
-The first request accepts nothing. An *acceptance pass* is a later request that repeats the
-retirement listing exactly the items the last in-use refusal reported. On Linux the console always
-asks again before an acceptance pass, summarizing that report: how many sessions are running, how
-many other items Interlink tracks are in use (the dialog labels each of these a watch window), and
-whether some sessions could not be checked. Confirming authorizes ending exactly the reported
-work, together with the terminal-pane shutdown every retirement performs; it does not confine the
-stop to that work, since work that starts after Interlink's final check is in no report. The
-console sends at most five retire requests for one confirmed Stop server. If the same in-use report
-comes back unchanged, or the fifth request is also refused as in use, the console stops asking and
-says `Not stopped`; a fifth request that stops the service says so, and one whose outcome is
-unknown says `Stop not confirmed`.
+The first request accepts nothing, so **the first confirmation can stop the service**: when
+Interlink finds nothing in use, that first request goes straight to phase 2, with no further
+question. An *acceptance pass* is a later request that repeats the retirement listing exactly the
+items the last in-use refusal reported. On Linux the console always asks again before an acceptance
+pass, summarizing that report: how many sessions are running, how many other items Interlink
+tracks are in use (the dialog labels each of these a watch window), and whether some sessions
+could not be checked. Confirming authorizes ending exactly the reported work, together with the
+terminal-pane shutdown every retirement requests; it does not confine the stop to that work, since
+work that starts after Interlink's final check is in no report. The console sends at most five
+retire requests for one confirmed Stop server. If the same in-use report comes back unchanged, or
+the fifth request is also refused as in use, the console stops asking and says `Not stopped`; a
+fifth request that stops the service says so, and one whose outcome is unknown says
+`Stop not confirmed`. `Not stopped` also comes from the other answers proved to come before any
+effect: a sample or binding check that fails before sending, and Interlink's named refusals listed
+under **What each answer means** in this section.
 
 **When the button is not offered.** For an Interlink-owned test service whose latest check has
 found that Stop server cannot be offered, Details gives the reason and the time of that check. It
@@ -588,9 +611,9 @@ shows only how many sessions are running, not which, so a report naming a differ
 session, even at the same count, is confirmed again. As on Linux, an unchanged repeat refusal, or
 the last round, ends without another confirmation.
 
-Only these answers from Interlink mean what they say: stopped; the in-use refusal that changed
-nothing; and one of Interlink's named refusals before it records any intent, which the console also
-reports as `Not stopped`. Interlink records its *intent*, an entry in its own lifecycle records for
+**What each answer means.** Only these answers from Interlink mean what they say: stopped; the
+in-use refusal that changed nothing; and one of Interlink's named refusals before it records any
+intent, which the console also reports as `Not stopped`. Interlink records its *intent*, an entry in its own lifecycle records for
 that home, before it acts on a retirement; a refusal before that point has changed nothing. A
 named refusal counts only when it is the whole answer, a bare error and nothing else, and is one
 of: `generation/version/retirement state changed`, `external-service lifecycle always refused`,
@@ -607,9 +630,11 @@ Every Stop server confirmation, on both systems, ends with:
 > their shutdown may not be confirmed.
 > Work that starts on it from now on may be interrupted or left pending.
 
-"Its terminals" are the service's persistent terminal panes, which Interlink shuts down in phase 2
-above, after recording intent and before its final check; the windows attached to the service are
-not among them, and an in-use refusal in phase 1 shuts none down. "From now on" means from the
+The dialog's wording is quoted here as it appears, not as a guarantee that the panes close. "Its
+terminals" are the service's persistent terminal panes, whose shutdown Interlink requests in phase
+2 of **A stop, in Interlink's two phases**, after recording intent and before its final check; the
+windows attached to the service are not among them, and an in-use refusal in phase 1 requests no
+shutdown. "From now on" means from the
 moment the confirmation is shown: work admitted to the service after Interlink's final check can
 be ended by the stop, or, if the stop does not finish and Interlink keeps the service stopping,
 left waiting.
