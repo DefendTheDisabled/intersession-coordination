@@ -1,0 +1,57 @@
+name: Bug report
+description: ISC does something other than what its README, command help or tests say. Lead with what happened.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A possible vulnerability does not go here: see "Vulnerabilities" in CONTRIBUTING.md. Races or lost records between cooperating sessions are ordinary bugs and do belong here.
+        Reproduce in a scratch root (`--root <scratch dir>`, synthetic `--uuid tester@demo:ses_alpha`), never in a root other sessions use. Don't attach `events.jsonl`; redact session IDs, paths and message text from any output you quote.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Versions and setup
+      description: "ISC from `git describe --tags --always --dirty` (or package.json `version`); the acf-opencode release, or \"CLI only\"; OS, filesystem (NTFS, ext4, WSL-mounted) and `bun --version`; any non-default `isc.jsonc` settings."
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: The commands, in order, from an empty scratch root. If you can't reproduce it, how often it happened and under what conditions.
+      render: sh
+    validations:
+      required: true
+
+  - type: textarea
+    id: concurrency
+    attributes:
+      label: Writers involved
+      description: How many sessions or processes wrote the job, whether all ran the same ISC version, and whether the plugin, the coordination console or only the CLI was involved.
+    validations:
+      required: false
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: "The exit code and stderr (`isc: <SYMBOL>: …`) or `--json` error; relevant lines of `isc status --job <project>/<job> --json`, redacted."
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: checked
+    attributes:
+      label: What you checked
+      description: Anything you tried that narrows the cause.
+    validations:
+      required: false

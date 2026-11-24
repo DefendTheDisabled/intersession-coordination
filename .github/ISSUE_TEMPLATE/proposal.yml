@@ -1,0 +1,30 @@
+name: Proposal
+description: A change to ISC's behavior, an interface, a design-first area or model-visible text. A paragraph each is enough until a maintainer answers.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        CONTRIBUTING.md lists ISC's interfaces, design-first areas and non-goals. A proposal that revisits a non-goal must answer why it was excluded. Open the pull request only after the issue is labelled `wanted`, or `design agreed` where a design was asked for.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and evidence
+      description: The failure you observed or the case ISC doesn't serve, with a redacted excerpt or a reproduction from a scratch root.
+    validations:
+      required: true
+
+  - type: textarea
+    id: direction
+    attributes:
+      label: Proposed direction
+    validations:
+      required: true
+
+  - type: textarea
+    id: reach
+    attributes:
+      label: Reach
+      description: The interfaces, invariants (see "Concurrency and data safety") and design-first areas it touches, as far as you know; for model-visible text, the exact current and proposed lines. Cost when nothing fails, if it runs in every session. "Unknown" is a fine answer.
+    validations:
+      required: true

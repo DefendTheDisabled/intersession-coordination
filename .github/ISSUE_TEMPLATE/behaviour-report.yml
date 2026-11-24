@@ -1,0 +1,43 @@
+name: Behaviour report
+description: An agent acted wrongly because of ISC's text — its skill, a notice, a receipt, an error or --help.
+body:
+  - type: textarea
+    id: given
+    attributes:
+      label: What the agent was given
+      description: Its role; whether it loaded the plugin's registered skill or a same-ID override; the model and provider; the ISC version and acf-opencode release; the ISC messages, notice or receipt it saw, described rather than pasted when private.
+    validations:
+      required: true
+
+  - type: textarea
+    id: did
+    attributes:
+      label: What it did, and what the text says or implies it should have done
+      description: Quote the ISC text involved.
+    validations:
+      required: true
+
+  - type: textarea
+    id: rate
+    attributes:
+      label: How often
+      description: The runs and models you tried, and each outcome.
+    validations:
+      required: true
+
+  - type: textarea
+    id: excerpt
+    attributes:
+      label: Excerpt of one failure
+      description: Screened; no session IDs, paths or other people's messages.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Short proposal (optional)
+      description: The text change you suggest, current and proposed lines.
+    validations:
+      required: false

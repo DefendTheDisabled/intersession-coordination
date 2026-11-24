@@ -744,9 +744,10 @@ ACF_SRC=/path/to/acf-opencode bun run typecheck:host
 
 ## Contact
 
-Please use GitHub Issues for anything about the project. To reach Sean P. Smith about
-matters that are not project-related, or that need escalating beyond a public GitHub
-Issue, email defendthedisabled@gmail.com.
+Please use GitHub Issues for anything about the project; [CONTRIBUTING.md](CONTRIBUTING.md)
+says what to include, how to propose a change, and how to report a vulnerability privately. To
+reach Sean P. Smith about matters that are not project-related, or that need escalating beyond a
+public GitHub Issue, email defendthedisabled@gmail.com.
 
 ## License
 

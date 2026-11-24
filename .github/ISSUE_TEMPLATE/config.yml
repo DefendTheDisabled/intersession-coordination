@@ -1,0 +1,14 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/DefendTheDisabled/intersession-coordination/security/advisories/new
+    about: Never in a public issue. Report it here, or by email to defendthedisabled@gmail.com. Races between cooperating sessions are ordinary bugs.
+  - name: What counts as a vulnerability in ISC
+    url: https://github.com/DefendTheDisabled/intersession-coordination/blob/main/CONTRIBUTING.md#vulnerabilities
+    about: ISC assumes one trusted user and cooperating sessions on one machine; this says what to report privately and what to report publicly.
+  - name: How to contribute to ISC
+    url: https://github.com/DefendTheDisabled/intersession-coordination/blob/main/CONTRIBUTING.md
+    about: Interfaces, design-first areas, non-goals, checks, and what counts as a vulnerability here.
+  - name: Interlink, acf-opencode and the rest of ACF
+    url: https://github.com/DefendTheDisabled/agentic-collaboration-framework
+    about: The ACF hub links every repository. Interlink ships with acf-opencode.
