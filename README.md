@@ -295,7 +295,7 @@ observed state, so an agent can judge what it would wait behind; it does not cha
 
 `isc wait --timeout <minutes>` waits for the turn; it can also exit without granting it, for
 example on timeout, if the claim was released, or if it observes that the process that started it
-has exited, and it still reports a grant already recorded
+has exited; while its claim is still open, it can still confirm a grant already recorded
 ([The machine queue](docs/reference.md#the-machine-queue) gives each outcome). When a command
 moves another session's claim to the front, it may tell the new holder with a pointer, routed as
 a wake's would be; this is best effort, and many such commands send none ([Waking](docs/reference.md#waking) gives when). Neither
