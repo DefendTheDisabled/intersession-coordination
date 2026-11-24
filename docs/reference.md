@@ -214,6 +214,20 @@ copy's service would be routed among the copy's sessions, not the original's.
   committed), the same content can be announced again in a new notice; otherwise an unchanged set
   is normally not announced twice. This is not a promise of a notice at
   every request: a notice appears only when the plugin finds unread posts or a queue update.
+- `watch` follows a job's new events as they arrive. It ends when the job is no longer live
+  (`NOT_FOUND`), when it is interrupted, or when it observes that the process that started it has
+  exited: it then ends with success and one line on standard error,
+  `isc: watch stopped: the process that started it (PID <n>) exited`, so a follow left behind by
+  an ended shell does not keep running. "Observes" has the limits given for `wait` in
+  [The machine queue](#the-machine-queue). For a reader detached on purpose, `--keep-running` skips
+  only that check; the other ends still apply. No `isc` command is installed on the path, so a
+  POSIX shell runs the CLI by its path, quoted, for example:
+
+  ```sh
+  nohup bun run '/absolute/path/intersession-coordination/src/cli/isc.ts' watch --job 'my-app/auth-refactor' --keep-running > watch.log 2>&1 &
+  ```
+
+  Substitute the installed path and a live job in the ISC root you use.
 - Leave when your participation ends. Close when the job is done; open edit or
   machine claims or a pending leftover-load warning prevent closure. A closed job refuses new
   posts, joins and claims, including edit claims: to change a closed job's plan, reopen it
@@ -261,9 +275,12 @@ Exit codes are **0** success, **1** internal failure, **2** usage, **3** not fou
 and **5** validation. **Locked** means something another actor holds blocks the command: another
 session's edit claim on the file, the job's append lock held by another ISC process, a queue claim
 still waiting when `wait` times out, or a pending leftover-load warning that blocks closing the
-queue job. `wait` also exits locked when it ends because the process that started it has exited
-and its claim has not started; that claim may be first in the queue, so nothing else need be
-holding it. Its message says what it found of the claim. **Validation** means an input value, or the command's precondition against the job's
+queue job. A `wait` also exits locked when it ends, without taking its turn, because it observed
+that the process that started it has exited. That is not something another actor holds, and the
+exit code alone does not say what the claim's state was: either the `wait` checked the claim and
+found it open and unstarted, which it can be while first in the queue with nobody else holding the
+turn, or the append lock was busy and it did not check the claim. Its message says which.
+**Validation** means an input value, or the command's precondition against the job's
 current state, is not acceptable: for example a malformed identity, a limit exceeded, a closed job
 or an addressee that has not joined. Errors go to standard error as `isc: <SYMBOL>: <message>`.
 Once a supported `--json` flag has been parsed, they use
@@ -466,17 +483,28 @@ grant reserves nothing.
    `wait` is its own call so that the agent reads its result before anything starts: chained as
    `wait && work`, the work would start on a grant that carries a leftover-load warning, and one
    shell timeout would cover both the wait and the work.
-   A `wait` can observe that the process that started it has exited (for example, its shell
-   ended): the operating system reports that process ID absent or, off Windows, the `wait`
-   process has since been given a different parent. It then records no `start` and releases
-   nothing because of that exit. It still records the changes then due, such as the release of a
-   claim whose recorded host PID is positively absent. It ends `NOT_FOUND` if its own claim was released, reports the grant if
-   this session's claim had already started, and otherwise ends `LOCKED`, saying whether it found
-   the claim open and unstarted or could not check it because the append lock was busy. If the
-   claim is still open, run `wait` again from a live shell, or release it. Its unused turn lapses
-   only as described below. A turn pointer is tried only when a command moves the claim to the
-   front; if that happened while this `wait` was confirmed running, no pointer was tried then, and
-   none is tried when it exits.
+   A `wait` that observes that the process that started it has exited (for example, its shell
+   ended) does not take its turn. Observed means the operating system reports the process ID of the
+   parent recorded when the command loaded absent or, off Windows, the `wait` process has since
+   been given a different parent; a parent of 0 or 1 at load is never followed. The `wait` then
+   records no `start` and releases nothing because of that exit, though it still records the changes
+   then due, such as a lapse or the release of a claim whose recorded host PID is positively absent.
+   It ends `NOT_FOUND` if its own claim was released, and reports the grant, with its original
+   warning, if this session's claim had already started. Otherwise it ends `LOCKED`, saying either
+   that it found the claim open and unstarted or that it could not check the claim because the
+   append lock was busy. If the claim is still open, run `wait` again from a live shell, or release
+   it. The check bars a new `start` only after an exit it observes: a Windows process ID reused
+   before a check hides the exit; a `wait` already given a new parent before it loaded (on Linux)
+   cannot be told from one that parent started; and the last check before `start` is made under the
+   append lock but not in one step with appending it. A `wait` whose starting process is still
+   running is not ended by it: it takes its turn when the turn comes and exits as usual. `wait` has
+   no option to skip this check, since a turn taken with nobody left to use it holds up every later
+   claim.
+   Its exit does not release its claim, restart the claim's ten-minute lapse, or send a pointer for
+   it: a turn pointer is tried only when a command moves a claim to the front, so one skipped while
+   this `wait` was confirmed running is not sent when it exits. Its last locked step can still
+   record a release or lapse that moves a different claim to the front; the ordinary pointer check
+   for that claim then runs, as after any such step.
 3. Run the work separately, then `release` when finished or withdrawing. The
    estimate is not a lease that permits stopping an overrun.
 
