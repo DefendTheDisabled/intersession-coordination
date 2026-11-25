@@ -190,19 +190,22 @@ See: [Posts, reading and notices](docs/reference.md#posts-reading-and-notices).
 
 acf-opencode stores ISC's notices as messages in the session's history. ISC does not instead
 insert a new copy of the text into each model request until the posts are read, for two reasons.
-On Claude models with Anthropic's
+The first is that the model can lose its earlier reasoning. On Claude models with Anthropic's
 [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking),
 a thinking block (the model's reasoning from an earlier turn, sent back with later requests) is
 checked against the conversation that preceded it
 ([prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)),
 so per-request text that later changes or disappears can make that check fail. With thinking
 enabled on supported Anthropic Messages and Bedrock Converse requests, acf-opencode by default
-asks the API to drop the invalid blocks, and the model loses that earlier reasoning. Providers
-that cache by request prefix, such as OpenAI for GPT models, can reuse earlier processing only for
-the part of a request that is unchanged from the start, and per-request text that changes or
-disappears can shorten that part. A stored notice stays the same message in the history, so it does
-not itself alter later requests, though a compaction or another change to the history can. It is
-a snapshot: ISC does not rewrite it after the posts are read.
+asks the API to drop the invalid blocks, and the model loses that earlier reasoning. From GPT-6.2
+on, OpenAI's API itself drops reasoning items that follow content inserted or edited before them
+([keep the prefix unchanged](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged)),
+so per-request text that later changes can cost the model that reasoning, which it may then have
+to redo. The second is caching: providers that cache by request prefix, such as OpenAI, can reuse
+earlier processing only for the part of a request that is unchanged from the start, and
+per-request text that changes or disappears can shorten that part. A stored notice stays the same
+message in the history, so it does not itself alter later requests, though a compaction or another
+change to the history can. It is a snapshot: ISC does not rewrite it after the posts are read.
 
 ### Addressing and waking
 
