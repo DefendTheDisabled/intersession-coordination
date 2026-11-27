@@ -10,6 +10,7 @@ import { open, readFile, rm, stat, truncate } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fail, internal } from "./errors.js";
 import { type IscEvent, serializeEvent } from "./model.js";
+import { FILE_MODE } from "./modes.js";
 import { type JobState, replay } from "./replay.js";
 
 export type Warn = (message: string) => void;
@@ -84,7 +85,7 @@ async function acquire(lockPath: string, warn: Warn): Promise<void> {
     lastCreateError = undefined;
     let fh;
     try {
-      fh = await open(lockPath, "wx");
+      fh = await open(lockPath, "wx", FILE_MODE);
       try {
         await fh.writeFile(`${me}\n`, "utf8");
         await fh.sync();
@@ -119,7 +120,7 @@ async function acquire(lockPath: string, warn: Warn): Promise<void> {
         const claim = `${lockPath}.isc-tmp-break-${lastOwner}-${identity.mtimeNs / 1_000_000_000n}`;
         let fh;
         try {
-          fh = await open(claim, "wx");
+          fh = await open(claim, "wx", FILE_MODE);
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code;
           if (code === "ENOENT") continue;
@@ -289,7 +290,7 @@ export async function withJobLock<T>(jobDir: string, warn: Warn, fn: (job: Locke
 
         let fh;
         try {
-          fh = await open(eventsPath, "a");
+          fh = await open(eventsPath, "a", FILE_MODE);
         } catch (err) {
           throw internal("opening events.jsonl for append", err);
         }

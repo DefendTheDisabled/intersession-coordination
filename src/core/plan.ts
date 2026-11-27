@@ -28,6 +28,7 @@ import { lstat, open, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fail, IscError } from "./errors.js";
 import { isValidTs, isValidUuid } from "./model.js";
+import { FILE_MODE, POSIX } from "./modes.js";
 
 /** ISC-reserved temporaries: front-matter replacements (§5.3) and lock-break claims (§7.1). */
 export const RESERVED_TMP = /^\..*\.isc-tmp-/;
@@ -117,13 +118,16 @@ export async function replaceSpan(target: string, block: string, spanEnd: number
   const dir = dirname(target);
   const tmp = join(dir, `.${basename(target)}.isc-tmp-${process.pid}-${randomBytes(5).toString("hex")}`);
 
+  // The replacement keeps the target's own mode: a new file would otherwise take the umask's, widening a private plan.
+  const mode = (await stat(target).then((s) => s.mode & 0o7777, () => FILE_MODE));
   let fh;
   try {
-    fh = await open(tmp, "wx");
+    fh = await open(tmp, "wx", FILE_MODE);
   } catch (err) {
     throw fail("INTERNAL", `could not create front-matter temporary ${tmp}: ${(err as Error).message}`);
   }
   try {
+    if (POSIX) await fh.chmod(mode);
     let off = 0;
     while (off < bytes.length) {
       const { bytesWritten } = await fh.write(bytes, off, bytes.length - off);

@@ -17,11 +17,12 @@
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fail, internal } from "./errors.js";
 import { run } from "./exec.js";
 import { isValidJobId, isValidProject, tsToInstant } from "./model.js";
+import { DIR_MODE, FILE_MODE, POSIX } from "./modes.js";
 import { archiveDirOf, archivePathOf, checkLiveJob } from "./paths.js";
 import { type JobState, isTerminal, replay, replayFile, unreadFor } from "./replay.js";
 import { type Warn, stillMine, withJobLock } from "./store.js";
@@ -375,7 +376,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   // --- 2. Compress and capture ---------------------------------------------
   const archiveDir = archiveDirOf(jobDir);
   try {
-    await mkdir(archiveDir, { recursive: true });
+    await mkdir(archiveDir, { recursive: true, mode: DIR_MODE });
   } catch (err) {
     throw internal(`creating the archive directory ${archiveDir}`, err);
   }
@@ -391,6 +392,11 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   if (made.code !== 0) {
     await discardTemp(temp, warn);
     throw fail("INTERNAL", `tar failed to compress ${jobDir} (exit ${made.code}): ${made.stderr.trim()}`, { job: jobDir });
+  }
+  // tar creates the file with the umask's mode; the archive holds the job's messages, so it is private like the job.
+  if (POSIX) {
+    try { await chmod(temp, FILE_MODE); }
+    catch (err) { await discardTemp(temp, warn); throw internal(`making the temporary archive ${temp} private`, err); }
   }
 
   // --- 3. Verify ------------------------------------------------------------
@@ -532,7 +538,7 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
   // with the temporary as tar's directory stages `<temp>/<id>/`.
   const temp = join(namespace, `.${id}.isc-tmp-restore-${process.pid}-${randomBytes(6).toString("hex")}`);
   try {
-    await mkdir(temp);
+    await mkdir(temp, { mode: DIR_MODE });
   } catch (err) {
     throw internal(`creating the restore temporary ${temp}`, err);
   }

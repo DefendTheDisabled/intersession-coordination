@@ -96,6 +96,16 @@ be absolute: a relative `--root` or a nonempty relative `ISC_ROOT` is an error, 
 fall back to the next source, and a relative config `root` fails the configuration's validation.
 An empty `ISC_ROOT` counts as unset.
 
+A root is for one user and that user's sessions; ISC is not a way for several accounts to share
+jobs, and groups and `--to` decide who is notified, not who can read. On Linux and other POSIX
+systems, the folders ISC creates (a new root and namespace folder, each job, `_archive`, a
+restore's staging folder) are 0700 and its files (the job's files, its lock, archives and a
+`view --out` export) are 0600, whatever the umask; a plan it replaces keeps the mode it had. An
+existing folder, such as a root made beforehand, keeps its own mode, and a job made by an earlier
+release keeps its folder's. On Windows these modes do not apply: a job can be read by whoever can
+read its root's folder, so keep the root in a folder only the user can open, as the user's own
+profile is by default.
+
 ## Shell variables
 
 On valid configuration, the plugin supplies these values, through acf-opencode's shell hook, to

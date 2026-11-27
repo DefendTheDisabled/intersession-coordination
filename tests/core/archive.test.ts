@@ -773,6 +773,17 @@ describe("archive proves its copy before removing the job", () => {
   });
 });
 
+test.if(process.platform !== "win32")("under a 022 umask, the _archive folder ISC creates is 0700 and the archive 0600, and it still restores", async () => {
+  const previous = process.umask(0o022);
+  try {
+    const root = await newRoot(), dir = await makeJob(root, terminalLog(5));
+    const archive = await archiveJob(dir, 1, noop);
+    expect((await stat(join(root, "proj", "_archive"))).mode & 0o777).toBe(0o700);
+    expect((await stat(archive)).mode & 0o777).toBe(0o600);
+    expect(await restoreJob(dir, noop)).toBe(dir);
+  } finally { process.umask(previous); }
+});
+
 describe("archive transition gates (§10.2, AC17)", () => {
   test("a mutating archive of an ineligible job is VALIDATION and touches nothing", async () => {
     const root = await newRoot();

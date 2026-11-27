@@ -23,6 +23,7 @@ import {
 import {
   archivePathOf, checkLiveJob, createResolver, type JobAddress, type Resolver,
 } from "../core/paths.js";
+import { DIR_MODE, FILE_MODE } from "../core/modes.js";
 import { isEligibleName, parseBlock, renderAvailable, renderEditing, replaceSpan, resolveProtocolFile } from "../core/plan.js";
 import { type JobState, ownClaim, replay, unreadFor } from "../core/replay.js";
 import { appendQueue, joinQueue, nextQueue, observeQueue, queueActor, queueCanRoll, queueFamily, QueueReach, QUEUE_ID, queueView, waitForTurn } from "../core/queue.js";
@@ -321,16 +322,18 @@ async function cmdInit(p: Parsed, resolver: Resolver, cfg: ConfigValues, quiet =
     if (err instanceof IscError) throw err;
   }
 
-  await mkdir(dirname(addr.dir), { recursive: true });
+  // The root and namespace folders this creates are private like the job's (src/core/modes.ts).
+  await mkdir(dirname(addr.dir), { recursive: true, mode: DIR_MODE });
   try {
-    await mkdir(addr.dir); // exclusive: never reuse, merge, clean, or overwrite
+    await mkdir(addr.dir, { mode: DIR_MODE }); // exclusive: never reuse, merge, clean, or overwrite
   } catch (err) {
     throw fail("VALIDATION", `could not exclusively create ${addr.dir}: ${(err as Error).message}`, { job: addr.canonical });
   }
-  await writeFile(join(addr.dir, ".gitignore"), ".lock\n.*.isc-tmp-*\n", "utf8");
+  const own = { encoding: "utf8", mode: FILE_MODE } as const;
+  await writeFile(join(addr.dir, ".gitignore"), ".lock\n.*.isc-tmp-*\n", own);
   await initJobRepo(addr.dir, warn);
-  await writeFile(join(addr.dir, "events.jsonl"), "", "utf8");
-  await writeFile(join(addr.dir, "plan.md"), "", "utf8");
+  await writeFile(join(addr.dir, "events.jsonl"), "", own);
+  await writeFile(join(addr.dir, "plan.md"), "", own);
 
   const res = await withJobLock(addr.dir, warn, (job) =>
     job.append(
@@ -736,7 +739,7 @@ async function cmdView(p: Parsed, resolver: Resolver): Promise<void> {
   // Exclusive create, not check-then-write: a plain write would overwrite a file
   // created between the check and the write, and §6.3.9 says it never overwrites.
   try {
-    const fh = await open(outPath, "wx");
+    const fh = await open(outPath, "wx", FILE_MODE); // an export carries the job's messages: private like the job
     try { await fh.writeFile(doc, "utf8"); } finally { await fh.close(); }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "EEXIST") {

@@ -569,6 +569,8 @@ the service starts. Make those edits with the service stopped, as step 4 describ
 
    Every session that should share jobs must use that root; a home built from a copy of another
    home's data, or one that must not join another home's jobs, needs a root of its own (step 5).
+   A root is for one user: put it where other accounts cannot read it
+   ([access](docs/reference.md#configuration)).
    If `isc.jsonc` is missing and Git
    discovery succeeds, the plugin creates it with a `.isc` directory as its default root, placed
    beside the current repository's main checkout, in that checkout's parent folder; repositories
