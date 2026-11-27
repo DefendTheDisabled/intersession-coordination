@@ -4,11 +4,12 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IscError } from "../../src/core/errors.js";
-import { commitBoundary, gitAvailable, headHasCloseSeq, initJobRepo } from "../../src/core/git.js";
+import { run } from "../../src/core/exec.js";
+import { commitBoundary, gitAvailable, headHasCloseSeq, initJobRepo, snapshotEnv } from "../../src/core/git.js";
 
 const A = "Writer-Primary@proj:ses_a";
 const B = "Writer-Second@proj:ses_b";
@@ -184,6 +185,88 @@ describe("boundary commits with Git available (§10.5, AC36)", () => {
         "ISC|isc@local.invalid|ISC|isc@local.invalid",
       );
     });
+  });
+});
+
+/** Run `fn` with these variables set in ISC's own environment, restoring them afterwards. */
+async function withEnv<T>(vars: Record<string, string>, fn: () => Promise<T>): Promise<T> {
+  const saved = new Map(Object.keys(vars).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, vars);
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+const exists = async (p: string): Promise<boolean> => stat(p).then(() => true, () => false);
+
+describe("the snapshot runs only Git, in the job's own repository", () => {
+  test("an inherited GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE leave another repository untouched; the job still gets its own", async () => {
+    const dir = await newJob(), other = join(dir, "..", "..", "other");
+    await git(["init", "-q", other]);
+    await writeFile(join(other, "theirs.txt"), "the other repository's file\n", "utf8");
+    const routed = { GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other, GIT_INDEX_FILE: join(other, ".git", "index") };
+    await withEnv(routed, async () => {
+      expect(await initJobRepo(dir, noop)).toBe(true);
+      expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+      expect(await headHasCloseSeq(dir, 3)).toBe("present");
+    });
+    expect(await isDir(join(dir, ".git"))).toBe(true);
+    const og = `--git-dir=${join(other, ".git")}`;
+    expect((await git([og, "rev-parse", "--verify", "-q", "HEAD"])).code).not.toBe(0); // no commit landed there
+    expect(await exists(join(other, ".git", "index"))).toBe(false); // and nothing was staged there
+  });
+
+  test("a user's hooks folder and template run nothing; the same settings do run a hook in an ordinary commit", async () => {
+    const dir = await newJob(), base = join(dir, "..", "..");
+    const hooks = join(base, "user-hooks"), template = join(base, "user-template"), marks = join(base, "marks");
+    await mkdir(hooks, { recursive: true }); await mkdir(join(template, "hooks"), { recursive: true }); await mkdir(marks);
+    const hook = (name: string) => `#!/bin/sh\necho ran > "${join(marks, name).replaceAll("\\", "/")}"\n`;
+    for (const name of ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-index-change"]) {
+      await writeFile(join(hooks, name), hook(name), { mode: 0o755 });
+      await writeFile(join(template, "hooks", name), hook(`template-${name}`), { mode: 0o755 });
+    }
+    const config = join(base, "user.gitconfig");
+    await writeFile(config, `[core]\n\thooksPath = ${hooks.replaceAll("\\", "/")}\n[init]\n\ttemplateDir = ${template.replaceAll("\\", "/")}\n[user]\n\tname = U\n\temail = u@u.invalid\n`);
+    await withEnv({ GIT_CONFIG_GLOBAL: config }, async () => {
+      expect(await initJobRepo(dir, noop)).toBe(true);
+      expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+      expect(await readdir(marks)).toEqual([]);
+      expect(await exists(join(dir, ".git", "hooks", "post-commit"))).toBe(false); // the template was not copied
+      // Calibration: the same configuration does run the user's hook in an ordinary repository.
+      const plain = join(base, "plain");
+      await git(["init", "-q", plain]); await writeFile(join(plain, "f.txt"), "x\n");
+      await git(["add", "f.txt"], plain); await git(["commit", "-q", "-m", "c"], plain);
+      expect(await readdir(marks)).toContain("post-commit");
+    });
+  });
+
+  test("a user's commit.gpgsign=true neither prompts nor blocks: the snapshot is made unsigned; an ordinary commit with it fails", async () => {
+    const dir = await newJob(), base = join(dir, "..", "..");
+    const config = join(base, "signing.gitconfig");
+    await writeFile(config, `[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = ${join(base, "no-such-gpg").replaceAll("\\", "/")}\n[user]\n\tname = U\n\temail = u@u.invalid\n`);
+    await withEnv({ GIT_CONFIG_GLOBAL: config }, async () => {
+      await initJobRepo(dir, noop);
+      expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+      const plain = join(base, "plain");
+      await git(["init", "-q", plain]); await writeFile(join(plain, "f.txt"), "x\n"); await git(["add", "f.txt"], plain);
+      expect((await git(["commit", "-q", "-m", "c"], plain)).code).not.toBe(0); // calibration: signing is armed
+    });
+    expect((await git([`--git-dir=${join(dir, ".git")}`, "log", "-1", "--format=%G?"])).stdout.trim()).toBe("N");
+  });
+
+  test("snapshotEnv keeps the user's choice of configuration files and drops every other Git variable, in any letter case", () => {
+    const env = { PATH: "p", GIT_DIR: "d", git_work_tree: "w", GIT_INDEX_FILE: "i", GIT_CONFIG_PARAMETERS: "'core.hookspath=/x'",
+      GIT_CONFIG_COUNT: "1", GIT_EXEC_PATH: "e", GIT_AUTHOR_NAME: "a", GIT_TEMPLATE_DIR: "t",
+      GIT_CONFIG_GLOBAL: "g", GIT_CONFIG_SYSTEM: "s", GIT_CONFIG_NOSYSTEM: "1", GITHUB_TOKEN: "kept: not Git's own" };
+    expect(snapshotEnv(env)).toEqual({ PATH: "p", GIT_CONFIG_GLOBAL: "g", GIT_CONFIG_SYSTEM: "s", GIT_CONFIG_NOSYSTEM: "1", GITHUB_TOKEN: "kept: not Git's own" });
+  });
+
+  test("a child that outlives its time limit is stopped and reported as timed out; one that finishes is not", async () => {
+    const slow = await run(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], undefined, { timeoutMs: 300 });
+    expect(slow.timedOut).toBe(true);
+    const quick = await run(process.execPath, ["-e", "0"], undefined, { timeoutMs: 20_000 });
+    expect(quick.timedOut).toBe(false); expect(quick.code).toBe(0);
   });
 });
 

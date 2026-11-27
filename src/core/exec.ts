@@ -10,12 +10,21 @@ export interface RunResult {
   stderr: string;
   /** True when the executable itself is absent — the only case §10.5 treats as graceful degradation. */
   missing: boolean;
+  /** True when the child was stopped because it outlived `timeoutMs`. */
+  timedOut?: boolean;
 }
 
-export function run(file: string, args: string[], cwd?: string): Promise<RunResult> {
+export interface RunOptions {
+  /** The child's whole environment; the caller's when omitted. */
+  env?: NodeJS.ProcessEnv;
+  /** Stop the child after this long. No limit when omitted. */
+  timeoutMs?: number;
+}
+
+export function run(file: string, args: string[], cwd?: string, options: RunOptions = {}): Promise<RunResult> {
   return new Promise((resolve) => {
-    execFile(file, args, { cwd, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-      const e = err as NodeJS.ErrnoException | null;
+    execFile(file, args, { cwd, env: options.env, timeout: options.timeoutMs ?? 0, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const e = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
       // On a spawn failure `err.code` is a STRING errno such as "ENOENT", not an exit
       // status, so it must never be surfaced as `code`. Callers distinguish absence
       // through `missing`; everything else reports a real nonzero status.
@@ -25,6 +34,7 @@ export function run(file: string, args: string[], cwd?: string): Promise<RunResu
         stdout: String(stdout),
         stderr: String(stderr),
         missing: e?.code === "ENOENT",
+        timedOut: !!options.timeoutMs && e?.killed === true,
       });
     });
   });

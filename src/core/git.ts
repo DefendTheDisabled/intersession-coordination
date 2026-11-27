@@ -31,6 +31,37 @@ export type GitOutcome = "committed" | "committed-recovery" | "already-committed
  */
 const IDENTITY = ["-c", "user.name=ISC", "-c", "user.email=isc@local.invalid"];
 
+/** A snapshot Git command that has not finished in this long is stopped: it holds the job's append lock. */
+export const GIT_TIMEOUT_MS = 120_000;
+
+/**
+ * The snapshot runs only Git itself, in the job's own repository, whatever the caller's
+ * Git setup is. Settings on the command line outrank every configuration file:
+ * - no hooks: `core.hooksPath` names a folder inside the job's repository that ISC never
+ *   creates, so a user-wide or system-wide hooks folder runs nothing here;
+ * - no signing: `commit.gpgsign=true` would ask for a key or a passphrase under the lock;
+ * - no file-system monitor, which Git would start as a background process.
+ */
+const policy = (jobDir: string): string[] => [
+  "-c", `core.hooksPath=${join(jobDir, ".git", "isc-no-hooks")}`,
+  "-c", "commit.gpgsign=false",
+  "-c", "core.fsmonitor=false",
+];
+
+/**
+ * The caller's environment without Git's own variables. A hook or script that runs ISC
+ * can carry `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like, which would point
+ * `init` or `add` at another repository, plus injected settings, identity and an exec
+ * path. Only the choice of configuration files stays the user's (`GIT_CONFIG_GLOBAL`,
+ * `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`); the policy above applies over them.
+ */
+export function snapshotEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const kept = /^GIT_CONFIG_(GLOBAL|SYSTEM|NOSYSTEM)$/i;
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_/i.test(k) || kept.test(k)));
+}
+
+const snapshot = (args: string[], cwd?: string) => run("git", args, cwd, { env: snapshotEnv(), timeoutMs: GIT_TIMEOUT_MS });
+
 /**
  * Pin an existing-repository operation to the job's OWN repository.
  *
@@ -41,6 +72,7 @@ const IDENTITY = ["-c", "user.name=ISC", "-c", "user.email=isc@local.invalid"];
  * possibility structurally, including under a TOCTOU race on that check.
  */
 const inRepo = (jobDir: string, args: string[]): string[] => [
+  ...policy(jobDir),
   `--git-dir=${join(jobDir, ".git")}`,
   `--work-tree=${jobDir}`,
   ...args,
@@ -49,11 +81,12 @@ const inRepo = (jobDir: string, args: string[]): string[] => [
 const ABSENT_EXECUTABLE = "isc: git executable not found; skipping the job-local recovery snapshot for this invocation";
 
 /** `INTERNAL` naming the failed Git operation (§10.5). Only ever called for a PRESENT executable. */
-const gitFailed = (op: string, r: RunResult) =>
-  fail("INTERNAL", `git ${op} failed with exit ${r.code}: ${(r.stderr || r.stdout).trim()}`, { op, exit: r.code });
+const gitFailed = (op: string, r: RunResult) => r.timedOut
+  ? fail("INTERNAL", `git ${op} did not finish within ${GIT_TIMEOUT_MS / 1000} s and was stopped`, { op })
+  : fail("INTERNAL", `git ${op} failed with exit ${r.code}: ${(r.stderr || r.stdout).trim()}`, { op, exit: r.code });
 
 export async function gitAvailable(): Promise<boolean> {
-  return !(await run("git", ["--version"])).missing;
+  return !(await snapshot(["--version"])).missing;
 }
 
 /**
@@ -77,7 +110,8 @@ async function hasJobRepo(jobDir: string): Promise<boolean> {
  * when Git is absent, so it belongs to the caller's unconditional sequence.
  */
 export async function initJobRepo(jobDir: string, warn: Warn): Promise<boolean> {
-  const r = await run("git", ["init", "-q", jobDir]);
+  // An empty template: the user's template folder, and any hooks in it, is not copied in.
+  const r = await snapshot(["init", "-q", "--template=", jobDir]);
   if (r.missing) {
     warn("isc: git executable not found; the job is created without a local recovery repository");
     return false;
@@ -106,7 +140,7 @@ export async function commitBoundary(
     return "unavailable";
   }
 
-  const add = await run("git", inRepo(jobDir, ["add", "-A"]), jobDir);
+  const add = await snapshot(inRepo(jobDir, ["add", "-A"]), jobDir);
   if (add.missing) {
     warn(ABSENT_EXECUTABLE);
     return "unavailable";
@@ -117,7 +151,7 @@ export async function commitBoundary(
   // `--cleanup=verbatim` keeps an agent-supplied reason byte-exact; the default mode for
   // `-m` is `whitespace`, which strips trailing whitespace and collapses blank lines.
   const message = trailers.length > 0 ? ["-m", subject, "-m", trailers.join("\n")] : ["-m", subject];
-  const commit = await run("git", [...IDENTITY, ...inRepo(jobDir, ["commit", "--cleanup=verbatim", ...message])], jobDir);
+  const commit = await snapshot([...IDENTITY, ...inRepo(jobDir, ["commit", "--no-verify", "--cleanup=verbatim", ...message])], jobDir);
   if (commit.missing) {
     warn(ABSENT_EXECUTABLE);
     return "unavailable";
@@ -138,7 +172,7 @@ export async function commitBoundary(
  */
 export async function headHasCloseSeq(jobDir: string, closeSeq: number): Promise<"present" | "absent" | "unavailable"> {
   if (!(await hasJobRepo(jobDir))) return "unavailable";
-  const r = await run("git", inRepo(jobDir, ["show", "HEAD:events.jsonl"]), jobDir);
+  const r = await snapshot(inRepo(jobDir, ["show", "HEAD:events.jsonl"]), jobDir);
   if (r.missing) return "unavailable";
   if (r.code !== 0) return "absent";
   const head = replay(r.stdout);
