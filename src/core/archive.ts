@@ -8,7 +8,9 @@
  *
  * Both transitions are ordered so that FAILURE IS CONSERVATIVE. Archive verifies before
  * it serializes, serializes before it publishes, and publishes before it removes; if a
- * step fails, at least one known-good copy remains. Restore validates the whole member tree
+ * step fails, at least one known-good copy remains. Before it publishes, it shows that
+ * restore's own gate accepts the archive and that the archive holds every path removal
+ * would delete. Restore validates the whole member tree
  * before it extracts a single byte, stages and verifies the job out of sight, then moves it
  * into place in one rename; it never overwrites or merges a live job, though on POSIX the
  * rename can replace an empty directory created at the destination after its check.
@@ -37,22 +39,43 @@ const TAR =
     : "tar";
 
 /**
- * §10.1: exclude any recursively named `.lock` and any basename matching
- * `.*.isc-tmp-*`; include everything else, notably `.gitignore` and `.git/`.
+ * §10.1: leave out the job's own lock, `<id>/.lock`, and any basename matching ISC's
+ * reserved temporary form `.*.isc-tmp-*`; include everything else, notably `.gitignore`,
+ * `.git/` and a user's own file named `.lock` in a subfolder.
  *
- * The pattern semantics were VERIFIED against bsdtar 3.8.4, not assumed, because the
- * plausible guesses are wrong in opposite directions:
- *
- *   - A slash-free pattern matches each member's BASENAME at every depth, and excluding
- *     a directory excludes its subtree. `.lock` therefore removes `job/.lock`,
- *     `job/sub/.lock` and `job/sub/deep/.lock` while keeping `keep.lock.md` and `mylock`.
- *   - A pattern CONTAINING a slash is matched against the whole stored member path
- *     anchored at its start, with `*` spanning `/`. `sub/.lock` consequently matches
- *     nothing at all, because every stored member begins `job-id/`.
- *   - `*.lock`, the obvious "make it recursive" fix, is wrong the other way: it would
- *     also remove any `foo.lock` at any depth, which §10.1 does not ask for.
+ * Checked with bsdtar 3.8.9 (Windows) and GNU tar (Linux): a slash-free pattern matches a
+ * member's basename at every depth, and a pattern containing a slash matches at the start
+ * of the stored path OR after any `/` in it. `<id>/.lock` therefore also matches a nested
+ * folder of the same name, `<id>/sub/<id>/.lock`; neither tar anchors it further. The
+ * completeness check under the lock (`membersToKeep`) refuses that case rather than let
+ * removal delete a file the archive left out.
  */
-const EXCLUDES = ["--exclude", ".lock", "--exclude", ".*.isc-tmp-*"];
+const excludes = (id: string): string[] => ["--exclude", `${id}/.lock`, "--exclude", ".*.isc-tmp-*"];
+const RESERVED_TEMP = /^\..*\.isc-tmp-/;
+
+/** The largest log and plan an archived job may hold and still be read back with `isc view --archive`. */
+const LOG_BYTES = 64 * 1024 * 1024, PLAN_BYTES = 1024 * 1024;
+
+/**
+ * Every path below the job that removing it deletes and the archive must therefore hold,
+ * as tar names members (`<id>/…`, `/`-separated): all but the job's own lock and ISC's
+ * reserved temporaries. Links are listed, never followed; `links` names them, because
+ * Windows tar stores the contents of a folder junction as if they were the job's own.
+ */
+async function membersToKeep(jobDir: string, id: string): Promise<{ keep: string[]; links: string[] }> {
+  const keep: string[] = [], links: string[] = [];
+  const walk = async (dir: string, rel: string): Promise<void> => {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      const member = `${rel}/${e.name}`;
+      if (member === `${id}/.lock` || RESERVED_TEMP.test(e.name)) continue;
+      keep.push(member);
+      if (e.isSymbolicLink()) links.push(member);
+      else if (e.isDirectory()) await walk(join(dir, e.name), member);
+    }
+  };
+  await walk(jobDir, id);
+  return { keep, links };
+}
 
 const DAY_MS = 86_400_000;
 
@@ -254,7 +277,7 @@ export async function readArchive(jobDir: string): Promise<{ archive: string; st
   // BSD: mode links owner group size month day time name; GNU: mode owner/group size date time name.
   const rows = verbose.stdout.split(/\r?\n/).filter(Boolean).map((line) =>
     /^(\S+)\s+(?:\d+\s+\S+\s+\S+|\S+)\s+(\d+)\s+((?:\S+\s+\d+\s+\S+|\S+\s+\S+))\s+(.+)$/.exec(line));
-  const wanted = [[`${id}/events.jsonl`, 64 * 1024 * 1024], [`${id}/plan.md`, 1024 * 1024]] as const;
+  const wanted = [[`${id}/events.jsonl`, LOG_BYTES], [`${id}/plan.md`, PLAN_BYTES]] as const;
   let planFileTime: string | null = null;
   for (const [member, limit] of wanted) {
     const matches = rows.filter((r) => r && r[4]!.split(/ -> | link to /)[0]!.replace(/\/$/, "") === member);
@@ -341,6 +364,13 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   if (await pathExists(finalPath)) {
     throw fail("VALIDATION", `an archive already exists at ${finalPath}; ISC never overwrites it`, { archive: finalPath });
   }
+  // A job archived beyond these sizes could be restored but no longer read with `isc view --archive`.
+  for (const [name, limit] of [["events.jsonl", LOG_BYTES], ["plan.md", PLAN_BYTES]] as const) {
+    const size = (await stat(join(jobDir, name)).catch(() => null))?.size ?? 0;
+    if (size > limit) {
+      throw fail("VALIDATION", `${jobDir} was not archived: its ${name} is ${size} bytes, more than the ${limit} an archived job can be read back with; the job is kept live`, { job: jobDir });
+    }
+  }
 
   // --- 2. Compress and capture ---------------------------------------------
   const archiveDir = archiveDirOf(jobDir);
@@ -356,7 +386,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
 
   const id = basename(jobDir);
   const temp = join(archiveDir, `.${id}.${process.pid}-${randomBytes(6).toString("hex")}.tar.gz.part`);
-  const made = await run(TAR, ["-czf", temp, "-C", dirname(jobDir), ...EXCLUDES, id]);
+  const made = await run(TAR, ["-czf", temp, "-C", dirname(jobDir), ...excludes(id), id]);
   if (made.missing) throw fail("INTERNAL", `the tar executable ${TAR} was not found`, { tar: TAR });
   if (made.code !== 0) {
     await discardTemp(temp, warn);
@@ -371,6 +401,13 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
     // than VALIDATION (§6.5) — the fault is ours, not the operator's.
     throw fail("INTERNAL", `verification of the temporary archive ${temp} failed: ${listed.reason}`, { archive: temp });
   }
+  // The same gate `isc restore` applies: an archive it would refuse is never published in the job's place.
+  const unrestorable = listed.members.map((m) => unsafeMember(m, id)).find((r) => r !== null) ?? (await unsafeLinks(temp, id));
+  if (unrestorable) {
+    await discardTemp(temp, warn);
+    throw fail("VALIDATION", `${jobDir} was not archived: isc restore would refuse its archive (${unrestorable}); the job is kept live`, { job: jobDir });
+  }
+  const held = new Set(listed.members.map((m) => m.replaceAll("\\", "/").replace(/\/+$/, "")));
 
   // Detect a completed concurrent archive before acquisition and discard its temporary;
   // acquisition also reports NOT_FOUND if the directory disappears after this check.
@@ -394,6 +431,13 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
       if (!(await pathExists(jobDir))) abort("the live job directory disappeared");
       if (await pathExists(finalPath)) abort(`another archiver published ${finalPath} first`);
       if (!(await stillMine(job.lockPath))) abort(`${job.lockPath} no longer names this process`);
+      // Removal deletes everything but the lock, so the archive must hold every other path the job has now,
+      // and hold a link as a link: one tar followed would copy another folder in and restore it as the job's own.
+      const tree = await membersToKeep(jobDir, id);
+      const left = tree.keep.filter((m) => !held.has(m));
+      if (left.length) abort(`the archive leaves out ${left.slice(0, 3).join(", ")}${left.length > 3 ? ` and ${left.length - 3} more` : ""}, which removing the live job would delete; the job is kept live`);
+      const followed = tree.links.find((l) => [...held].some((m) => m.startsWith(`${l}/`)));
+      if (followed) abort(`tar copied the contents of ${followed}, a link to a folder elsewhere, into the archive; the job is kept live`);
 
       // --- 5. Publish, then remove ----------------------------------------
       // The absence of `finalPath` was just confirmed under the lock that serializes

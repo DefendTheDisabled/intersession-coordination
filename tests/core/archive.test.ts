@@ -267,7 +267,7 @@ describe("archive and restore round trip (§10.1-§10.3, AC16)", () => {
     await writeFile(join(dir, "sub", "nested.md"), "# nested\n", "utf8");
     await writeFile(join(dir, "sub", "deep", "payload.bin"), BINARY);
 
-    // Recursively placed `.lock` fixtures and orphaned front-matter temporaries (§10.1).
+    // A user's own files named `.lock` in subfolders, which are kept, and orphaned front-matter temporaries (§10.1).
     await writeFile(join(dir, "sub", ".lock"), "111", "utf8");
     await writeFile(join(dir, "sub", "deep", ".lock"), "222", "utf8");
     await writeFile(join(dir, ".plan.md.isc-tmp-1a2b"), "incomplete replacement", "utf8");
@@ -291,7 +291,7 @@ describe("archive and restore round trip (§10.1-§10.3, AC16)", () => {
     return dir;
   }
 
-  test("archives the whole tree except locks and temporaries, then restores every byte", async () => {
+  test("archives the whole tree except the job's own lock and temporaries, then restores every byte", async () => {
     const root = await newRoot();
     const log = terminalLog(5);
     const dir = await richJob(root, log);
@@ -311,7 +311,7 @@ describe("archive and restore round trip (§10.1-§10.3, AC16)", () => {
     expect(members).toContain("job-a/.gitignore");
 
     const basenames = members.map((m) => m.replace(/\/+$/, "").split("/").pop() as string);
-    expect(basenames.filter((b) => b === ".lock")).toEqual([]);
+    expect(members.filter((m) => m.endsWith("/.lock")).sort()).toEqual(["job-a/sub/.lock", "job-a/sub/deep/.lock"]);
     expect(basenames.filter((b) => /^\..*\.isc-tmp-/.test(b))).toEqual([]);
     expect(basenames).not.toContain(CLAIM);
 
@@ -325,7 +325,9 @@ describe("archive and restore round trip (§10.1-§10.3, AC16)", () => {
     expect(await readFile(join(dir, "sub", "nested.md"), "utf8")).toBe("# nested\n");
     expect(await readFile(join(dir, "events.jsonl"), "utf8")).toBe(log);
     expect(Buffer.compare(await readFile(join(dir, "sub", "deep", "payload.bin")), BINARY)).toBe(0);
-    expect(await exists(join(dir, "sub", ".lock"))).toBe(false);
+    expect(await readFile(join(dir, "sub", ".lock"), "utf8")).toBe("111");
+    expect(await readFile(join(dir, "sub", "deep", ".lock"), "utf8")).toBe("222");
+    expect(await exists(join(dir, ".lock"))).toBe(false);
     expect(await exists(join(dir, ".plan.md.isc-tmp-1a2b"))).toBe(false);
     expect(await exists(join(dir, CLAIM))).toBe(false);
 
@@ -708,6 +710,68 @@ describe("restore staging (CP-int-015 Part R)", () => {
 // ===========================================================================
 // §10.2 — transition gates and conservative failure
 // ===========================================================================
+
+describe("archive proves its copy before removing the job", () => {
+  const refusedLive = async (dir: string, pattern: RegExp) => {
+    const err = await archiveJob(dir, 1, noop).catch((e) => e);
+    expect(err).toBeInstanceOf(IscError);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toMatch(pattern);
+    expect((await checkLiveJob(dir)).ok).toBe(true); // the job is kept live
+    expect(await exists(archivePathOf(dir))).toBe(false); // and nothing was published
+    expect((await readdir(join(dir, "..", "_archive")).catch(() => [])).filter((n) => n.endsWith(".part"))).toEqual([]);
+  };
+
+  test("a user's .lock in a subfolder is archived and restored; one in a nested folder named like the job is refused and the job kept", async () => {
+    const root = await newRoot();
+    const kept = await makeJob(root, terminalLog(5), "job-a");
+    await mkdir(join(kept, "notes"), { recursive: true });
+    await writeFile(join(kept, "notes", ".lock"), "the user's file\n");
+    expect(await archiveJob(kept, 1, noop)).toBe(archivePathOf(kept));
+    expect(await listMembers(archivePathOf(kept))).toContain("job-a/notes/.lock");
+    await restoreJob(kept, noop);
+    expect(await readFile(join(kept, "notes", ".lock"), "utf8")).toBe("the user's file\n");
+
+    const nested = await makeJob(root, terminalLog(5), "job-b");
+    await mkdir(join(nested, "sub", "job-b"), { recursive: true });
+    await writeFile(join(nested, "sub", "job-b", ".lock"), "the user's file\n");
+    await refusedLive(nested, /leaves out job-b\/sub\/job-b\/\.lock/);
+    expect(await readFile(join(nested, "sub", "job-b", ".lock"), "utf8")).toBe("the user's file\n");
+  });
+
+  test("a plan of exactly 1 MiB is archived; one byte more is refused and the job kept, so every archive can be read back", async () => {
+    const root = await newRoot();
+    const fits = await makeJob(root, terminalLog(5), "job-a");
+    await writeFile(join(fits, "plan.md"), "x".repeat(1024 * 1024));
+    expect(await archiveJob(fits, 1, noop)).toBe(archivePathOf(fits));
+    const over = await makeJob(root, terminalLog(5), "job-b");
+    await writeFile(join(over, "plan.md"), "x".repeat(1024 * 1024 + 1));
+    await refusedLive(over, /plan\.md is 1048577 bytes, more than the 1048576/);
+  });
+
+  test.if(process.platform === "win32")("a folder junction to a folder outside the job is refused, not copied in; the outside folder is untouched", async () => {
+    const root = await newRoot(), dir = await makeJob(root, terminalLog(5)), outside = join(root, "outside");
+    await mkdir(outside); await writeFile(join(outside, "theirs.txt"), "outside\n");
+    const { symlink } = await import("node:fs/promises");
+    await symlink(outside, join(dir, "linked"), "junction");
+    await refusedLive(dir, /contents of job-a\/linked, a link to a folder elsewhere/);
+    expect(await readFile(join(outside, "theirs.txt"), "utf8")).toBe("outside\n");
+  });
+
+  test.if(process.platform !== "win32")("a link inside the job is archived as a link; one restore would refuse, to an absolute path, is refused and the job kept", async () => {
+    const { readlink, symlink } = await import("node:fs/promises");
+    const root = await newRoot();
+    const inTree = await makeJob(root, terminalLog(5), "job-a");
+    await symlink("plan.md", join(inTree, "plan-link"));
+    await archiveJob(inTree, 1, noop);
+    await restoreJob(inTree, noop);
+    expect(await readlink(join(inTree, "plan-link"))).toBe("plan.md");
+
+    const absolute = await makeJob(root, terminalLog(5), "job-b");
+    await symlink("/etc/hostname", join(absolute, "abs-link"));
+    await refusedLive(absolute, /isc restore would refuse its archive \(link member 'job-b\/abs-link' targets an absolute path/);
+  });
+});
 
 describe("archive transition gates (§10.2, AC17)", () => {
   test("a mutating archive of an ineligible job is VALIDATION and touches nothing", async () => {
