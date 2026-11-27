@@ -253,11 +253,11 @@ test("the tab item says what Open does here: a new tab, the tab it has (a child'
 })
 // Open in new window exists only on Windows; on Linux Details shows the launcher's command instead (window.test.ts). These
 // fixtures follow Windows path rules, such as case-insensitive comparison, so they run on Windows only.
-test.skipIf(process.platform !== "win32")("Open in new window: second, in any window of the home (an agent's watch window too), only with the home launcher, the session's folder outside the home and a binding to the service registered in the launcher's home; a fresh proof before each launch; hand-off, failure and unknown are shown, the reason goes to Details, nothing retries; seven mutations killed by assertion", async () => {
+test.skipIf(process.platform !== "win32")("Open in new window: second, in any window of the home (an agent's watch window too), only with the home launcher, a session folder it can pass on (inside the home or not) and a binding to the service registered in the launcher's home; a fresh proof before each launch; hand-off, failure and unknown are shown, the reason goes to Details, nothing retries; seven mutations killed by assertion", async () => {
   const launcher = { argv: ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-File", "C:\\h\\launch\\Start-Daily.ps1", "-OcHome", "C:\\h", "-Verb", "open", "-Project", "{folder}", "-OpenSession", "{session}"],
-    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false, outsideHomeOnly: true }, session = s("ses_a")
+    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false }, session = s("ses_a")
   const bound = { stateHome: "C:/h/state", file: "C:\\H\\state\\opencode\\service-local.json", pid: 7, nativeID: "native_a" }
-  const inHome = { ...s("ses_a"), location: { directory: "C:\\h\\config\\opencode" } }
+  const inHome = { ...s("ses_a"), location: { directory: "C:\\h\\projects\\demo" } }, unpassable = { ...s("ses_a"), location: { directory: "C:\\h\\a;b" } }
   const check = async (text: string) => {
     const a = actionFixture(text), titles = (node: any) => a.f.sessionItems(a.c, node).map((i: any) => i.title)
     a.c.setBinding(bound)
@@ -269,11 +269,12 @@ test.skipIf(process.platform !== "win32")("Open in new window: second, in any wi
     expect(titles({ id: "ses_a", resolved: true, session })).toEqual(["Open in new tab", "Details", "Copy session ID"]) // a watch window of another home's service: confusable, refused
     a.c.setBinding(bound)
     expect(titles({ id: "ses_a", resolved: true, session })).toEqual(["Open in new tab", "Open in new window", "Details", "Copy session ID"])
-    expect(titles({ id: "ses_a", resolved: true, session: inHome })).toEqual(["Open in new tab", "Details", "Copy session ID"]) // the launcher opens only folders outside its home
+    expect(titles({ id: "ses_a", resolved: true, session: inHome })).toEqual(["Open in new tab", "Open in new window", "Details", "Copy session ID"]) // which folders it opens is the launcher's own rule
+    expect(titles({ id: "ses_a", resolved: true, session: unpassable })).toEqual(["Open in new tab", "Details", "Copy session ID"]) // a folder Windows Terminal would split
     expect(titles({ id: "ses_a", resolved: true })).toEqual(["Open in new tab", "Details", "Copy session ID"]) // no directory known
     // Details says why the item is missing when the home sets a launcher; a folder it can open gives no line, and no launcher setting none.
-    expect(a.f.newWindowReason(a.c, "ses_a", inHome.location.directory)).toContain("outside the home"); expect(a.f.newWindowReason(a.c, "ses_a", "C:/fixture/demo")).toBeNull()
-    const launcherSet = a.c.launcher; a.c.launcher = () => "not configured"; expect(a.f.newWindowReason(a.c, "ses_a", inHome.location.directory)).toBeNull(); a.c.launcher = launcherSet
+    expect(a.f.newWindowReason(a.c, "ses_a", unpassable.location.directory)).toContain("cannot be passed on intact"); expect(a.f.newWindowReason(a.c, "ses_a", inHome.location.directory)).toBeNull()
+    const launcherSet = a.c.launcher; a.c.launcher = () => "not configured"; expect(a.f.newWindowReason(a.c, "ses_a", unpassable.location.directory)).toBeNull(); a.c.launcher = launcherSet
     // A host-issued ID is offered as one argument where the launcher can take it: ses_R&D under PowerShell, not under cmd.exe, which would split it at &.
     expect(titles({ id: "ses_R&D", resolved: true, session: { ...session, id: "ses_R&D" } })).toEqual(["Open in new tab", "Open in new window", "Details", "Copy session ID"])
     a.c.launcher = () => ({ ...launcher, cmd: true })
@@ -309,7 +310,7 @@ test.skipIf(process.platform !== "win32")("Open in new window: second, in any wi
 // fixtures follow Windows path rules, such as case-insensitive comparison, so they run on Windows only.
 test.skipIf(process.platform !== "win32")("Open in new window checks at the click that the service still has the session: a resolving one launches; one the service says is deleted, or one it cannot confirm, is refused with nothing started; two mutations killed by assertion", async () => {
   const launcher = { argv: ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-File", "C:\\h\\launch\\Start-Daily.ps1", "-OcHome", "C:\\h", "-Verb", "open", "-Project", "{folder}", "-OpenSession", "{session}"],
-    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false, outsideHomeOnly: true }, session = s("ses_a")
+    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false }, session = s("ses_a")
   const bound = { stateHome: "C:/h/state", file: "C:\\H\\state\\opencode\\service-local.json", pid: 7, nativeID: "native_a" }
   // The client's typed 404 (sessionGone): for this session, and the confusable one naming another session.
   const gone = (id: string) => Object.assign(new Error("session not found"), { _tag: "SessionNotFoundError", sessionID: id })
@@ -357,7 +358,7 @@ test("Participant Actions: explicit Wake/Mention only in open jobs, user exclude
 })
 test("an item, menu or dialog left open across a new root or a rebind does nothing but say it is out of date, and is never aimed at the new one; controls act once; four mutations killed by assertion", async () => {
   const launcher = { argv: ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-File", "C:\\h\\launch\\Start-Daily.ps1", "-OcHome", "C:\\h", "-Verb", "open", "-Project", "{folder}", "-OpenSession", "{session}"],
-    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false, outsideHomeOnly: true }, session = s("ses_a")
+    home: "C:\\h", registration: "C:\\h\\state\\opencode\\service-local.json", serviceConfig: "C:\\h\\config\\opencode\\service-local.json", cmd: false }, session = s("ses_a")
   const bound = { stateHome: "C:/h/state", file: "C:\\H\\state\\opencode\\service-local.json", pid: 7, nativeID: "native_a" }
   const by = "Builder-GPT@demo:ses_a", STALE = stamps.STALE
   const check = async (text: string) => {

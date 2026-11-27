@@ -823,12 +823,9 @@ there or in `cmd.exe`, after the console's checks, so the console checks each ar
   launcher script under that home's `launcher` folder. A list whose fixed absolute paths all lie
   outside that home is refused; this catches a value copied from another home's settings, but does
   not prove that a list naming something in this home opens this home.
-- Where the list runs the daily home launcher script `Start-OcV2Daily.ps1` (PowerShell's `-File`
-  operand, not the same name given as another argument's value), which refuses folders inside its
-  home, the session's folder must lie outside that home, so the console offers the
-  item only for sessions working in folders outside it. acf-opencode's public launcher, its
-  `acf.cmd` or Bun-direct `launcher.ts run` value, takes any existing folder, so with it the item
-  is also offered for a folder inside the home.
+- Which folders the launcher opens is the launcher's own rule, applied when it runs; the console
+  does not infer one from a script's name. acf-opencode's public launcher, its `acf.cmd` or
+  Bun-direct `launcher.ts run` value, takes any existing folder, the home's own included.
 
 When the setting is present but cannot open a session (it is invalid, or that session's folder
 fails a check above), the item is hidden and the session's Details says why.

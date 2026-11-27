@@ -17,40 +17,12 @@ import { win32 } from "node:path"
  * The list is a trusted launcher contract written by the install: the checks below catch a value copied from elsewhere or one Windows Terminal
  * would not pass intact, not a list that deliberately names this home while opening another.
  */
-export type Launcher = { argv: readonly string[]; home: string; registration: string; serviceConfig: string; cmd: boolean; outsideHomeOnly: boolean }
+export type Launcher = { argv: readonly string[]; home: string; registration: string; serviceConfig: string; cmd: boolean }
 export const FOLDER = "{folder}", SESSION = "{session}"
 
 const absolute = (p: string) => /^[A-Za-z]:[\\/]/.test(p)
 /** A session ID as the host defines one (it starts with `ses`); what Windows Terminal can pass on is checked separately (passable). */
 const nativeSession = (id: string) => id.startsWith("ses")
-/**
- * ISC's developers' own daily launcher script, `Start-OcV2Daily.ps1`, opens only existing project folders outside its home and refuses any
- * other. acf-opencode's public launcher (`acf.cmd`, or its Bun-direct `launcher.ts run`) takes any existing folder, the home's own
- * included, so the rule follows the launcher the home's setting runs, not every launcher: it applies when PowerShell itself runs that
- * script as its `-File` operand, not when the name, or a `-File`, only appears among the arguments PowerShell hands to something else.
- */
-const DAILY_LAUNCHER = /^start-ocv2daily\.ps1$/i
-const isPowerShell = (program: string) => /^(?:pwsh|powershell)(?:\.exe)?$/i.test(win32.basename(program))
-/** PowerShell's own leading parameters: switches, and those that take one value. */
-const PS_SWITCH = /^-(?:noprofile|nop|noninteractive|noni|nologo|nol|noexit|noe|sta|mta|login|l|interactive|i|noprofileloadtime)$/i
-const PS_VALUE = /^-(?:executionpolicy|ex|ep|windowstyle|w|workingdirectory|wd|configurationname|config|outputformat|o|of|inputformat|inp|if|settingsfile|settings|custompipename)$/i
-/**
- * The script PowerShell itself runs: the operand of a `-File` (or `-f`) reached through PowerShell's own leading parameters, or null.
- * Anything else first (a script given by position, `-Command`, an unknown parameter) ends PowerShell's own part of the list, and every
- * later argument is that script's or command's data. A null answer only drops the console's copy of the daily script's folder rule;
- * that script still applies the rule itself.
- */
-function powerShellScript(argv: readonly string[]): string | null {
-  if (!isPowerShell(argv[0]!)) return null
-  for (let i = 1; i < argv.length; i++) {
-    const a = argv[i]!
-    if (/^-(?:f|file)$/i.test(a)) { const script = argv[i + 1]; return script !== undefined && !placeholder(script) ? script : null }
-    if (PS_SWITCH.test(a)) continue
-    if (PS_VALUE.test(a)) { i++; continue }
-    return null
-  }
-  return null
-}
 const safe = (s: string) => !/["\r\n\0]/.test(s)
 /**
  * One argument Windows Terminal passes on intact: it splits its command line at `;` (its command separator), re-quotes an argument with a
@@ -118,21 +90,19 @@ export function launcherOf(option: unknown, stateHome: string | undefined, platf
     if (c < 0 || command === undefined || placeholder(command)) return "the home's console.launcher setting runs cmd.exe without a command after /c"
     if (CMD_COMMAND.test(command)) return "the home's console.launcher setting runs cmd.exe on a command whose path has a space or one of ( ) , = ;, which cmd /c does not keep whole; use the launcher's Bun-direct value"
   }
-  return { argv, home, registration: win32.join(home, "state", "opencode", "service-local.json"), serviceConfig: win32.join(home, "config", "opencode", "service-local.json"), cmd,
-    outsideHomeOnly: DAILY_LAUNCHER.test(win32.basename(powerShellScript(argv) ?? "")) }
+  return { argv, home, registration: win32.join(home, "state", "opencode", "service-local.json"), serviceConfig: win32.join(home, "config", "opencode", "service-local.json"), cmd }
 }
 /** The launcher list's fixed absolute paths (its program, script, home), each of which must exist before a launch. */
 export const launcherPaths = (l: Pick<Launcher, "argv">) => l.argv.filter((a) => !placeholder(a) && absolute(a))
 
 /**
  * Why the launcher cannot open this session's folder, or null: the folder must pass through Windows Terminal (and cmd.exe, when the
- * launcher runs under it) intact, and the developers' daily launcher script also opens only folders outside its home (DAILY_LAUNCHER).
+ * launcher runs under it) intact. Which folders a launcher accepts is the launcher's own rule, applied when it runs.
  */
-export function folderRefusal(directory: string, launcher: Pick<Launcher, "home" | "cmd" | "outsideHomeOnly">): string | null {
+export function folderRefusal(directory: string, launcher: Pick<Launcher, "cmd">): string | null {
   const d = directoryArg(directory)
   if (!absolute(directory) || !passable(d)) return "the session's folder cannot be passed on intact"
-  if (launcher.cmd && CMD_META.test(d)) return "the session's folder holds a character cmd.exe would act on (& | < > ^ !)"
-  return launcher.outsideHomeOnly && inside(directory, launcher.home) ? "the home's launcher opens only project folders outside the home" : null
+  return launcher.cmd && CMD_META.test(d) ? "the session's folder holds a character cmd.exe would act on (& | < > ^ !)" : null
 }
 
 /**

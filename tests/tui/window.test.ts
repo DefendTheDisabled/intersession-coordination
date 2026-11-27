@@ -21,8 +21,8 @@ async function killed(run: () => unknown) {
   if (!(failure instanceof Error) || failure instanceof SyntaxError || failure instanceof ReferenceError || failure instanceof TypeError || !/^expect\(/.test(failure.message)) throw new Error(`mutation died for a reason other than a failed assertion: ${String(failure).split("\n")[0]}`)
 }
 
-const PWSH = "C:\\Program Files\\PowerShell\\7\\pwsh.exe", SCRIPT = "C:\\fixture\\daily\\launch\\Start-OcV2Daily.ps1", HOME = "C:\\fixture\\daily"
-/** A daily home's value: PowerShell 7 by its full path and -OcHome (the launcher's parameter is Mandatory). */
+const PWSH = "C:\\Program Files\\PowerShell\\7\\pwsh.exe", SCRIPT = "C:\\fixture\\daily\\launch\\open-home.ps1", HOME = "C:\\fixture\\daily"
+/** A home's own PowerShell launcher script: PowerShell 7 by its full path and the script's own parameters. */
 const DAILY_OPTION = [PWSH, "-NoProfile", "-File", SCRIPT, "-OcHome", HOME, "-Verb", "open", "-Project", "{folder}", "-OpenSession", "{session}"]
 /** The public launcher's values, the Windows one under a fixture home. */
 const PUB = "C:\\Profiles\\fixture\\acf-home", PUBLIC_OPTION = ["cmd.exe", "/d", "/c", `${PUB}\\acf.cmd`, "{folder}", "--session", "{session}"]
@@ -31,8 +31,8 @@ const LINUX_OPTION = ["/home/fixture/acf-home/acf", "{folder}", "--session", "{s
 const BUN_EXE = "C:\\Profiles\\fixture\\.bun\\bin\\bun.exe"
 const BUN_OPTION = [BUN_EXE, "--cwd", `${PUB}\\launcher`, "--no-env-file", "--no-install", `${PUB}\\launcher\\launcher.ts`, "run", "{folder}", "--session", "{session}"]
 const files = (home: string) => ({ registration: `${home}\\state\\opencode\\service-local.json`, serviceConfig: `${home}\\config\\opencode\\service-local.json` })
-const DAILY: real.Launcher = { argv: DAILY_OPTION, home: HOME, ...files(HOME), cmd: false, outsideHomeOnly: true }
-const PUBLIC: real.Launcher = { argv: PUBLIC_OPTION, home: PUB, ...files(PUB), cmd: true, outsideHomeOnly: false }
+const DAILY: real.Launcher = { argv: DAILY_OPTION, home: HOME, ...files(HOME), cmd: false }
+const PUBLIC: real.Launcher = { argv: PUBLIC_OPTION, home: PUB, ...files(PUB), cmd: true }
 const WT = "C:\\Profiles\\fixture\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe"
 const with_ = (argv: string[], at: number, value: string) => argv.map((a, i) => i === at ? value : a)
 
@@ -53,19 +53,21 @@ test("the launcher's home is the folder holding the console's state home, and th
   const check = (m: typeof real) => {
     expect(m.launcherOf(DAILY_OPTION, `${HOME}\\state`, "win32")).toEqual(DAILY)
     expect(m.launcherOf(PUBLIC_OPTION, `${PUB}\\state`, "win32")).toEqual(PUBLIC)
-    expect(m.launcherOf(BUN_OPTION, `${PUB}\\state`, "win32")).toEqual({ argv: BUN_OPTION, home: PUB, ...files(PUB), cmd: false, outsideHomeOnly: false })
+    expect(m.launcherOf(BUN_OPTION, `${PUB}\\state`, "win32")).toEqual({ argv: BUN_OPTION, home: PUB, ...files(PUB), cmd: false })
     expect((m.launcherOf(DAILY_OPTION, "c:/FIXTURE/daily/state/", "win32") as real.Launcher).argv).toEqual(DAILY_OPTION) // the same folder written another way
     for (const r of [m.launcherOf(DAILY_OPTION, `${HOME}\\state`, "linux"), m.launcherOf(LINUX_OPTION, "/home/fixture/acf-home/state", "linux"), m.launcherOf(undefined, `${HOME}\\state`, "win32"),
       m.launcherOf(SCRIPT, `${HOME}\\state`, "win32"), // 014a's earlier single-path form
       m.launcherOf(DAILY_OPTION, "C:\\fixture\\other-home\\state", "win32"), // another home's console: the list names nothing in it
       m.launcherOf(DAILY_OPTION, undefined, "win32"), m.launcherOf(DAILY_OPTION, "state", "win32"), m.launcherOf(DAILY_OPTION, HOME, "win32"),
-      m.launcherOf(with_(DAILY_OPTION, 3, "C:\\a;b\\launch\\Start-OcV2Daily.ps1"), "C:\\a;b\\state", "win32")])
+      m.launcherOf(with_(DAILY_OPTION, 3, "C:\\a;b\\launch\\open-home.ps1"), "C:\\a;b\\state", "win32"),
+      m.launcherOf(DAILY_OPTION.map((a) => a.replace(HOME, "C:\\fixture\\daily2")), `${HOME}\\state`, "win32")]) // a sibling whose name only begins with the home's
       expect(typeof r).toBe("string")
   }
   check(real); check(build())
   await killed(() => check(build(once(text, "if (!fixed.some((a) => absolute(a) && inside(a, home))) return", "if (false) return"))))
   await killed(() => check(build(once(text, 'win32.basename(win32.resolve(stateHome)).toLowerCase() !== "state"', "false"))))
   await killed(() => check(build(once(text, 'if (platform !== "win32") return', "if (false) return"))))
+  await killed(() => check(build(once(text, "d.startsWith(`${h}\\\\`)", "d.startsWith(h)"))))
 })
 
 test("cmd.exe, by any case or full path: no cmd characters (! included) in its fixed arguments, a command after /c, and a command path without a space or ( ) , = ;; the same list under pwsh or Bun keeps them; five mutations killed", async () => {
@@ -98,51 +100,25 @@ test("cmd.exe, by any case or full path: no cmd characters (! included) in its f
   await killed(() => check(build(once(text, 'const CMD_META = /[&|<>^"!]/', 'const CMD_META = /[&|<>^"]/'))))
 })
 
-test("session folders: outside the home and passable; under cmd.exe none of & | < > ^ !; the pwsh and Bun lists allow them; two mutations killed", async () => {
+test("session folders: passable, inside the home or not; under cmd.exe none of & | < > ^ !; the pwsh and Bun lists allow them; mutation killed", async () => {
   const check = (m: typeof real) => {
-    for (const ok of ["C:\\work\\project", "C:\\a b\\project\\", "C:\\", "C:\\fixture\\daily2", "C:\\R&D\\a^b", "C:\\a|b", "C:\\a!b!"]) expect(m.folderRefusal(ok, DAILY)).toBeNull()
-    for (const bad of [HOME, `${HOME}\\config\\opencode`, "c:/FIXTURE/DAILY/x", "relative\\x", "C:\\a;b", 'C:\\a"b', "C:\\a\r\nb", "C:\\a\tb"]) expect(typeof m.folderRefusal(bad, DAILY)).toBe("string")
+    for (const ok of ["C:\\work\\project", "C:\\a b\\project\\", "C:\\", "C:\\fixture\\daily2", "C:\\R&D\\a^b", "C:\\a|b", "C:\\a!b!", HOME, `${HOME}\\projects\\demo`, "c:/FIXTURE/DAILY/x"]) expect(m.folderRefusal(ok, DAILY)).toBeNull()
+    for (const bad of ["relative\\x", "C:\\a;b", 'C:\\a"b', "C:\\a\r\nb", "C:\\a\tb"]) expect(typeof m.folderRefusal(bad, DAILY)).toBe("string")
     for (const bad of ["C:\\R&D", "C:\\a|b", "C:\\a<b", "C:\\a>b", "C:\\a^b", "C:\\x!PATH!y"]) expect(typeof m.folderRefusal(bad, PUBLIC)).toBe("string")
     expect(m.folderRefusal("C:\\proj dir", PUBLIC)).toBeNull() // a spaced folder after cmd's unquoted command is kept
   }
   check(real); check(build())
-  await killed(() => check(build(once(text, "d.startsWith(`${h}\\\\`)", "d.startsWith(h)"))))
-  await killed(() => check(build(once(text, "if (launcher.cmd && CMD_META.test(d)) return", "if (false) return"))))
+  await killed(() => check(build(once(text, "return launcher.cmd && CMD_META.test(d) ?", "return false ?"))))
 })
 
-test("the outside-the-home rule is the daily launcher's own: the public launchers open an existing folder inside the home, the daily one still refuses it; two mutations killed", async () => {
-  const check = (m: typeof real) => {
-    const bun = m.launcherOf(BUN_OPTION, `${PUB}\\state`, "win32") as real.Launcher, pub = m.launcherOf(PUBLIC_OPTION, `${PUB}\\state`, "win32") as real.Launcher
-    const daily = m.launcherOf(DAILY_OPTION, `${HOME}\\state`, "win32") as real.Launcher
-    expect([bun.outsideHomeOnly, pub.outsideHomeOnly, daily.outsideHomeOnly]).toEqual([false, false, true])
-    // The same project, a folder inside each launcher's home.
-    expect(m.folderRefusal(`${PUB}\\projects\\demo`, bun)).toBeNull(); expect(m.folderRefusal(`${PUB}\\projects\\demo`, pub)).toBeNull()
-    expect(m.terminalCommand(WT, bun, { sessionID: "ses_abc", directory: `${PUB}\\projects\\demo` }).slice(-3)).toEqual([`${PUB}\\projects\\demo`, "--session", "ses_abc"])
-    expect(m.folderRefusal(`${HOME}\\projects\\demo`, daily)).toContain("outside the home")
-    expect(() => m.terminalCommand(WT, daily, { sessionID: "ses_abc", directory: `${HOME}\\projects\\demo` })).toThrow()
-    // The daily script by any case or folder is the daily launcher; a script merely in a folder named like it is not.
-    expect((m.launcherOf(with_(DAILY_OPTION, 3, "C:\\fixture\\daily\\launch\\START-OCV2DAILY.PS1"), `${HOME}\\state`, "win32") as real.Launcher).outsideHomeOnly).toBe(true)
-    expect((m.launcherOf(with_(DAILY_OPTION, 3, "C:\\fixture\\daily\\Start-OcV2Daily.ps1\\other.ps1"), `${HOME}\\state`, "win32") as real.Launcher).outsideHomeOnly).toBe(false)
-    // It is the script PowerShell runs (-File, or its short -f), not the same name given as another argument's value.
-    expect((m.launcherOf(with_(DAILY_OPTION, 2, "-f"), `${HOME}\\state`, "win32") as real.Launcher).outsideHomeOnly).toBe(true)
-    const named = [...BUN_OPTION.slice(0, -4), "--note", `${PUB}\\launch\\Start-OcV2Daily.ps1`, ...BUN_OPTION.slice(-4)]
-    const asData = m.launcherOf(named, `${PUB}\\state`, "win32") as real.Launcher
-    expect(asData.outsideHomeOnly).toBe(false); expect(m.folderRefusal(`${PUB}\\projects\\demo`, asData)).toBeNull()
-    const pwshData = [PWSH, "-NoProfile", "-File", `${PUB}\\launch\\other.ps1`, "-Note", `${PUB}\\launch\\Start-OcV2Daily.ps1`, "-Project", "{folder}", "-OpenSession", "{session}"]
-    expect((m.launcherOf(pwshData, `${PUB}\\state`, "win32") as real.Launcher).outsideHomeOnly).toBe(false)
-    // A -File PowerShell hands to another script or command is that script's data, not PowerShell's own operand.
-    const dailyScript = `${PUB}\\launch\\Start-OcV2Daily.ps1`, tail = ["-Project", "{folder}", "-OpenSession", "{session}"]
-    for (const handed of [[PWSH, "-NoProfile", `${PUB}\\launch\\other.ps1`, "-File", dailyScript, ...tail], [PWSH, "-NoProfile", "-Command", `& '${PUB}\\launch\\other.ps1'`, "-File", dailyScript, ...tail]])
-      expect((m.launcherOf(handed, `${PUB}\\state`, "win32") as real.Launcher).outsideHomeOnly).toBe(false)
-    // PowerShell's own parameters before -File, with and without a value, still reach the operand.
-    expect((m.launcherOf([PWSH, "-NoLogo", "-ExecutionPolicy", "Bypass", "-File", dailyScript, ...tail], `${PUB}\\state`, "win32") as real.Launcher).outsideHomeOnly).toBe(true)
+test("which folders a launcher opens is its own rule: the console offers an existing folder inside the home to every launcher, a PowerShell script's included, and still refuses one it cannot pass on", () => {
+  const bun = real.launcherOf(BUN_OPTION, `${PUB}\\state`, "win32") as real.Launcher, script = real.launcherOf(DAILY_OPTION, `${HOME}\\state`, "win32") as real.Launcher
+  for (const [launcher, home] of [[bun, PUB], [script, HOME]] as const) {
+    expect(real.folderRefusal(`${home}\\projects\\demo`, launcher)).toBeNull()
+    expect(real.terminalCommand(WT, launcher, { sessionID: "ses_abc", directory: `${home}\\projects\\demo` })).toContain(`${home}\\projects\\demo`)
+    expect(real.folderRefusal(`${home}\\a;b`, launcher)).toContain("cannot be passed on intact")
   }
-  check(real); check(build())
-  await killed(() => check(build(once(text, "return launcher.outsideHomeOnly && inside(directory, launcher.home) ?", "return inside(directory, launcher.home) ?"))))
-  await killed(() => check(build(once(text, 'outsideHomeOnly: DAILY_LAUNCHER.test(win32.basename(powerShellScript(argv) ?? ""))', "outsideHomeOnly: true"))))
-  await killed(() => check(build(once(text, 'outsideHomeOnly: DAILY_LAUNCHER.test(win32.basename(powerShellScript(argv) ?? ""))', "outsideHomeOnly: argv.some((a) => DAILY_LAUNCHER.test(win32.basename(a)))"))))
-  // The earlier rule, the first -File anywhere in the list, takes the -File handed to another script.
-  await killed(() => check(build(once(text, "    return null\n  }\n  return null\n}", "  }\n  const i = argv.findIndex((a, n) => n > 0 && /^-(?:f|file)$/i.test(a)), script = argv[i + 1]\n  return i > 0 && script !== undefined && !placeholder(script) ? script : null\n}"))))
+  expect(Object.keys(script).sort()).toEqual(["argv", "cmd", "home", "registration", "serviceConfig"]) // no rule taken from a script's file name
 })
 
 test("Windows Terminal quotes only an argument holding an ASCII space (WT 1.25.3131.0 AppCommandlineArgs.cpp:674-692), so a tab is refused in the list and the folder; mutation killed", async () => {
@@ -180,13 +156,13 @@ test("the exact argument list the console starts: the daily list byte for byte, 
       SCRIPT, "-OcHome", HOME, "-Verb", "open", "-Project", "C:\\proj\\a b", "-OpenSession", "ses_abc"])
     expect(m.terminalCommand(WT, PUBLIC, { sessionID: "ses_abc", directory: "C:\\proj\\a b" })).toEqual([WT, "-w", "new", "new-tab", "--reloadEnvironment", "--", "cmd.exe", "/d", "/c",
       `${PUB}\\acf.cmd`, "C:\\proj\\a b", "--session", "ses_abc"])
-    const bun: real.Launcher = { argv: BUN_OPTION, home: PUB, ...files(PUB), cmd: false, outsideHomeOnly: false }
+    const bun: real.Launcher = { argv: BUN_OPTION, home: PUB, ...files(PUB), cmd: false }
     expect(m.terminalCommand(WT, bun, { sessionID: "ses_abc", directory: "C:\\R&D\\a b" })).toEqual([WT, "-w", "new", "new-tab", "--reloadEnvironment", "--", BUN_EXE, "--cwd", `${PUB}\\launcher`,
       "--no-env-file", "--no-install", `${PUB}\\launcher\\launcher.ts`, "run", "C:\\R&D\\a b", "--session", "ses_abc"]) // & is data without cmd.exe
     expect(() => m.terminalCommand(WT, bun, { sessionID: "ses_abc", directory: "C:\\a%b%" })).toThrow()
     expect(real.launcherPaths(bun)).toEqual([BUN_EXE, `${PUB}\\launcher`, `${PUB}\\launcher\\launcher.ts`])
     expect(m.terminalCommand(WT, DAILY, { sessionID: "ses_abc", directory: "C:\\" }).at(-3)).toBe("C:\\")
-    for (const bad of [{ sessionID: "ses_a;b", directory: "C:\\p" }, { sessionID: "msg_a", directory: "C:\\p" }, { sessionID: "ses_a", directory: "C:\\a;b" }, { sessionID: "ses_a", directory: 'C:\\a"b' }, { sessionID: "ses_a", directory: "relative" }, { sessionID: "ses_a", directory: `${HOME}\\x` }])
+    for (const bad of [{ sessionID: "ses_a;b", directory: "C:\\p" }, { sessionID: "msg_a", directory: "C:\\p" }, { sessionID: "ses_a", directory: "C:\\a;b" }, { sessionID: "ses_a", directory: 'C:\\a"b' }, { sessionID: "ses_a", directory: "relative" }])
       expect(() => m.terminalCommand(WT, DAILY, bad)).toThrow()
     expect(() => m.terminalCommand(WT, PUBLIC, { sessionID: "ses_a", directory: "C:\\R&D" })).toThrow()
     expect(m.terminalCommand(WT, DAILY, { sessionID: "ses_a", directory: "C:\\R&D" }).at(-3)).toBe("C:\\R&D")
@@ -209,9 +185,9 @@ test("the exact argument list the console starts: the daily list byte for byte, 
 test("Windows Terminal expands %NAME% across the whole child command line (WT 1.25.3131.0 ConptyConnection.cpp:55), so % is refused in a folder and in the launcher's list; & and ^ stay data under pwsh; mutation killed", async () => {
   const check = (m: typeof real) => {
     expect(typeof m.folderRefusal("C:\\projects\\%USERNAME%\\job", DAILY)).toBe("string")
-    expect(typeof m.launcherOf(with_(DAILY_OPTION, 3, "C:\\homes\\%USERNAME%\\home\\launch\\Start-OcV2Daily.ps1"), "C:\\homes\\%USERNAME%\\home\\state", "win32")).toBe("string")
+    expect(typeof m.launcherOf(with_(DAILY_OPTION, 3, "C:\\homes\\%USERNAME%\\home\\launch\\open-home.ps1"), "C:\\homes\\%USERNAME%\\home\\state", "win32")).toBe("string")
     expect(() => m.terminalCommand(WT, DAILY, { sessionID: "ses_a", directory: "C:\\a%b%c" })).toThrow()
-    expect(() => m.terminalCommand(WT, { ...DAILY, argv: with_(DAILY_OPTION, 3, "C:\\%x%\\launch\\Start-OcV2Daily.ps1") }, { sessionID: "ses_a", directory: "C:\\p" })).toThrow()
+    expect(() => m.terminalCommand(WT, { ...DAILY, argv: with_(DAILY_OPTION, 3, "C:\\%x%\\launch\\open-home.ps1") }, { sessionID: "ses_a", directory: "C:\\p" })).toThrow()
     expect(m.folderRefusal("C:\\R&D\\a^b", DAILY)).toBeNull()
   }
   check(real); check(build())
@@ -244,8 +220,8 @@ test("the hand-off: checks in order, the launcher's own paths, the alias from th
   expect(p.calls[0]!.command).toEqual(real.terminalCommand(WT, PUBLIC, { sessionID: "ses_a", directory: "C:\\proj" }))
   expect(p.checked).toEqual(["C:\\proj", `${PUB}\\acf.cmd`, WT])
   const nothing = async (over: Partial<WindowEffects>, directory = "C:\\proj", launcher = DAILY) => { const b = fx(over); const r = await launchWindow(launcher, "ses_a", directory, b.effects); expect(r.kind).toBe("failed"); expect(b.calls).toEqual([]); return (r as { reason: string }).reason }
-  expect(await nothing({}, `${HOME}\\config`)).toContain("outside the home")
-  // The public launcher takes an existing folder inside its home: handed off.
+  expect(await nothing({}, `${HOME}\\a;b`)).toContain("cannot be passed on intact")
+  // An existing folder inside the home is handed off; whether the launcher opens it is the launcher's own rule.
   const inside = fx(), bun = real.launcherOf(BUN_OPTION, `${PUB}\\state`, "win32") as real.Launcher
   expect(await launchWindow(bun, "ses_a", `${PUB}\\projects\\demo`, inside.effects)).toEqual({ kind: "handed-off" })
   expect(inside.calls[0]!.options.cwd).toBe(`${PUB}\\projects\\demo`)
@@ -312,7 +288,7 @@ test.skipIf(process.platform !== "win32")("real process, no window: the public c
     const slashS = real.launcherOf(["cmd.exe", "/d", "/s", "/c", join(plainHome, "acf.cmd"), "{folder}", "--session", "{session}"], join(dir, "plain", "state"), "win32") as real.Launcher
     expect(run(tab(slashS, "C:\\proj dir"))).toEqual({ code: 0, out: "1=[C:\\proj dir] 2=[--session] 3=[ses_abc]" }) // /s strips nothing before an unquoted command
     // Refused, and calibrated: the same list built without the refusal does break.
-    const spacedHome = home("a b"), spaced: real.Launcher = { argv: option(spacedHome), home: spacedHome, ...files(spacedHome), cmd: true, outsideHomeOnly: false }
+    const spacedHome = home("a b"), spaced: real.Launcher = { argv: option(spacedHome), home: spacedHome, ...files(spacedHome), cmd: true }
     expect(typeof real.launcherOf(option(spacedHome), join(spacedHome, "state"), "win32")).toBe("string")
     expect(run(tab(spaced, "C:\\proj dir")).code).not.toBe(0)
     expect(typeof real.folderRefusal("C:\\a&b", plain)).toBe("string")
@@ -327,7 +303,7 @@ test.skipIf(process.platform !== "win32")("real process, no window: the public c
     expect(run(idTab(plain, "ses_review-2"))).toEqual({ code: 0, out: "1=[C:\\proj] 2=[--session] 3=[ses_review-2]" })
     // A command path cmd splits at punctuation: refused, and calibrated against the real break; @ is kept and runs intact.
     for (const name of ["p(q)", "c,d", "e=f"]) {
-      const h = home(name), l: real.Launcher = { argv: option(h), home: h, ...files(h), cmd: true, outsideHomeOnly: false }
+      const h = home(name), l: real.Launcher = { argv: option(h), home: h, ...files(h), cmd: true }
       expect(typeof real.launcherOf(option(h), join(h, "state"), "win32")).toBe("string")
       expect(run(tab(l, "C:\\proj")).out).not.toBe("1=[C:\\proj] 2=[--session] 3=[ses_abc]")
     }
