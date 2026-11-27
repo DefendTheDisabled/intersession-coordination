@@ -191,17 +191,22 @@ export function notSentText(reason: string): string {
 }
 
 /**
- * What a send shows: a toast when the post was refused or unconfirmed; after a confirmed post, one line for
- * the wakes that failed and one for those not confirmed, by agent name. Nothing for what went right.
+ * What a send shows: a toast when the post was refused or unconfirmed; after a confirmed post, one line each, by agent
+ * name, for the wakes that failed, the running members that were not woken (told by their notice, or with notices off
+ * not told at all), and the wakes not confirmed. Nothing for what went right.
  */
 export function postToasts(r: PostResult): Toast[] {
   if (r.kind === "not-sent") return [{ variant: "error", message: notSentText(r.reason) }]
   if (r.kind === "unknown") return [{ variant: "warning", message: "Not confirmed: check the job before resending" }]
   const missed = r.wakes.filter((w) => !w.reached)
-  const failed = missed.filter((w) => /(?:^|; )(?:not delivered|wake failed)\b/.test(w.text)), unknown = missed.filter((w) => !failed.includes(w))
+  const failed = missed.filter((w) => /(?:^|; )(?:not delivered|wake failed)\b/.test(w.text))
+  const noticed = missed.filter((w) => w.notice === "on"), untold = missed.filter((w) => w.notice === "off")
+  const unknown = missed.filter((w) => !failed.includes(w) && w.notice === undefined)
   const names = (ws: WakeOutcome[]) => [...new Set(ws.map((w) => agentName(w.by)))].join(", ")
   return [
     ...(failed.length ? [{ variant: "warning" as const, message: `Failed to wake ${names(failed)}` }] : []),
+    ...(untold.length ? [{ variant: "warning" as const, message: `Not woken: ${names(untold)} (running; notices are off here)` }] : []),
+    ...(noticed.length ? [{ variant: "warning" as const, message: `Not woken: ${names(noticed)} (running; left to its notice at its next step)` }] : []),
     ...(unknown.length ? [{ variant: "warning" as const, message: `Wake not confirmed: ${names(unknown)}` }] : []),
   ]
 }

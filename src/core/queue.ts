@@ -153,13 +153,14 @@ export class QueueReach {
   private candidate?: { claim: number; by: string; idle: number; answered: number; incarnation?: string };
   idleReport = "insufficient observation window";
   idleStatus(state: JobState) { return state.claims[0]?.record.seq === this.observed ? this.idleReport : "insufficient observation window for the current holder"; }
-  constructor(private reach: Reach, readonly idleRelease: boolean, private warn: Warn, private runtime: QueueRuntime = SYSTEM) {}
+  /** `notices`: whether this home shows ISC notices, so a running member that gets no pointer is told through one. */
+  constructor(private reach: Reach, readonly idleRelease: boolean, private warn: Warn, private runtime: QueueRuntime = SYSTEM, private notices = true) {}
   private async notify(addressees: ReachAddressee[], actor: string, pointer: Pointer, remaining: number) {
     const started = this.runtime.monotonic();
     try {
       const { routePointers } = await import("./reach.js");
       const deadline = Date.now() + Math.max(0, Math.min(this.budgetLeft, remaining));
-      for (const line of await routePointers(this.reach, addressees, sessionOf(actor), pointer, deadline)) this.warn(`ISC machine queue: ${line}`);
+      for (const line of await routePointers(this.reach, addressees, sessionOf(actor), pointer, deadline, this.notices)) this.warn(`ISC machine queue: ${line}`);
     } finally { this.budgetLeft = Math.max(0, this.budgetLeft - (this.runtime.monotonic() - started)); }
   }
   async turn(dir: string, before: number | undefined, after: number | undefined, actor: string, remaining = Infinity) {

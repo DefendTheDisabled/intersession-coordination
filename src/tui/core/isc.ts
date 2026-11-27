@@ -200,8 +200,12 @@ export type PostResult =
   | { kind: "not-sent"; reason: string }
   | { kind: "unknown"; reason: string }
 
-/** One woken addressee's report: `reached` unless ISC said it was not delivered, unknown or failed, or no report came (`wake result unknown`). */
-export type WakeOutcome = { by: string; reached: boolean; text: string }
+/**
+ * One woken addressee's report: `reached` only when ISC delivered a pointer (or found it waiting on subagents). A running member
+ * ISC sent no pointer is not reached: `notice` says whether this home's notices tell it (`on`) or nothing does until it reads the job (`off`).
+ * No report at all is `wake result unknown`.
+ */
+export type WakeOutcome = { by: string; reached: boolean; text: string; notice?: "on" | "off" }
 
 const REFUSED = new Set(["USAGE", "NOT_FOUND", "LOCKED", "VALIDATION"])
 const WROTE = /^wrote seq (\d+)/m
@@ -210,7 +214,9 @@ const ESCALATION = /; if this blocks you, (?:prompt it another way, or )?tell th
 /** ISC puts a running addressee's activity first (`<activity>; not delivered: …`, src/core/reach.ts), so the outcome may follow a `; `. */
 const NOT_REACHED = /(^|; )(not delivered|admission unknown|wake failed)\b/
 /** The reached forms ISC prints (src/core/reach.ts). Anything else is not counted as reached. */
-const REACHED = /(^|; )(sees it in its ISC notice|pointer admitted with running root|woke root|pointer stored with|it is waiting on its subagents)\b/
+const REACHED = /(^|; )(pointer admitted with running root|woke root|pointer stored with|it is waiting on its subagents)\b/
+/** A running member ISC sent no pointer, told by its notice or, with notices off in this home, by nothing until it reads the job. */
+const NO_POINTER = /(^|; )no pointer sent(: relies on its ISC notice|; notices are off here)\b/
 
 /**
  * The wake report lines: after `wrote seq`, the unread count and the addressee lines,
@@ -227,6 +233,8 @@ export function wakeOutcomes(stdout: string, woken: string[]): WakeOutcome[] {
     const text = own.at(-1)?.replace(ESCALATION, "")
     if (text === undefined) return { by, reached: false, text: "wake result unknown" }
     if (NOT_REACHED.test(text)) return { by, reached: false, text }
+    const none = NO_POINTER.exec(text)
+    if (none) return { by, reached: false, text, notice: none[2]!.startsWith(":") ? "on" : "off" }
     return REACHED.test(text) ? { by, reached: true, text } : { by, reached: false, text: `wake result unknown: ${text}` }
   })
 }

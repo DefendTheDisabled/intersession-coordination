@@ -252,6 +252,14 @@ test("coalesced root-direct and child pointers name only the root's subagent; a 
   expect(report.join(" ")).toContain("running shell since");
 });
 
+test("a running active member with this home's notices off is reported as not told; a member that left the job still gets its stored pointer", async () => {
+  const running = { ses_b: chain(node("ses_b", null, { state: "running" })) };
+  const off = fake(running), report = await routePointers(off.reach, to(B, true), "ses_a", pointer, Infinity, false);
+  expect(report.join(" ")).toContain("no pointer sent; notices are off here, so it is not told until it next reads the job"); expect(off.deliveries()).toHaveLength(0);
+  const left = fake(running); await routePointers(left.reach, to(B, false), "ses_a", pointer, Infinity, false);
+  expect(left.deliveries()).toHaveLength(1); // notices do not decide this route
+});
+
 test("running plus unknown subtree count follows the running row, but idle plus unknown stays unknown", async () => {
   const f = fake({ ses_b: chain(node("ses_b", null, { state: "running", busyUnder: null })) });
   expect((await route(f)).join(" ")).toContain("no pointer sent: relies on its ISC notice at its next step"); expect(f.deliveries()).toHaveLength(0);

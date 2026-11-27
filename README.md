@@ -235,7 +235,8 @@ uses the same kind of pointer to tell a claimant that its turn has come
 ([The machine queue](#the-machine-queue)). A wake is a request: ISC first reads from the service
 whether each addressee's session, and each session above it, is running or idle, and then:
 
-- an active member whose session is running gets no pointer: ISC relies on its ordinary notice;
+- an active member whose session is running gets no pointer: ISC relies on its ordinary notice, and
+  the report says when notices are off in this home, so nothing tells it;
 - an idle top-level session gets a pointer, and ISC asks the service to resume it, which can start
   a turn;
 - a running session that has left the job gets a stored pointer;

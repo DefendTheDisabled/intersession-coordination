@@ -100,8 +100,11 @@ describe("a post that wakes six addressees, each answered a different way", () =
   test("(2) the console sees `wrote seq` while the first wake is still held, before ISC exits", () => {
     expect({ sentBeforeExit: all.sentBeforeExit, sawSentWhileHeld }).toEqual({ sentBeforeExit: true, sawSentWhileHeld: true })
   })
-  for (const [n, session] of [[3, "ses_idle1"], [4, "ses_run1"], [5, "ses_dep1"]] as const)
+  for (const [n, session] of [[3, "ses_idle1"], [5, "ses_dep1"]] as const)
     test(`(${n}) ${session} counts as reached`, () => { expect(byOf(all, session)?.reached).toBe(true) })
+  test("(4) ses_run1, running, gets no pointer: not reached, left to its notice", () => {
+    expect(byOf(all, "ses_run1")).toMatchObject({ reached: false, notice: "on" })
+  })
   for (const [n, session] of [[6, "ses_undo"], [7, "ses_gone"]] as const)
     test(`(${n}) ${session} counts as failed`, () => {
       const w = byOf(all, session)
@@ -119,6 +122,7 @@ describe("a post that wakes six addressees, each answered a different way", () =
     expect(names).toMatch(/Failed to wake [^|]*gone/)
     expect(names).toMatch(/Wake not confirmed: agent-unk/)
     expect(names).not.toMatch(/Wake not confirmed:[^|]*(idle1|run1|dep1)/)
+    expect(names).toMatch(/Not woken: agent-run1 \(running; left to its notice at its next step\)/)
   })
 })
 

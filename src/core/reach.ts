@@ -173,7 +173,8 @@ function activity(s: ReachSession, senderChain?: Chain, consoleUser = false): st
   return `${out}; ${when}${s.activity?.tools.length || held ? attention : ""}`;
 }
 
-export async function routePointers(reach: Reach, addressees: ReachAddressee[], sender: string | null, pointer: Pointer, deadline = Infinity): Promise<string[]> {
+/** `notices`: whether this home's settings show ISC notices (`notice.enabled`). */
+export async function routePointers(reach: Reach, addressees: ReachAddressee[], sender: string | null, pointer: Pointer, deadline = Infinity, notices = true): Promise<string[]> {
   const reports: string[] = [], groups = new Map<string, Route[]>();
   const context = new Map<string, string>();
   let senderChain: Chain | undefined;
@@ -198,8 +199,8 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
     if (state === "running") {
       const doing = activity(s, await callers(), consoleUser);
       context.set(a.by, doing);
-      // The console (console/src/core/isc.ts REACHED) counts only the older wording as reached.
-      if (a.active) { report(a, consoleUser ? "sees it in its ISC notice at its next step" : "no pointer sent: relies on its ISC notice at its next step"); continue; }
+      // A running member is sent no pointer: its notice tells it, if this home shows notices. Either way it is not a wake.
+      if (a.active) { report(a, notices ? "no pointer sent: relies on its ISC notice at its next step" : "no pointer sent; notices are off here, so it is not told until it next reads the job"); continue; }
     }
     let target = s, mode: Route["mode"] = state === "running" ? "store" : "turn";
     if (state !== "running" && !s.isRoot) {
