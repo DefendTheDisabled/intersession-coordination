@@ -1,7 +1,7 @@
 /** Shared configuration startup and initialization archive pass. */
 import { access, mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { archiveJob, evaluateEligibility, withCollision } from "../core/archive.js";
+import { archiveJob, evaluateEligibility, refusedKeptLive, withCollision } from "../core/archive.js";
 import { configPath, type IscConfig, loadConfig, renderConfigFile } from "../core/config.js";
 import { IscError } from "../core/errors.js";
 import { tsToInstant } from "../core/model.js";
@@ -75,6 +75,7 @@ export async function initializationArchivePass(cfg: IscConfig, log: (m: string)
           log(`isc: skipping ${c.canonical}: already archived by a concurrent pass`);
           continue;
         }
+        if (refusedKeptLive(err)) { log(`isc: skipping ${c.canonical}: ${(err as Error).message}`); continue; }
         log(`isc: archive pass stopped at ${c.dir}: ${(err as Error).message}`);
         return;
       }

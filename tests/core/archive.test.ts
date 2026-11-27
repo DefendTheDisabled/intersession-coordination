@@ -875,6 +875,29 @@ describe("archive transition gates (§10.2, AC17)", () => {
   });
 });
 
+describe("a job archive refuses to remove stays live and does not stop a batch", () => {
+  test("the plugin's pass skips an older job it cannot preserve and archives the next; any other failure still stops it", async () => {
+    const root = await newRoot();
+    const big = await makeJob(root, terminalLog(20), "job-a");
+    await writeFile(join(big, "plan.md"), "x".repeat(1024 * 1024 + 1));
+    const later = await makeJob(root, terminalLog(10), "job-b");
+    const logs: string[] = [];
+    await initializationArchivePass({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays: 1 } }, collect(logs));
+    expect((await checkLiveJob(big)).ok).toBe(true);
+    expect(await exists(archivePathOf(later))).toBe(true);
+    expect(logs[0]).toMatch(/^isc: skipping proj\/job-a: .*job-a was not archived: its plan\.md is 1048577 bytes/);
+    expect(logs[1]).toBe(`isc: archived ${archivePathOf(later)}`);
+    // A failure that is not such a refusal (here `_archive` is a file, so no archive folder can be made) still stops the pass.
+    const root2 = await newRoot(), first = await makeJob(root2, terminalLog(20), "job-a"), second = await makeJob(root2, terminalLog(10), "job-b");
+    await writeFile(join(root2, "proj", "_archive"), "not a folder\n");
+    const stopped: string[] = [];
+    await initializationArchivePass({ ...DEFAULT_VALUES, root: root2, archive: { enabled: true, minDormantDays: 1 } }, collect(stopped));
+    expect(stopped.some((l) => l.startsWith(`isc: archive pass stopped at ${first}`))).toBe(true);
+    expect(stopped.some((l) => l.includes("skipping proj/job-a"))).toBe(false);
+    expect((await checkLiveJob(first)).ok && (await checkLiveJob(second)).ok).toBe(true);
+  });
+});
+
 describe("initialization archive selection (§10.4)", () => {
   test("startup skips a retained final archive and archives a later eligible job", async () => {
     const root = await newRoot();

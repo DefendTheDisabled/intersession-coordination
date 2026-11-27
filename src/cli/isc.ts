@@ -12,7 +12,7 @@
  */
 import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { archiveJob, enumerateArchives, evaluateEligibility, readArchive, removeStaleArchive, restoreJob, withCollision } from "../core/archive.js";
+import { archiveJob, enumerateArchives, evaluateEligibility, readArchive, refusedKeptLive, removeStaleArchive, restoreJob, withCollision } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
@@ -968,6 +968,8 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
         warn(`isc: skipping ${c.canonical}: already archived by a concurrent pass`);
         continue;
       }
+      // A job whose tree cannot be preserved as it is stays live; the batch names it and goes on.
+      if (refusedKeptLive(err)) { warn(`isc: skipping ${c.canonical}: ${(err as Error).message}`); continue; }
       // Earlier successes remain committed and are named on stderr; the buffered
       // stdout is discarded by the nonzero exit path (§6.3.12).
       for (const d of done) warn(`isc: archived ${d}`);

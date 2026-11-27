@@ -19,7 +19,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { fail, internal } from "./errors.js";
+import { fail, internal, type IscError } from "./errors.js";
 import { run } from "./exec.js";
 import { isValidJobId, isValidProject, tsToInstant } from "./model.js";
 import { DIR_MODE, FILE_MODE, POSIX } from "./modes.js";
@@ -53,6 +53,14 @@ const TAR =
  */
 const excludes = (id: string): string[] => ["--exclude", `${id}/.lock`, "--exclude", ".*.isc-tmp-*"];
 const RESERVED_TEMP = /^\..*\.isc-tmp-/;
+
+/**
+ * Refusals for a job whose tree cannot be preserved as it is. The job stays live and nothing is published; a batch
+ * names the job and goes on to the next rather than stop at it every time.
+ */
+const kept = new WeakSet<Error>();
+export const refusedKeptLive = (e: unknown): boolean => e instanceof Error && kept.has(e);
+const keptLive = (job: string, reason: string): IscError => { const e = fail("VALIDATION", `${job} was not archived: ${reason}; the job is kept live`, { job }); kept.add(e); return e; };
 
 /** The largest log and plan an archived job may hold and still be read back with `isc view --archive`. */
 const LOG_BYTES = 64 * 1024 * 1024, PLAN_BYTES = 1024 * 1024;
@@ -369,7 +377,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   for (const [name, limit] of [["events.jsonl", LOG_BYTES], ["plan.md", PLAN_BYTES]] as const) {
     const size = (await stat(join(jobDir, name)).catch(() => null))?.size ?? 0;
     if (size > limit) {
-      throw fail("VALIDATION", `${jobDir} was not archived: its ${name} is ${size} bytes, more than the ${limit} an archived job can be read back with; the job is kept live`, { job: jobDir });
+      throw keptLive(jobDir, `its ${name} is ${size} bytes, more than the ${limit} an archived job can be read back with`);
     }
   }
 
@@ -411,7 +419,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   const unrestorable = listed.members.map((m) => unsafeMember(m, id)).find((r) => r !== null) ?? (await unsafeLinks(temp, id));
   if (unrestorable) {
     await discardTemp(temp, warn);
-    throw fail("VALIDATION", `${jobDir} was not archived: isc restore would refuse its archive (${unrestorable}); the job is kept live`, { job: jobDir });
+    throw keptLive(jobDir, `isc restore would refuse its archive (${unrestorable})`);
   }
   const held = new Set(listed.members.map((m) => m.replaceAll("\\", "/").replace(/\/+$/, "")));
 
@@ -441,9 +449,9 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
       // and hold a link as a link: one tar followed would copy another folder in and restore it as the job's own.
       const tree = await membersToKeep(jobDir, id);
       const left = tree.keep.filter((m) => !held.has(m));
-      if (left.length) abort(`the archive leaves out ${left.slice(0, 3).join(", ")}${left.length > 3 ? ` and ${left.length - 3} more` : ""}, which removing the live job would delete; the job is kept live`);
+      if (left.length) throw keptLive(jobDir, `the archive leaves out ${left.slice(0, 3).join(", ")}${left.length > 3 ? ` and ${left.length - 3} more` : ""}, which removing the live job would delete`);
       const followed = tree.links.find((l) => [...held].some((m) => m.startsWith(`${l}/`)));
-      if (followed) abort(`tar copied the contents of ${followed}, a link to a folder elsewhere, into the archive; the job is kept live`);
+      if (followed) throw keptLive(jobDir, `tar copied the contents of ${followed}, a link to a folder elsewhere, into the archive`);
 
       // --- 5. Publish, then remove ----------------------------------------
       // The absence of `finalPath` was just confirmed under the lock that serializes
