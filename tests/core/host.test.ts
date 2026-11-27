@@ -260,6 +260,34 @@ test("a wrong password, a redirect or a non-JSON answer fails without echoing th
   await fetch(location); expect(target.requests.length).toBe(1); // the destination was live: a followed redirect would have reached it
 });
 
+test("a proxy set in the environment receives nothing, not even the first request with the password; the service itself still answers", async () => {
+  const s = serve({ password: "proxy-test-secret" }), { state } = await sourceHome(s); add(s, "ses_root");
+  const proxied: { url: string; authorization: string | null }[] = [];
+  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) { proxied.push({ url: req.url, authorization: req.headers.get("authorization") }); return new Response("proxy", { status: 502 }); } });
+  const names = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"] as const;
+  const saved = Object.fromEntries(names.map((n) => [n, process.env[n]]));
+  try {
+    // Agent shells here list loopback in NO_PROXY, which would make Bun connect directly anyway and the check meaningless.
+    for (const n of ["NO_PROXY", "no_proxy"]) delete process.env[n];
+    process.env.HTTP_PROXY = process.env.http_proxy = `http://127.0.0.1:${proxy.port}`;
+    // Calibration: the same client with the direct-connection option removed does go through the proxy.
+    const viaEnvironment = async (u: string, i: RequestInit) => { const { proxy: _, ...rest } = i as RequestInit & { proxy?: unknown }; return fetch(u, rest); };
+    const armed = await createHost({ XDG_STATE_HOME: state }, { fetcher: viaEnvironment }).chain("ses_root", call());
+    expect(armed.complete).toBe(false);
+    expect(proxied.length).toBeGreaterThan(0);
+    expect(proxied[0]!.authorization).toBe(`Basic ${Buffer.from("opencode:proxy-test-secret").toString("base64")}`);
+    const before = proxied.length, served = s.requests.length;
+    const chain = await createHost({ XDG_STATE_HOME: state }).chain("ses_root", call());
+    const delivered = await createHost({ XDG_STATE_HOME: state }).deliver("ses_root", "one line", "turn", () => {}, call());
+    expect(chain.complete).toBe(true); expect(delivered.result).toBe("delivered");
+    expect(proxied.length).toBe(before);
+    expect(s.requests.length).toBeGreaterThan(served);
+  } finally {
+    for (const n of names) { if (saved[n] === undefined) delete process.env[n]; else process.env[n] = saved[n]; }
+    proxy.stop(true);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Chain reads (§3.4)
 // ---------------------------------------------------------------------------

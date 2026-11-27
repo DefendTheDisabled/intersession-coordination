@@ -29,6 +29,13 @@ export interface HostFiles {
   lstat?(path: string): Promise<{ isFile(): boolean; isSymbolicLink(): boolean }>;
 }
 type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
+/**
+ * Every request goes straight to the loopback service. Without `proxy: false`, Bun applies
+ * HTTP_PROXY or ALL_PROXY even to 127.0.0.1 and localhost, so a proxy set in the shell would
+ * receive the service's password with the first request. The Bun types this package builds
+ * against predate the `false` value, which Bun 1.4.4 documents and honours.
+ */
+const DIRECT = { proxy: false } as unknown as RequestInit;
 type Bag = Record<string, unknown>;
 /** `file` is the path selected and shown; `physical` is the file it was checked to be, which is what is read. */
 interface Registration { file: string; physical: string; id: string; pid: number; url: string; version?: string; password?: string }
@@ -180,7 +187,7 @@ async function request(b: Binding, method: "GET" | "POST", path: string,
   if (b.reg.password !== undefined) headers.Authorization = `Basic ${Buffer.from(`opencode:${b.reg.password}`).toString("base64")}`;
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   const timeout = AbortSignal.timeout(Math.max(1, Math.floor(Math.min(30_000, b.deadline - Date.now()))));
-  const response = await b.fetcher(url.href, { method, headers, redirect: "error", signal: AbortSignal.any([b.signal, timeout]),
+  const response = await b.fetcher(url.href, { ...DIRECT, method, headers, redirect: "error", signal: AbortSignal.any([b.signal, timeout]),
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }) }).catch(() => { throw new HttpFailure(undefined, what); });
   b.signal.throwIfAborted();
   if (!response.ok) throw new HttpFailure(response.status, what);
