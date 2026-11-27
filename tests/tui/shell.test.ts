@@ -47,11 +47,20 @@ describe("Windows: PowerShell's Start-Process from a hidden child, the path a si
     const s = spawner({ code: 0 })
     expect(await openInDefaultApp("C:\\plans\\a b\\it's & %y%\\plan.md", { platform: "win32", env: { ...ENV, SystemRoot: "C:\\Windows" }, spawner: s.spawn, waitMs: 30 })).toEqual({ ok: true })
     const [c] = s.seen
-    expect(c!.program).toMatch(/\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/); expect(c!.args.slice(0, 5)).toEqual(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand"])
-    expect(Buffer.from(c!.args[5]!, "base64").toString("utf16le")).toContain("Start-Process -FilePath 'C:\\plans\\a b\\it''s & %y%\\plan.md' -ErrorAction Stop")
+    expect(c!.program).toMatch(/\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/)
+    expect(c!.args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-EncodedCommand"]); expect(c!.args).toHaveLength(4) // the user's execution policy is not set aside
+    expect(Buffer.from(c!.args[3]!, "base64").toString("utf16le")).toContain("Start-Process -FilePath 'C:\\plans\\a b\\it''s & %y%\\plan.md' -ErrorAction Stop")
     expect(c!.options).toMatchObject({ shell: false, windowsHide: true })
     for (const name of IDENTITY) expect(c!.options.env[name]).toBeUndefined()
     const refused = spawner({ code: 1 }); expect(await openInDefaultApp("C:\\x", { platform: "win32", env: ENV, spawner: refused.spawn, waitMs: 30 })).toEqual({ ok: false, reason: "it said no" })
+  })
+  test.if(process.platform === "win32")("the same encoded-command form finds Start-Process under a Restricted or AllSigned policy, as under Bypass (real Windows PowerShell, hidden, opens nothing)", () => {
+    const encoded = Buffer.from("$ProgressPreference = 'SilentlyContinue'; (Get-Command Start-Process -ErrorAction Stop).Source", "utf16le").toString("base64")
+    for (const policy of ["Restricted", "AllSigned", "Bypass"]) {
+      const r = Bun.spawnSync([`${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        { env: { ...process.env, PSExecutionPolicyPreference: policy }, windowsHide: true, stdout: "pipe", stderr: "pipe" })
+      expect({ policy, code: r.exitCode, out: r.stdout.toString().trim() }).toEqual({ policy, code: 0, out: "Microsoft.PowerShell.Management" })
+    }
   })
   test("another system: unsupported, nothing started", async () => {
     const s = spawner({ code: 0 }); expect(await openInDefaultApp(PATH, { platform: "darwin", env: ENV, spawner: s.spawn })).toEqual({ ok: false, reason: "unsupported: darwin" }); expect(s.seen).toHaveLength(0)

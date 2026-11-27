@@ -45,7 +45,8 @@ export function openInDefaultApp(path: string, o: Options = {}): Promise<ShellRe
   if (platform === "win32") {
     const script = `try { Start-Process -FilePath ${psLiteral(path)} -ErrorAction Stop } catch { $_.Exception.Message; exit 1 }`
     const encoded = Buffer.from(`$ProgressPreference = 'SilentlyContinue'; ${script}`, "utf16le").toString("base64")
-    return child(POWERSHELL(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], cleanEnvironment(env), o, (code, out) => out || `exit ${code}`)
+    // No -ExecutionPolicy: the policy governs script files, and an encoded command runs under the user's own policy.
+    return child(POWERSHELL(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], cleanEnvironment(env), o, (code, out) => out || `exit ${code}`)
   }
   if (platform === "linux") {
     const desktop = desktopEnvironment(env)
