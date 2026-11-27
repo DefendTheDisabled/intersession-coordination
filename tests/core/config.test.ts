@@ -4,9 +4,9 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_VALUES, loadConfig, mergeConfig, renderConfigFile, stripJsonc } from "../../src/core/config.js";
+import { configPath, DEFAULT_VALUES, loadConfig, mergeConfig, renderConfigFile, stripJsonc } from "../../src/core/config.js";
 import type { IscError } from "../../src/core/errors.js";
 
 const dirs: string[] = [];
@@ -183,6 +183,21 @@ describe("boundaries fail closed (§9.1, §9.2)", () => {
       // Joined, `tr/*…*/ue` would become `true` and turn on idle release; it is two tokens, so the file is refused.
       expect(await codeOf(`${mark}{ "queue": { "idleRelease": tr/* on */ue } }`)).toBe("VALIDATION");
       expect(await codeOf(`${mark}{ "notice": { "maxItems": 1/**/2 } }`)).toBe("VALIDATION");
+    }
+  });
+});
+
+describe("where isc.jsonc is", () => {
+  test("an absolute XDG_CONFIG_HOME names the file under it and an empty one the home default; a relative one is refused, not resolved against the current folder", () => {
+    const abs = join(tmpdir(), "isc-xdg-config");
+    expect(configPath({ XDG_CONFIG_HOME: abs })).toBe(join(abs, "opencode", "isc.jsonc"));
+    expect(configPath({ XDG_CONFIG_HOME: "" })).toBe(join(homedir(), ".config", "opencode", "isc.jsonc"));
+    expect(configPath({})).toBe(join(homedir(), ".config", "opencode", "isc.jsonc"));
+    for (const relative of ["cfg", "./cfg", join("..", "cfg")]) {
+      let err: unknown;
+      try { configPath({ XDG_CONFIG_HOME: relative }); } catch (e) { err = e; }
+      expect((err as IscError).code).toBe("VALIDATION");
+      expect((err as IscError).message).toContain("XDG_CONFIG_HOME must be an absolute path");
     }
   });
 });

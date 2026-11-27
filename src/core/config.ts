@@ -38,10 +38,14 @@ export const DEFAULT_VALUES: ConfigValues = {
   queue: { idleRelease: false },
 };
 
-export function configPath(): string {
-  const xdg = process.env.XDG_CONFIG_HOME;
-  const base = xdg && xdg.length > 0 ? xdg : join(homedir(), ".config");
-  return join(base, "opencode", "isc.jsonc");
+/**
+ * A relative `XDG_CONFIG_HOME` would name a different file from each folder ISC is run in, so it is refused, as the
+ * service lookup refuses a relative `XDG_STATE_HOME`; an empty one counts as unset.
+ */
+export function configPath(env: NodeJS.ProcessEnv = process.env): string {
+  const xdg = env.XDG_CONFIG_HOME;
+  if (xdg && !isAbsolute(xdg)) throw fail("VALIDATION", `XDG_CONFIG_HOME must be an absolute path, not '${xdg}'`, { XDG_CONFIG_HOME: xdg });
+  return join(xdg || join(homedir(), ".config"), "opencode", "isc.jsonc");
 }
 
 /**
