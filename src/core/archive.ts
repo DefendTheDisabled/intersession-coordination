@@ -555,38 +555,25 @@ async function moved(folders: readonly Bound[]): Promise<string | null> {
 }
 
 /** The filesystem calls publication uses; a test can stand in for one. */
-export interface PublishOps { link: typeof link; open: typeof open; rename: typeof rename; unlink: typeof unlink }
-const FS: PublishOps = { link, open, rename, unlink };
+export interface PublishOps { link: typeof link; unlink: typeof unlink }
+const FS: PublishOps = { link, unlink };
 
 /**
  * Put the verified archive at `final` without ever replacing what is there, whoever put it there: two jobs whose
  * `_archive` folders lead to one folder can reach for the same name, and their locks do not serialize each other.
  * A hard link to the temporary refuses an existing name, a dangling link included, in one step; the temporary then
- * goes. Where the filesystem has no hard links, an exclusively created empty file reserves the name and the rename
- * replaces only that: readers can briefly see the empty file, and a crash in between leaves it, which then blocks a
- * later archive of the job until it is removed. Either way an existing archive is never overwritten.
+ * goes. Only a hard link does that: a name reserved by an empty file and then replaced, or removed after a failed
+ * replacement, is replaced or removed by its path, which may by then hold another job's archive. So where no hard link
+ * can be made the archive is refused, the job kept live, rather than published at that risk.
  */
 export async function publishExclusive(temp: string, final: string, fs: PublishOps = FS): Promise<void> {
-  const taken = () => fail("VALIDATION", `another archive is at ${final}; ISC never overwrites it`, { archive: final });
   try {
     await fs.link(temp, final);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") throw taken();
-    let placeholder;
-    try {
-      placeholder = await fs.open(final, "wx", FILE_MODE);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "EEXIST") throw taken();
-      throw internal(`publishing the archive to ${final} (a hard link failed: ${(err as Error).message})`, e);
-    }
-    await placeholder.close();
-    try {
-      await fs.rename(temp, final);
-    } catch (e) {
-      await fs.unlink(final).catch(() => {});
-      throw internal(`publishing the archive to ${final}`, e);
-    }
-    return;
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") throw fail("VALIDATION", `another archive is at ${final}; ISC never overwrites it`, { archive: final });
+    throw fail("VALIDATION",
+      `the archive could not be put at ${final} with a hard link (${(err as Error).message}); without one, this filesystem can't publish an archive without risk of replacing another`,
+      { archive: final });
   }
   await fs.unlink(temp).catch(() => {}); // what is left goes with the staging folder, or is named when it cannot
 }

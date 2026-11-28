@@ -635,9 +635,9 @@ writes the archive into a hidden staging folder of its own in `_archive`,
 `<root>/<project>/_archive/.<job>.isc-tmp-archive-*`, created so that only you can open it on Linux,
 and the finished archive, readable only by you, is then put in place with a hard link, which refuses
 anything already at its name: an archive is never overwritten, even by another job whose `_archive`
-leads to the same folder, which is kept live instead. On a volume without hard links an empty file
-first reserves the name: readers can see it for a moment, and an interrupted archive can leave it,
-which then keeps that job from being archived until it is removed. `_archive`'s own
+leads to the same folder, which is kept live instead. Only a hard link refuses in one step, so on a
+volume that makes no hard link ISC does not archive: the job is kept live with the reason, and an
+`_archive` on such a volume needs moving to one that does. `_archive`'s own
 permissions are left as they are. An interrupted archive can leave that folder behind. It is never
 read and blocks nothing; remove it once no `isc archive` and no automatic archiving of that job is
 running. ISC runs

@@ -1109,33 +1109,56 @@ describe("publication never replaces an archive already at the final name", () =
     await writeFile(temp, "the new archive");
     return { dir, temp, final };
   };
-  const { link, open, rename, unlink } = require("node:fs/promises") as typeof import("node:fs/promises");
-  const noLinks = { link: async () => { throw Object.assign(new Error("hard links are not supported here"), { code: "EPERM" }); }, open, rename, unlink };
+  const { rename, unlink } = require("node:fs/promises") as typeof import("node:fs/promises");
+  const noLinks = { link: async () => { throw Object.assign(new Error("hard links are not supported here"), { code: "EPERM" }); }, unlink };
 
-  test("a free name takes the archive and the temporary goes, with hard links and without them", async () => {
-    for (const ops of [undefined, noLinks]) {
-      const { temp, final } = await fixture();
-      await publishExclusive(temp, final, ops as never);
-      expect(await readFile(final, "utf8")).toBe("the new archive");
-      expect(await exists(temp)).toBe(false);
-    }
+  test("a free name takes the archive by hard link and the temporary goes; where no hard link can be made, nothing is published", async () => {
+    const { temp, final } = await fixture();
+    await publishExclusive(temp, final);
+    expect(await readFile(final, "utf8")).toBe("the new archive");
+    expect(await exists(temp)).toBe(false);
+    const other = await fixture();
+    const err = await publishExclusive(other.temp, other.final, noLinks as never).catch((e) => e);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toContain("without one, this filesystem can't publish an archive without risk of replacing another");
+    expect(await exists(other.final)).toBe(false);
+    expect(await readFile(other.temp, "utf8")).toBe("the new archive");
   });
 
   test("an archive already at the name refuses publication and stays byte-identical, where a rename would have replaced it", async () => {
-    for (const ops of [undefined, noLinks]) {
-      const { dir, temp, final } = await fixture();
-      await writeFile(final, "another job's archive");
-      const err = await publishExclusive(temp, final, ops as never).catch((e) => e);
-      expect((err as IscError).code).toBe("VALIDATION");
-      expect((err as IscError).message).toContain(`another archive is at ${final}; ISC never overwrites it`);
-      expect(await readFile(final, "utf8")).toBe("another job's archive");
-      expect(await readFile(temp, "utf8")).toBe("the new archive");
-      // Calibration: the rename publication used before replaces it.
-      const copy = join(dir, "copy.tar.gz");
-      await writeFile(copy, "the new archive");
-      await rename(copy, final);
-      expect(await readFile(final, "utf8")).toBe("the new archive");
-    }
+    const { dir, temp, final } = await fixture();
+    await writeFile(final, "another job's archive");
+    const err = await publishExclusive(temp, final).catch((e) => e);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toContain(`another archive is at ${final}; ISC never overwrites it`);
+    expect(await readFile(final, "utf8")).toBe("another job's archive");
+    expect(await readFile(temp, "utf8")).toBe("the new archive");
+    // Calibration: a rename publication replaces it.
+    const copy = join(dir, "copy.tar.gz");
+    await writeFile(copy, "the new archive");
+    await rename(copy, final);
+    expect(await readFile(final, "utf8")).toBe("the new archive");
+  });
+
+  test("on a filesystem that makes no hard link, archiving refuses and keeps the job live with all its files", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, terminalLog(5), "job-a");
+    await writeFile(join(dir, "notes.md"), "kept\n");
+    // A child process whose every hard link fails, as on a volume that has none.
+    const child = await new Promise<string>((resolve) => {
+      execFile(process.execPath, ["--no-env-file", "run", join(import.meta.dir, "..", "helpers", "no-hardlink-archive.ts"), dir],
+        { cwd: join(import.meta.dir, "../.."), windowsHide: true, timeout: 45_000 }, (_err, stdout) => resolve(String(stdout)));
+    });
+    const out = JSON.parse(child.trim().split("\n").pop() ?? "{}") as { ok?: boolean; code?: string; message?: string };
+    expect(out.ok).toBe(false);
+    expect(out.code).toBe("VALIDATION");
+    expect(out.message).toContain("can't publish an archive without risk of replacing another");
+    expect(out.message).toContain("the job is kept live");
+    expect((await checkLiveJob(dir)).ok).toBe(true);
+    expect(await readFile(join(dir, "notes.md"), "utf8")).toBe("kept\n");
+    expect((await readdir(join(root, "proj", "_archive"))).filter((n) => !n.startsWith("."))).toEqual([]);
+    // Calibration: with hard links the same job archives.
+    expect(await archiveJob(dir, 1, noop)).toBe(join(await realpath(join(root, "proj", "_archive")), "job-a.tar.gz"));
   });
 
   test("a dangling link at the name refuses publication too, and is left as it is", async () => {
