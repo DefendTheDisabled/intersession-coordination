@@ -7,7 +7,7 @@ import { bundledClient, candidates, loopbackOrigin, matchRegistration, ownedClie
 import { run } from "../../src/tui/core/run.ts"
 import { bindHome, configOf, freshBinding, RECONNECTED, serviceTechnical, UNLISTED, type HomeBinding, type Refused } from "../../src/tui/v2/binding.ts"
 import { INTERLINK_REFUSED } from "../../src/tui/core/service-v2.ts"
-import { FULL_PATH } from "../../src/core/service-location.ts"
+import { FULL_PATH, fullPathRefusal } from "../../src/core/service-location.ts"
 
 // Binding: which service this window is on, which home's settings it reads, and which Interlink client runs its
 // controls; in the order the rules require, against files written here (a fake Files for what real files cannot show).
@@ -49,7 +49,7 @@ describe("where the window's service may have registered", () => {
     expect(candidates({ XDG_CONFIG_HOME: resolve("/h/config") }, resolve("/u")).list.map((c) => c.source)).toEqual(["state", "config"])
   })
   test("a relative XDG_STATE_HOME or viewer hint is a problem, never a candidate", () => {
-    expect(candidates({ XDG_STATE_HOME: "rel", OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME: "rel/v" }, resolve("/u"))).toEqual({ list: [], problems: [`XDG_STATE_HOME is not ${FULL_PATH}`, `Interlink's viewer state home is not ${FULL_PATH}`] })
+    expect(candidates({ XDG_STATE_HOME: "rel", OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME: "rel/v" }, resolve("/u"))).toEqual({ list: [], problems: [fullPathRefusal("XDG_STATE_HOME", "rel"), fullPathRefusal("Interlink's viewer state home", "rel/v")] })
   })
 })
 
@@ -85,11 +85,11 @@ describe("the endpoint this window connects to", () => {
     // The home folder stands in for an unset XDG_STATE_HOME, so it is held to the same rule.
     if (process.platform === "win32") expect(windowEndpoint(["bun", "i.ts"], {}, "\\Users\\u")).toEqual({ refused: `the home folder is not ${FULL_PATH}, so its state folder is unknown; set XDG_STATE_HOME` })
     expect((windowEndpoint(["bun", "i.ts", "--standalone"], {}) as any).refused).toContain("private server")
-    expect(windowEndpoint(["bun", "i.ts"], { XDG_STATE_HOME: "rel" })).toEqual({ refused: `XDG_STATE_HOME is not ${FULL_PATH}` })
+    expect(windowEndpoint(["bun", "i.ts"], { XDG_STATE_HOME: "rel" })).toEqual({ refused: fullPathRefusal("XDG_STATE_HOME", "rel") })
     if (process.platform === "win32") {
       // A drive-less state home would be another folder for a window started on another drive.
-      expect(windowEndpoint(["bun", "i.ts"], { XDG_STATE_HOME: "\\fixture-state" })).toEqual({ refused: `XDG_STATE_HOME is not ${FULL_PATH}` })
-      expect(candidates({ XDG_STATE_HOME: "\\fixture-state" }, "C:\\u").problems).toEqual([`XDG_STATE_HOME is not ${FULL_PATH}`])
+      expect(windowEndpoint(["bun", "i.ts"], { XDG_STATE_HOME: "\\fixture-state" })).toEqual({ refused: fullPathRefusal("XDG_STATE_HOME", "\\fixture-state") })
+      expect(candidates({ XDG_STATE_HOME: "\\fixture-state" }, "C:\\u").problems).toEqual([fullPathRefusal("XDG_STATE_HOME", "\\fixture-state")])
       expect(windowEndpoint(["bun", "i.ts"], { XDG_STATE_HOME: "C:\\fixture-state" })).toEqual({ mode: "default", file: "C:\\fixture-state\\opencode\\service-local.json" })
     }
   })
@@ -148,7 +148,7 @@ describe("the home's ISC settings", () => {
   test("missing file or no root: no root, with the file named; a relative root is refused", () => {
     expect(readHomeSettings(home, fake({ "/h/state/x": "" }))).toMatchObject({ root: null, rootMissing: `no ISC settings at ${f}, the config folder beside this service's state folder; a home whose config and state are not side by side shows no jobs with this acf-opencode`, client: { kind: "absent" }, problems: [] })
     expect(readHomeSettings(home, fake({ [f]: "{ // no root\n}" }))).toMatchObject({ root: null, rootMissing: `ISC has no root in ${f}` })
-    expect(readHomeSettings(home, fake({ [f]: '{ "root": "rel" }' })).rootMissing).toBe(`ISC's root in ${f} is not ${FULL_PATH}`)
+    expect(readHomeSettings(home, fake({ [f]: '{ "root": "rel" }' })).rootMissing).toBe(fullPathRefusal(`ISC's root in ${f}`, "rel"))
     expect(readHomeSettings(home, fake({ [f]: "{" })).rootMissing).toBe(`ISC's settings in ${f} are unreadable`)
     // A byte-order mark before the settings (Notepad's UTF-8) is read like ISC itself reads it; malformed text after one is still unreadable.
     expect(readHomeSettings(home, fake({ [f]: `\uFEFF${JSON.stringify({ root: resolve("/isc") })}` })).root).toBe(resolve("/isc"))
@@ -177,7 +177,7 @@ describe("the home's ISC settings", () => {
     expect(read({ console: { interlinkV2: drv } }).client).toEqual({ kind: "named", driver: drv, legacy: false })
     expect(read({ console: { interlinkV2: drv, interlinkV2Legacy: true } }).client).toEqual({ kind: "named", driver: drv, legacy: true })
     const cases: [object, string][] = [
-      [{ interlinkV2: "rel.ts" }, `'console.interlinkV2' in ${f} is not ${FULL_PATH}`],
+      [{ interlinkV2: "rel.ts" }, fullPathRefusal(`'console.interlinkV2' in ${f}`, "rel.ts")],
       [{ interlinkV2: drv, interlinkV2Legacy: "yes" }, `'console.interlinkV2Legacy' in ${f} is not true or false`],
       [{ interlinkV2Legacy: true }, `'console.interlinkV2Legacy' in ${f} needs 'console.interlinkV2'`],
     ]

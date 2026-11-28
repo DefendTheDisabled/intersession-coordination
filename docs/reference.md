@@ -21,12 +21,21 @@ statement.
 ISC reads `$XDG_CONFIG_HOME/opencode/isc.jsonc`, or
 `~/.config/opencode/isc.jsonc` when `XDG_CONFIG_HOME` is unset or empty; an
 `XDG_CONFIG_HOME`, or a home folder standing in for it, that is not a full path is refused. A
-*full path*, here and below, names the same place from any folder: on Windows it starts with a
-drive and its root (`C:\…`), names a share (`\\server\share\…`), or is a `\\?\` or `\\.\` path
-followed by a drive, `UNC\server\share` or `Volume{…}`, while `\x`, `/x`, `C:x` and a bare `\\?\` or
-`\\.\` depend on the current drive or that drive's current folder, so they are not. JSON comments and
-trailing commas are supported, and so is one UTF-8 byte-order mark at the start of the file, as
-Windows Notepad saves one.
+*full path*, here and below, names one fixed folder from any current folder and drive:
+- on Windows, a path from a drive's root (`C:\…`) or from a share with its server and share name
+  (`\\server\share\…`). `\x`, `/x`, `C:x` and `C:` depend on the current drive or its current
+  folder, and `\\server` names no share, so they are refused;
+- on Linux, a path from `/`;
+- with no `.` or `..` part anywhere, since resolving one can leave the drive, share or folder the
+  path spells (`\\server\share\..\other` is another share).
+
+Windows device-namespace paths (`\\?\…`, `\\.\…`) are refused too: ISC can't confirm that one names
+a single fixed folder, so give the same folder as `C:\…` or `\\server\share\…`. A home folder that
+stands in for `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is checked as it is, before anything is joined
+to it. Each refusal says which rule the value broke.
+
+JSON comments and trailing commas are supported, and so is one UTF-8 byte-order mark at the start
+of the file, as Windows Notepad saves one.
 
 ```jsonc
 {

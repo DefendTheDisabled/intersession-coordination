@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fail } from "./errors.js";
-import { FULL_PATH, fullyQualified } from "./service-location.js";
+import { FULL_PATH, fullPathRefusal, fullyQualified } from "./service-location.js";
 
 export interface NoticeConfig { enabled: boolean; maxItems: number; maxSubjectChars: number }
 export interface MessageConfig { maxBodyChars: number; maxSubjectChars: number }
@@ -46,7 +46,7 @@ export const DEFAULT_VALUES: ConfigValues = {
  */
 export function configPath(env: NodeJS.ProcessEnv = process.env, home: () => string = homedir): string {
   const xdg = env.XDG_CONFIG_HOME;
-  if (xdg && !fullyQualified(xdg)) throw fail("VALIDATION", `XDG_CONFIG_HOME must be ${FULL_PATH}, not '${xdg}'`, { XDG_CONFIG_HOME: xdg });
+  if (xdg && !fullyQualified(xdg)) throw fail("VALIDATION", fullPathRefusal("XDG_CONFIG_HOME", xdg), { XDG_CONFIG_HOME: xdg });
   const base = xdg || home();
   if (!xdg && !fullyQualified(base)) throw fail("VALIDATION", `the home folder is not ${FULL_PATH}, so isc.jsonc's folder is unknown; set XDG_CONFIG_HOME`, { home: base });
   return join(xdg || join(base, ".config"), "opencode", "isc.jsonc");
@@ -141,8 +141,9 @@ export function mergeConfig(parsed: unknown, warn: (m: string) => void): LoadedC
   const declared = <T>(table: Record<string, T>, name: string): T | undefined => Object.hasOwn(table, name) ? table[name] : undefined;
   if (Object.hasOwn(parsed, "root")) {
     const r = parsed.root;
-    if (typeof r !== "string" || r.length === 0 || !fullyQualified(r)) {
-      throw fail("VALIDATION", `config 'root' must be a nonempty string naming ${FULL_PATH}`, { key: "root" });
+    if (typeof r !== "string" || r.length === 0) throw fail("VALIDATION", `config 'root' must be a nonempty string naming ${FULL_PATH}`, { key: "root" });
+    if (!fullyQualified(r)) {
+      throw fail("VALIDATION", fullPathRefusal("config 'root'", r), { key: "root" });
     }
     explicitRoot = resolve(r);
   }

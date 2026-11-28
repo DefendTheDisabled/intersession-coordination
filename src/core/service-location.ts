@@ -12,29 +12,50 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 /**
- * Whether a path names the same place from any current folder and drive. On POSIX that is any
- * path from `/`. On Windows it is a path from a drive's root (`C:\x`), a share (`\\server\share\x`),
- * or the device namespace (`\\?\`, `\\.\`) followed by a drive, a share (`UNC\server\share`) or a
- * volume (`Volume{GUID}`): Node's `isAbsolute` also accepts `\x` and `/x`, which name a folder on
- * whichever drive is current, and a bare `\\?\` or `\\.\` resolves to the current drive's root, so a
- * home or root named that way would be one place for one command and another for the next. Any
- * other device name (`\\.\pipe\x`) is no folder at all.
+ * Why a path would not name one fixed folder, or null when it does. A home, root or settings folder must name the
+ * same place from any current folder and drive, or one command would use one folder and the next another.
+ * - On POSIX that is a path from `/`. On Windows it is a path from a drive's root (`C:\x`) or from a share with a
+ *   real server and share name (`\\server\share\x`). Node's `isAbsolute` also accepts `\x` and `/x`, which name a
+ *   folder on whichever drive is current, and `C:x`, which is relative to that drive's current folder.
+ * - The Windows device namespace (`\\?\`, `\\.\`) is refused as a whole: its prefixes skip Windows' own path
+ *   handling and can name a pipe, a volume or, bare, the current drive's root, so ISC cannot confirm that such a
+ *   path names one folder. The same folder can always be given as `C:\…` or `\\server\share\…`.
+ * - A `.` or `..` part is refused on every system: resolving it can leave the drive, share or folder the path
+ *   spells (`\\server\share\..\other` is another share).
  */
-export function fullyQualified(path: string, platform: NodeJS.Platform = process.platform): boolean {
-  if (platform !== "win32") return path.startsWith("/");
-  return /^[A-Za-z]:[\\/]/.test(path)
-    || /^[\\/]{2}[?.][\\/](?:[A-Za-z]:[\\/]|UNC[\\/][^\\/]+[\\/]+[^\\/]|Volume\{[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\}[\\/])/i.test(path)
-    || /^[\\/]{2}[^\\/?.][^\\/]*[\\/]+[^\\/]/.test(path);
+export function fullPathProblem(path: string, platform: NodeJS.Platform = process.platform): string | null {
+  const win = platform === "win32";
+  if (path.length === 0) return "it is empty";
+  if (win && /^[\\/]{2}[?.](?:[\\/]|$)/.test(path)) {
+    return "ISC can't confirm that a device-namespace path names one fixed folder; give it as C:\\… or \\\\server\\share\\…";
+  }
+  if (win ? !/^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(path) : !path.startsWith("/")) {
+    return win
+      ? "it does not start at a drive's root or a share, so it names another folder from another current folder or drive; give it as C:\\… or \\\\server\\share\\…"
+      : "it does not start at /, so it names another folder from another current folder";
+  }
+  if (path.split(win ? /[\\/]/ : "/").some((part) => part === "." || part === "..")) {
+    return "a . or .. part makes it name another folder than the one it spells; give that folder's own path";
+  }
+  return null;
 }
+
+/** Whether `path` names one fixed folder (`fullPathProblem` gives why not). */
+export const fullyQualified = (path: string, platform: NodeJS.Platform = process.platform): boolean =>
+  fullPathProblem(path, platform) === null;
 
 /** How a message names the rule `fullyQualified` applies. */
 export const FULL_PATH = process.platform === "win32" ? "a full path with its drive or share" : "an absolute path";
+
+/** The refusal of a value `fullyQualified` rejects: what it must be, what it is and why it is not. */
+export const fullPathRefusal = (label: string, value: string, platform: NodeJS.Platform = process.platform): string =>
+  `${label} must be ${FULL_PATH}, not '${value}': ${fullPathProblem(value, platform) ?? "it names no fixed folder"}`;
 
 /** With a PID: the registration file the shell's own service names, or null when it names none; a relative name refuses. */
 export function shellRegistration(env: NodeJS.ProcessEnv): string | null {
   const file = env.OPENCODE_SERVICE_FILE;
   if (!file) return null;
-  if (!fullyQualified(file)) throw new Error(`OPENCODE_SERVICE_FILE must be ${FULL_PATH}`);
+  if (!fullyQualified(file)) throw new Error(fullPathRefusal("OPENCODE_SERVICE_FILE", file));
   return file;
 }
 
@@ -49,12 +70,16 @@ export const loopbackHost = (hostname: string): boolean =>
 /**
  * Without a PID: the source channel's registration in the caller's declared state home (the host's default when
  * unset). An `XDG_STATE_HOME` or home folder that is not a full path would name another folder from each folder (or,
- * on Windows, drive) a command runs in, so either is refused.
+ * on Windows, drive) a command runs in, so either is refused. The home folder is checked as it is, before anything
+ * is joined to it: joined, a home of `C:` or `\\server` would seem to gain the root or share it lacks.
  */
 export function declaredRegistration(env: NodeJS.ProcessEnv, home: () => string = homedir): string {
   const xdg = env.XDG_STATE_HOME;
-  if (xdg && !fullyQualified(xdg)) throw new Error(`XDG_STATE_HOME must be ${FULL_PATH}`);
-  const base = xdg || join(home(), ".local", "state");
+  if (xdg) {
+    if (!fullyQualified(xdg)) throw new Error(fullPathRefusal("XDG_STATE_HOME", xdg));
+    return join(xdg, "opencode", "service-local.json");
+  }
+  const base = home();
   if (!fullyQualified(base)) throw new Error(`the home folder is not ${FULL_PATH}, so the state folder is unknown; set XDG_STATE_HOME`);
-  return join(base, "opencode", "service-local.json");
+  return join(base, ".local", "state", "opencode", "service-local.json");
 }

@@ -6,10 +6,10 @@
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHost, generateMessageId, type HostFiles } from "../../src/core/host.js";
 import { Reach } from "../../src/core/reach.js";
-import { FULL_PATH, loopbackHost } from "../../src/core/service-location.js";
+import { FULL_PATH, fullPathRefusal, loopbackHost } from "../../src/core/service-location.js";
 import { add, idleRow, json, pendingRow, register, serve, type Service, sourceHome, stopServices, tempHome as home } from "../helpers/fake-service.js";
 
 afterEach(stopServices);
@@ -63,12 +63,16 @@ test("unset and empty XDG_STATE_HOME use the host's default under the home direc
   for (const env of [{}, { XDG_STATE_HOME: "" }]) expect((await createHost(env, { home: () => base }).chain("ses_b", call())).complete).toBe(true);
   // The home folder that stands in for XDG_STATE_HOME is held to the same rule.
   if (process.platform === "win32") {
-    const c = counting(), r = await createHost({}, { files: c.files, home: () => "\\Users\\u" }).chain("ses_b", call());
-    expect(r.reason).toBe(`the home folder is not ${FULL_PATH}, so the state folder is unknown; set XDG_STATE_HOME`); expect(c.reads()).toBe(0);
+    // Checked before .local\state is joined: joined, C: and \\host would seem to have the root or share they lack.
+    for (const bad of ["\\Users\\u", "C:", "\\\\host", "\\\\?\\C:\\Users\\u"]) {
+      const c = counting(), r = await createHost({}, { files: c.files, home: () => bad }).chain("ses_b", call());
+      expect(r.reason).toBe(`the home folder is not ${FULL_PATH}, so the state folder is unknown; set XDG_STATE_HOME`); expect(c.reads()).toBe(0);
+    }
   }
-  for (const bad of ["relative/state", ...(process.platform === "win32" ? ["\\fixture-state", "/fixture-state", "C:fixture-state"] : [])]) {
+  for (const bad of ["relative/state", [base, "x", "..", "state"].join(sep), // join() would resolve the .. away
+    ...(process.platform === "win32" ? ["\\fixture-state", "/fixture-state", "C:fixture-state", `\\\\?\\${base}`] : [])]) {
     const c = counting(), r = await createHost({ XDG_STATE_HOME: bad }, { files: c.files, home: () => base }).chain("ses_b", call());
-    expect(r.reason).toBe(`XDG_STATE_HOME must be ${FULL_PATH}`); expect(c.reads()).toBe(0);
+    expect(r.reason).toBe(fullPathRefusal("XDG_STATE_HOME", bad)); expect(c.reads()).toBe(0);
   }
 });
 
@@ -79,7 +83,7 @@ test("agent shell (PID and Core's file): the host-named file whose PID matches; 
   const wrong = await createHost({ ISC_HOST_PID: "4243", OPENCODE_SERVICE_FILE: file }).chain("ses_b", call());
   expect(wrong.reason).toBe(`the service registration at ${file} is not this shell's service (PID 4243); it may have restarted`);
   for (const [named, reason] of [[undefined, "this shell's service did not say where it registers"], ["", "this shell's service did not say where it registers"],
-    ["relative/service.json", `OPENCODE_SERVICE_FILE must be ${FULL_PATH}`]] as const) {
+    ["relative/service.json", fullPathRefusal("OPENCODE_SERVICE_FILE", "relative/service.json")]] as const) {
     const c = counting();
     // A Core-supplied name is the only PID route: the declared state home is never substituted.
     const r = await createHost({ ISC_HOST_PID: "4242", XDG_STATE_HOME: dirname(dirname(file)), ...(named === undefined ? {} : { OPENCODE_SERVICE_FILE: named }) }, { files: c.files }).chain("ses_b", call());

@@ -10,9 +10,10 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const BUN = process.execPath; // subprocesses use the runtime selected for this suite
 const CLI = join(import.meta.dir, "..", "..", "src", "cli", "isc.ts");
@@ -101,10 +102,22 @@ describe("roots and job paths name one place from any drive", () => {
     expect(expectFailure(await isc(["init", "--job", "\\fixture-root\\demo\\j", "--uuid", A, "--title", "T"]), 5).stderr).toContain(`a --job path ${said}`);
     await mkdir(join(xdg, "opencode"), { recursive: true });
     await writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ root: "\\fixture-root" }));
-    expect(expectFailure(await isc(["status"]), 5).stderr).toContain(`config 'root' must be a nonempty string naming a full path with its drive or share`);
+    expect(expectFailure(await isc(["status"]), 5).stderr).toContain(`config 'root' ${said}, not '\\fixture-root'`);
     await rm(join(xdg, "opencode", "isc.jsonc"));
     expect((await isc(["init", "--job", join(root, "demo", "j"), "--uuid", A, "--title", "T"])).code).toBe(0);
     expect((await isc(["status"], { ISC_ROOT: root })).code).toBe(0);
+  });
+
+  test.if(process.platform === "win32")("a device-namespace root or one with a . or .. part is refused with why and nothing is written; the same folder spelled plainly, with spaces and other letters, works", async () => {
+    const plain = join(root, "Coördination root 状態");
+    const device = `\\\\?\\${plain}`, dots = `${plain}\\x\\..\\..\\${basename(plain)}`;
+    const d = expectFailure(await isc(["--root", device, "init", "--job", "demo/j", "--uuid", A, "--title", "T"]), 5).stderr;
+    expect(d).toContain("ISC can't confirm that a device-namespace path names one fixed folder; give it as C:\\… or \\\\server\\share\\…");
+    const o = expectFailure(await isc(["--root", dots, "init", "--job", "demo/j", "--uuid", A, "--title", "T"]), 5).stderr;
+    expect(o).toContain("a . or .. part makes it name another folder than the one it spells");
+    expect(existsSync(plain)).toBe(false);
+    expect((await isc(["--root", plain, "init", "--job", "demo/j", "--uuid", A, "--title", "T"])).code).toBe(0);
+    expect(existsSync(join(plain, "demo", "j", "events.jsonl"))).toBe(true);
   });
 });
 

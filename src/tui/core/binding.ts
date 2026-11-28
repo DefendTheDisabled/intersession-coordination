@@ -20,7 +20,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path"
 import { stripJsonc } from "../../core/config.ts"
-import { FULL_PATH, fullyQualified, loopbackHost } from "../../core/service-location.ts"
+import { FULL_PATH, fullPathRefusal, fullyQualified, loopbackHost } from "../../core/service-location.ts"
 
 /** The reads binding needs, injectable for tests. `real` and `read` answer null when the path is missing or unreadable. */
 export type Files = {
@@ -119,13 +119,13 @@ export function candidates(env: Readonly<Record<string, string | undefined>>, ho
   const list: Candidate[] = [], problems: string[] = []
   const add = (base: string, source: CandidateSource) => { if (!list.some((c) => samePath(c.base, base))) list.push({ base: resolve(base), source }) }
   const state = env.XDG_STATE_HOME
-  if (state && !fullyQualified(state)) problems.push(`XDG_STATE_HOME is not ${FULL_PATH}`)
+  if (state && !fullyQualified(state)) problems.push(fullPathRefusal("XDG_STATE_HOME", state))
   else if (!state && !fullyQualified(home)) problems.push(`the home folder is not ${FULL_PATH}, so its state folder is unknown; set XDG_STATE_HOME`)
   else add(state || join(home, ".local", "state"), "state")
   const config = env.XDG_CONFIG_HOME
   if (config && fullyQualified(config)) add(join(dirname(resolve(config)), "state"), "config")
   const hint = env.OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME
-  if (hint !== undefined) { if (hint && fullyQualified(hint)) add(hint, "viewer"); else problems.push(`Interlink's viewer state home is not ${FULL_PATH}`) }
+  if (hint !== undefined) { if (fullyQualified(hint)) add(hint, "viewer"); else problems.push(fullPathRefusal("Interlink's viewer state home", hint)) }
   return { list, problems }
 }
 
@@ -160,7 +160,7 @@ export function windowEndpoint(argv: readonly string[], env: Readonly<Record<str
   }
   if (args.includes("--standalone")) return { refused: "this window runs a private server, which no home registers" }
   const state = env.XDG_STATE_HOME
-  if (state && !fullyQualified(state)) return { refused: `XDG_STATE_HOME is not ${FULL_PATH}` }
+  if (state && !fullyQualified(state)) return { refused: fullPathRefusal("XDG_STATE_HOME", state) }
   if (!state && !fullyQualified(home)) return { refused: `the home folder is not ${FULL_PATH}, so its state folder is unknown; set XDG_STATE_HOME` }
   return { mode: "default", file: registrationFile(state || join(home, ".local", "state")) }
 }
@@ -316,7 +316,7 @@ export function readHomeSettings(home: string, files: Files, where: SettingsLoca
   const s = v as Record<string, unknown>
   if ("root" in s) {
     if (typeof s.root === "string" && s.root && fullyQualified(s.root)) { out.root = resolve(s.root); out.rootMissing = null }
-    else out.rootMissing = `ISC's root in ${file} is not ${FULL_PATH}`
+    else out.rootMissing = typeof s.root === "string" && s.root ? fullPathRefusal(`ISC's root in ${file}`, s.root) : `ISC's root in ${file} is not ${FULL_PATH}`
   }
   const c = s.console
   if (c === undefined) return out
@@ -331,7 +331,7 @@ export function readHomeSettings(home: string, files: Files, where: SettingsLoca
   let driver: string | null = null, legacy = false
   if (k.interlinkV2 !== undefined) {
     if (typeof k.interlinkV2 === "string" && fullyQualified(k.interlinkV2)) driver = resolve(k.interlinkV2)
-    else invalid.push(`'console.interlinkV2' in ${file} is not ${FULL_PATH}`)
+    else invalid.push(typeof k.interlinkV2 === "string" && k.interlinkV2 ? fullPathRefusal(`'console.interlinkV2' in ${file}`, k.interlinkV2) : `'console.interlinkV2' in ${file} is not ${FULL_PATH}`)
   }
   if (k.interlinkV2Legacy !== undefined) {
     if (typeof k.interlinkV2Legacy === "boolean") legacy = k.interlinkV2Legacy

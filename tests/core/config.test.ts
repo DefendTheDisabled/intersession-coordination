@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { configPath, DEFAULT_VALUES, loadConfig, mergeConfig, renderConfigFile, stripJsonc } from "../../src/core/config.js";
 import type { IscError } from "../../src/core/errors.js";
-import { FULL_PATH, fullyQualified } from "../../src/core/service-location.js";
+import { declaredRegistration, FULL_PATH, fullPathRefusal, fullyQualified } from "../../src/core/service-location.js";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -204,33 +204,78 @@ describe("where isc.jsonc is", () => {
 });
 
 describe("a full path names one place from any folder and drive", () => {
-  test("Windows: a drive's root, a share or a device path; not \\x, /x or C:x, which resolve to a different place from another drive", () => {
-    const { win32 } = require("node:path") as typeof import("node:path");
+  const { win32 } = require("node:path") as typeof import("node:path");
+  const DEVICE = "ISC can't confirm that a device-namespace path names one fixed folder; give it as C:\\… or \\\\server\\share\\…";
+  const DOTS = "a . or .. part makes it name another folder than the one it spells; give that folder's own path";
+
+  test("Windows: a drive's root or a share with its server and share name, spaces and any letters included", () => {
     // Two current folders on two drives: a path that names one place resolves the same from both.
     const fromBoth = (p: string) => win32.resolve("C:\\work", p) === win32.resolve("D:\\work", p);
-    for (const p of ["C:\\fixture-state", "c:/fixture-state", "\\\\server\\share\\state", "//server/share", "\\\\?\\C:\\state", "\\\\.\\D:\\state",
-      "\\\\?\\UNC\\server\\share\\state", "\\\\?\\Volume{0b7d8c2a-1c3e-4f5a-9b6d-7e8f90a1b2c3}\\state"]) {
+    for (const p of ["C:\\Users\\x", "c:/Users/x", "\\\\srv\\share\\x", "//srv/share", "C:\\Program Files\\state", "C:\\Users\\Zoë\\状態"]) {
       expect(fullyQualified(p, "win32")).toBe(true);
       expect(fromBoth(p)).toBe(true);
     }
-    // The device namespace only with a drive, a share or a volume after it: a bare one resolves to the current drive's
-    // root, and another device name (a pipe, a bare name) is no folder at all.
-    for (const p of ["\\fixture-state", "/fixture-state", "C:fixture-state", "fixture-state", "\\\\server", "\\\\server\\",
-      "\\\\.\\", "\\\\?\\", "\\\\.\\x", "\\\\?\\x", "\\\\.\\pipe\\x", "\\\\?\\C:", "\\\\?\\UNC\\server", "\\\\?\\Volume{x}\\state"]) {
+  });
+
+  test("Windows: refused when the drive, the root or the share is missing, each with why", () => {
+    const fromBoth = (p: string) => win32.resolve("C:\\work", p) === win32.resolve("D:\\work", p);
+    for (const p of ["\\x", "/x", "C:x", "C:", "x", "\\\\host", "\\\\host\\"]) {
       expect(fullyQualified(p, "win32")).toBe(false);
+      expect(fullPathRefusal("XDG_STATE_HOME", p, "win32")).toContain("so it names another folder from another current folder or drive; give it as C:\\… or \\\\server\\share\\…");
     }
-    for (const p of ["\\fixture-state", "/fixture-state", "C:fixture-state", "\\\\.\\", "\\\\?\\"]) expect(fromBoth(p)).toBe(false); // the failure refused
+    for (const p of ["\\x", "/x", "C:x", "C:"]) expect(fromBoth(p)).toBe(false); // the failure the rule refuses
+  });
+
+  test("Windows: any device-namespace path is refused, with the forms that name the same folder", () => {
+    for (const p of ["\\\\?\\C:\\x", "\\\\.\\C:\\x", "\\\\?\\UNC\\h\\s\\x", "\\\\?\\UNC\\h\\s\\..\\o", "\\\\?\\Volume{0b7d8c2a-1c3e-4f5a-9b6d-7e8f90a1b2c3}\\x",
+      "\\\\?\\", "\\\\.\\", "\\\\?", "\\\\.\\pipe\\x", "//?/C:/x"]) {
+      expect(fullyQualified(p, "win32")).toBe(false);
+      expect(fullPathRefusal("XDG_STATE_HOME", p, "win32")).toBe(`XDG_STATE_HOME must be ${FULL_PATH}, not '${p}': ${DEVICE}`);
+    }
+    // What a device path would let through: this one resolves to another share than the one it spells.
+    expect(win32.resolve("\\\\?\\UNC\\h\\s\\..\\o")).toBe("\\\\?\\UNC\\h\\o");
+  });
+
+  test("a . or .. part is refused on Windows and POSIX alike: resolved, it leaves the folder it spells", () => {
+    for (const p of ["C:\\a\\..\\b", "C:\\a\\.\\b", "C:\\a\\..", "\\\\srv\\share\\..\\other", "\\\\srv\\..\\x"]) {
+      expect(fullyQualified(p, "win32")).toBe(false);
+      expect(fullPathRefusal("--root", p, "win32")).toBe(`--root must be ${FULL_PATH}, not '${p}': ${DOTS}`);
+    }
+    expect(win32.resolve("\\\\srv\\share\\..\\other")).toBe("\\\\srv\\share\\other"); // another place than \\srv\share\.. spells
+    for (const p of ["/a/../b", "/a/./b", "/.."]) expect(fullyQualified(p, "linux")).toBe(false);
+    // A name holding dots is an ordinary name.
+    for (const p of ["C:\\a..b\\.hidden\\x.y", "\\\\srv\\share\\...\\x"]) expect(fullyQualified(p, "win32")).toBe(true);
+    for (const p of ["/a..b/.hidden/x.y", "/home/u/with space/日本"]) expect(fullyQualified(p, "linux")).toBe(true);
   });
 
   test("POSIX: a path from /; not a relative one, nor a Windows spelling", () => {
     expect(fullyQualified("/home/u/state", "linux")).toBe(true);
-    for (const p of ["state", "./state", "\\state", "C:\\state"]) expect(fullyQualified(p, "linux")).toBe(false);
+    for (const p of ["state", "./state", "\\state", "C:\\state", ""]) expect(fullyQualified(p, "linux")).toBe(false);
+  });
+
+  test("a home folder is checked as it is, before .local\\state or .config is joined to it", () => {
+    const sep = process.platform === "win32" ? "\\" : "/";
+    const good = process.platform === "win32" ? "C:\\Users\\u" : "/home/u";
+    expect(declaredRegistration({}, () => good)).toBe([good, ".local", "state", "opencode", "service-local.json"].join(sep));
+    expect(configPath({}, () => good)).toBe([good, ".config", "opencode", "isc.jsonc"].join(sep));
+    const bad = process.platform === "win32" ? ["C:", "\\\\host", "\\\\?\\C:\\Users\\u"] : ["home", "/home/../u"];
+    for (const home of bad) {
+      expect(() => declaredRegistration({}, () => home)).toThrow(`the home folder is not ${FULL_PATH}, so the state folder is unknown; set XDG_STATE_HOME`);
+      let err: unknown;
+      try { configPath({}, () => home); } catch (e) { err = e; }
+      expect((err as IscError).message).toBe(`the home folder is not ${FULL_PATH}, so isc.jsonc's folder is unknown; set XDG_CONFIG_HOME`);
+    }
+    // Joined first, these homes would have seemed to have the root or share they lack.
+    if (process.platform === "win32") {
+      expect(fullyQualified(win32.join("C:", ".local", "state"), "win32")).toBe(true);
+      expect(fullyQualified(win32.join("\\\\host", ".local", "state"), "win32")).toBe(true);
+    }
   });
 
   test.if(process.platform === "win32")("a drive-less XDG_CONFIG_HOME is refused; the same with its drive is taken", () => {
     let err: unknown;
     try { configPath({ XDG_CONFIG_HOME: "\\fixture-config" }); } catch (e) { err = e; }
-    expect((err as IscError).message).toBe(`XDG_CONFIG_HOME must be ${FULL_PATH}, not '\\fixture-config'`);
+    expect((err as IscError).message).toBe(fullPathRefusal("XDG_CONFIG_HOME", "\\fixture-config"));
     expect(configPath({ XDG_CONFIG_HOME: "C:\\fixture-config" })).toBe("C:\\fixture-config\\opencode\\isc.jsonc");
   });
 
