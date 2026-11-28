@@ -312,6 +312,30 @@ await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
   await r.unlinkRoot();
 });
 
+test("a root whose link leads nowhere when a reopen starts stops it: no restore looks again for where the job may lead, and a root reconnected meanwhile is untouched", async () => {
+  const r = await linkedRoot(), archive = pathToFileURL(join(import.meta.dir, "../../src/core/archive.ts")).href;
+  const { symlink } = await import("node:fs/promises");
+  // The second root's job is archived too, so a restore there would succeed.
+  await r.unlinkRoot();
+  await symlink(join(root, "volume-b"), join(root, "linked-root"), LINK_TYPE);
+  expect((await r.via(["archive", "--job", "demo/j"])).code).toBe(0);
+  await r.unlinkRoot();
+  // The root's link leads nowhere as the reopen starts; the wrapper reconnects it to the second root before a restore.
+  await symlink(join(root, "missing-volume"), join(root, "linked-root"), LINK_TYPE);
+  const otherArchive = archivePathOf(r.other), otherArchiveBefore = await readFile(otherArchive), secondBefore = await tree(join(root, "volume-b"));
+  const reconnect = join(root, "reconnect-before-restore.ts");
+  await writeFile(reconnect, `import * as archive from ${JSON.stringify(archive)}; import {spyOn} from 'bun:test';
+const original=archive.restoreFrom; spyOn(archive,'restoreFrom').mockImplementation(async (...a)=>{ ${r.swap} return original(...a); });
+await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
+  const out = await r.via(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], reconnect);
+  expect(out.code).toBe(1); expect(out.stdout).toBe("");
+  expect(out.stderr).toContain("could not tell whether anything is at");
+  expect(await readFile(otherArchive)).toEqual(otherArchiveBefore);
+  expect(await tree(join(root, "volume-b"))).toEqual(secondBefore);
+  expect(await readFile(r.stored)).toEqual(r.archiveBefore);
+  await r.unlinkRoot();
+});
+
 test("a root moved before the restore to a second root holding only an archive: no second restore, append or deletion there", async () => {
   const r = await linkedRoot(), archive = pathToFileURL(join(import.meta.dir, "../../src/core/archive.ts")).href;
   // The second root's job is archived too, so neither job is live: only the bound destination tells them apart.

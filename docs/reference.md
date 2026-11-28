@@ -39,9 +39,9 @@ to it. Each refusal says which rule the value broke.
 
 JSON comments and trailing commas are supported, and so is one UTF-8 byte-order mark at the start
 of the file, as Windows Notepad saves one. The file must be UTF-8: bytes that are not, such as a name
-saved in a Windows code page, refuse it. Only a file that is positively absent gives the defaults: a
-link or junction at `isc.jsonc`, or at a folder above it, whose target is gone refuses the file, as
-does one that cannot be read.
+saved in a Windows code page, refuse it. Only a file that is positively absent gives the defaults, in a folder ISC
+can reach: a link or junction at `isc.jsonc`, or at a folder above it, whose target is gone refuses
+the file, as does one that cannot be read or a path on a volume that is not connected.
 
 ```jsonc
 {
@@ -203,8 +203,9 @@ or dismissed through. A post above it, in a group the member receives and writte
 member, is unread for that member; groups have no separate cursors. Git recovery metadata and
 other job files may coexist with them.
 
-A name counts as free only when nothing is there, a dangling link included, and the folders above it
-can be reached; a name ISC cannot examine is an error, so `init` refuses rather than create a job
+A name counts as free only when nothing is there, a dangling link included, and a folder above it
+can be reached; a name ISC cannot examine, or one with no folder above it to be found, as on a volume
+that is not connected, is an error, so `init` refuses rather than create a job
 beside something it could not see. A job ISC cannot read (a log or a plan the user cannot open, say)
 is neither live nor missing nor empty: `status` and the plugin skip it with the reason, a command
 addressed to it fails, and a machine queue that cannot be read stops the queue commands rather than
@@ -661,7 +662,8 @@ ISC serves. A restore refuses an existing
 destination. `isc restore` keeps the archive. `isc reopen` restores an archived job the same way
 and records the reopen; then, only if that same invocation restored the job, it tries to remove
 the archive it restored from. It finds where the job belongs once, before its restore, and hands
-that to the restore; the reopen record and that removal use the job's own folder, following a link
+that to the restore; if where it belongs cannot be found out, as when the root's link leads
+nowhere, the reopen stops there rather than restore wherever the job's address leads later; the reopen record and that removal use the job's own folder, following a link
 at the job's name then. If the job's path leads elsewhere at any of those steps, as when a root is
 moved, the reopen stops with nothing restored or recorded there and the archive kept. A reopen goes
 on with a job that another restore or reopen of the same job put in the same place only when its own

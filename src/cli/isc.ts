@@ -14,7 +14,7 @@ import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from
 import { dirname, join, sep } from "node:path";
 import { archivedMeanwhile, archiveJob, competingRestore, enumerateArchives, evaluateEligibility, physicalJob, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, withCollision } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
-import { entryAt } from "../core/entry.js";
+import { entryAt, realpathOrAbsent } from "../core/entry.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
 import { addressedTo, consoleParticipant, parseAddressees, requireFullUuid, resolveParticipant, USER_UUID } from "../core/identity.js";
@@ -263,15 +263,8 @@ async function liveJob(resolver: Resolver, p: Parsed): Promise<{ addr: JobAddres
 /** Whether anything, a dangling link included, is at `path`; a path that could not be examined is an error (entry.ts). */
 const pathExists = entryAt;
 
-/** Where a folder physically is, links followed; null when nothing is there. */
-async function realFolder(path: string): Promise<string | null> {
-  try {
-    return await realpath(path);
-  } catch (err) {
-    if (["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return null;
-    throw fail("INTERNAL", `could not find where ${path} leads: ${(err as Error).message}`, { path });
-  }
-}
+/** Where a folder physically is, links followed; null only when nothing is there (entry.ts). */
+const realFolder = realpathOrAbsent;
 
 const activeOthers = (state: JobState, sessionId: string) =>
   state.participants.filter((x) => x.active && x.sessionId !== sessionId);
@@ -857,20 +850,26 @@ async function cmdReopen(p: Parsed, resolver: Resolver, cfg: ConfigValues): Prom
   if (addr.project === "global" && QUEUE_ID.test(addr.id)) throw fail("VALIDATION", "queue-family jobs cannot be reopened");
   // Where the job belongs physically, found once and handed to the restore: the restore, the append and the archive
   // cleanup all use it, so a root moved meanwhile never makes this reopen restore, append to or clean up after another job.
+  // A project folder that cannot be found holds neither the job nor its archive; one that cannot be examined stops the
+  // reopen here, rather than letting the restore look again for wherever the job's address may lead by then.
   const target = await physicalJob(addr.dir);
+  if (target === null) {
+    await liveJob(resolver, p); // reports why there is no job here
+    throw fail("NOT_FOUND", `no live job at ${addr.dir}`, { job: addr.canonical });
+  }
   let restored: { dest: string; archive: string } | null = null; // what this invocation restored, and from where
-  if (target === null || !(await entryAt(target))) {
+  if (!(await entryAt(target))) {
     try {
-      restored = await restoreFrom(addr.dir, warn, target ?? undefined);
+      restored = await restoreFrom(addr.dir, warn, target);
     } catch (err) {
       // Only what a competing restore/reopen leaves, seen by the restore itself (the job already in place, or its archive
       // already gone) at this same physical destination, lets this reopen go on with the job found there.
-      const competing = competingRestore(err) && target !== null && (await physicalJob(addr.dir)) === target && (await checkLiveJob(target)).ok;
+      const competing = competingRestore(err) && (await physicalJob(addr.dir)) === target && (await checkLiveJob(target)).ok;
       if (!competing) throw err;
     }
   }
   // The job's own folder, a link at its name followed: the append and cleanup go there, and nowhere it leads later.
-  const here = restored?.dest ?? (target === null ? null : await realFolder(target));
+  const here = restored?.dest ?? await realFolder(target);
   if (here === null) {
     await liveJob(resolver, p); // reports why there is no job here
     throw fail("NOT_FOUND", `no live job at ${addr.dir}`, { job: addr.canonical });

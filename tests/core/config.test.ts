@@ -3,6 +3,7 @@
  * configuration boundaries.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -208,6 +209,15 @@ describe("only settings that are positively absent become defaults", () => {
       await expect(loadConfig(() => {}, path)).rejects.toMatchObject({ code: "VALIDATION" });
       await expect(loadConfig(() => {}, path)).rejects.toThrow(/isc\.jsonc could not be read: /);
     }
+  });
+
+  const unmapped = process.platform === "win32" ? "QRSTUVWXYZ".split("").map((l) => `${l}:\\`).find((x) => !existsSync(x)) : undefined;
+  test.if(unmapped !== undefined)("settings on a volume that is not connected refuse rather than become defaults; a missing file in a reachable folder gives defaults", async () => {
+    const path = join(unmapped!, "config", "opencode", "isc.jsonc");
+    expect(await oldRead(path)).toBe("defaults"); // calibration: the read itself says only "not found"
+    await expect(loadConfig(() => {}, path)).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(loadConfig(() => {}, path)).rejects.toThrow("no folder above it could be found");
+    expect((await loadConfig(() => {}, join(await tmp(), "opencode", "isc.jsonc"))).present).toBe(false);
   });
 
   test("settings reached through a working folder link are read", async () => {

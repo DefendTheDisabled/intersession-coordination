@@ -2,10 +2,11 @@
  * Absence is proven, never assumed: what ISC may create, replace or delete rests on these answers.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { entryAt, lstatOrAbsent } from "../../src/core/entry.js";
+import { entryAt, lstatOrAbsent, realpathOrAbsent } from "../../src/core/entry.js";
 
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "isc-entry-")); });
@@ -18,7 +19,30 @@ const LINK = process.platform === "win32" ? "junction" : "dir";
 /** What the checks this helper replaced answered: `stat`, any failure taken as "nothing there". */
 const oldAnswer = (p: string) => stat(p).then(() => true, () => false);
 
+/** A Windows drive letter with no volume behind it: every look there answers "not found", as on a disconnected volume. */
+const UNMAPPED = process.platform === "win32" ? "QRSTUVWXYZ".split("").map((l) => `${l}:\\`).find((d) => !existsSync(d)) : undefined;
+
 describe("whether anything is at a path", () => {
+  test.if(UNMAPPED !== undefined)("a path on a volume that is not connected is unknown, though every look there says 'not found'; a missing name in a reachable folder is absent", async () => {
+    const p = join(UNMAPPED!, "opencode", "isc.jsonc");
+    await expect(lstat(UNMAPPED!)).rejects.toMatchObject({ code: "ENOENT" }); // calibration: even the volume's root is "not found"
+    expect(await oldAnswer(p)).toBe(false);
+    await expect(entryAt(p)).rejects.toThrow("no folder above it could be found");
+    await expect(realpathOrAbsent(join(UNMAPPED!, "proj"))).rejects.toThrow("no folder above it could be found");
+    expect(await entryAt(join(dir, "free"))).toBe(false);
+    expect(await realpathOrAbsent(join(dir, "free"))).toBeNull();
+  });
+
+  test("a folder's real path: links followed; null only where nothing is there; a link that leads nowhere is unknown", async () => {
+    await mkdir(join(dir, "real"));
+    await symlink(join(dir, "real"), join(dir, "linked"), LINK);
+    await symlink(join(dir, "gone"), join(dir, "dangling"), LINK);
+    expect(await realpathOrAbsent(join(dir, "linked"))).toBe(await realpath(join(dir, "real")));
+    expect(await realpathOrAbsent(join(dir, "free"))).toBeNull();
+    await expect(realpathOrAbsent(join(dir, "dangling"))).rejects.toThrow("could not be followed to a folder");
+    await expect(realpathOrAbsent(join(dir, "dangling", "proj"))).rejects.toThrow("could not tell whether anything is at");
+  });
+
   test("a free name in a real folder is free; a file or folder there is not", async () => {
     await writeFile(join(dir, "file"), "x");
     await mkdir(join(dir, "folder"));

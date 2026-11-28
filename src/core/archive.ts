@@ -25,7 +25,7 @@ import { basename, dirname, join } from "node:path";
 import { fail, internal, type IscError } from "./errors.js";
 import { run } from "./exec.js";
 import { isValidJobId, isValidProject, tsToInstant } from "./model.js";
-import { entryAt, lstatOrAbsent } from "./entry.js";
+import { entryAt, lstatOrAbsent, realpathOrAbsent } from "./entry.js";
 import { DIR_MODE, FILE_MODE, POSIX } from "./modes.js";
 import { archiveDirOf, archivePathOf, checkLiveJob } from "./paths.js";
 import { type JobState, isTerminal, replay, replayFile, unreadFor } from "./replay.js";
@@ -513,11 +513,8 @@ export async function enumerateArchives(root: string, warn: Warn): Promise<{ dir
  * rechecks, publication or removal; seeing the move before publishing, it stops (`Bound`).
  */
 export async function physicalJob(jobDir: string): Promise<string | null> {
-  try { return join(await realpath(dirname(jobDir)), basename(jobDir)); }
-  catch (err) {
-    if (["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return null;
-    throw internal(`locating the project folder of ${jobDir}`, err);
-  }
+  const project = await realpathOrAbsent(dirname(jobDir));
+  return project === null ? null : join(project, basename(jobDir));
 }
 
 /**
@@ -530,11 +527,8 @@ export async function physicalJob(jobDir: string): Promise<string | null> {
 interface Bound { what: string; named: string; physical: string }
 
 async function bound(what: string, named: string): Promise<Bound | null> {
-  try { return { what, named, physical: await realpath(named) }; }
-  catch (err) {
-    if (["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return null;
-    throw internal(`locating ${what} ${named}`, err);
-  }
+  const physical = await realpathOrAbsent(named);
+  return physical === null ? null : { what, named, physical };
 }
 
 /** Restores stopped because a folder moved: never a competing restore's success (see `stoppedByMove`). */
@@ -921,11 +915,8 @@ export async function restoreFrom(jobDir: string, warn: Warn, expected?: string)
  */
 async function destinationPresent(dest: string): Promise<boolean> {
   try {
-    await lstat(dest);
-    return true;
+    return await entryAt(dest);
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return false;
     throw internal(`inspecting the live destination ${dest}; the archive is retained and nothing was restored`, err);
   }
 }

@@ -3,12 +3,13 @@
  *
  * Nothing is there only when `lstat` reports ENOENT and the nearest folder above that does
  * exist is a folder that can be reached: a link or junction whose target is gone, or a
- * file, above the path leaves the answer unknown. A link at the path itself, even a
+ * file, above the path leaves the answer unknown, and so does a path with nothing at all
+ * above it to be found, as on a volume that is not connected. A link at the path itself, even a
  * dangling one, occupies the name. Any other failure to look is an error, never "nothing
  * there", so a check that could not be made never permits creating, replacing or deleting.
  */
 import type { Stats } from "node:fs";
-import { lstat, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fail } from "./errors.js";
 
@@ -39,7 +40,20 @@ export async function lstatOrAbsent(path: string): Promise<Stats | null> {
     }
     throw unknown(path, `${up} is a link to something that is not a folder`);
   }
-  return null;
+  throw unknown(path, "no folder above it could be found, as on a volume that is not connected");
+}
+
+/**
+ * Where a folder physically is, links followed; null only when nothing is at the path (see above).
+ * A link that leads nowhere, or a path that cannot be followed, is an error, not "no folder".
+ */
+export async function realpathOrAbsent(path: string): Promise<string | null> {
+  try {
+    return await realpath(path);
+  } catch (err) {
+    if ((await lstatOrAbsent(path)) === null) return null;
+    throw unknown(path, `it could not be followed to a folder (${(err as Error).message})`);
+  }
 }
 
 /** True when anything, including a dangling link, is at the path; false only on positive absence. */
