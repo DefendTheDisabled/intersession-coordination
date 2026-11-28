@@ -2,7 +2,7 @@
  * A job that could not be read is not a job that is empty, missing or invalid: nothing may be inferred from it.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IscError } from "../../src/core/errors.js";
@@ -25,6 +25,26 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const f of ["events.jsonl", "plan.md"]) await chmod(join(dir, f), 0o600).catch(() => {});
   await rm(root, { recursive: true, force: true });
+});
+
+describe("'not found' that does not show nothing is there", () => {
+  const LINK = process.platform === "win32" ? "junction" : "dir";
+  test("a job folder that is a link leading nowhere is unknown, where a missing one does not exist", async () => {
+    expect(await checkLiveJob(join(root, "demo", "gone"))).toMatchObject({ ok: false, reason: "job directory does not exist" });
+    await symlink(join(root, "elsewhere"), join(root, "demo", "linked"), LINK);
+    await expect(stat(join(root, "demo", "linked"))).rejects.toMatchObject({ code: "ENOENT" }); // calibration: it reads as "not found"
+    const r = await checkLiveJob(join(root, "demo", "linked"));
+    expect(r).toMatchObject({ ok: false, unknown: true });
+    expect((r as { reason: string }).reason).toContain("is a link or junction that leads nowhere");
+  });
+
+  test("a log that is a link leading nowhere is an error to replay, where a missing log replays as empty", async () => {
+    expect((await replayFile(join(dir, "absent.jsonl"))).events).toHaveLength(0);
+    await symlink(join(root, "elsewhere"), join(dir, "linked"), LINK);
+    const log = join(dir, "linked", "events.jsonl");
+    await expect(readFile(log)).rejects.toMatchObject({ code: "ENOENT" }); // calibration: it reads as "not found"
+    await expect(replayFile(log)).rejects.toMatchObject({ code: "INTERNAL" });
+  });
 });
 
 describe("a log that is there but could not be read", () => {

@@ -33,6 +33,7 @@ const SYSTEM: QueueRuntime = {
 };
 
 export const QUEUE_ID = /^host-queue-([1-9][0-9]*)$/;
+const relQueue = (folder: string, name: string) => (basename(folder) === "_archive" ? `global/_archive/${name}` : `global/${name}`);
 /** Names reserve ordinals even before validity; only valid open jobs can be current. */
 export async function queueFamily(root: string) {
   // A folder that is not there holds no queue; one that is there but cannot be listed, such as a link to a disconnected
@@ -47,7 +48,16 @@ export async function queueFamily(root: string) {
   for (const [folder, archived] of [[join(root, "global"), false], [join(root, "global", "_archive"), true]] as const) {
     for (const entry of await entries(folder)) {
       const match = (archived ? /^host-queue-([1-9][0-9]*)\.tar\.gz$/ : QUEUE_ID).exec(entry.name);
-      if (!match || !(archived ? entry.isFile() : entry.isDirectory())) continue;
+      if (!match) continue;
+      // A queue name that is a link is followed, as a queue relocated behind a junction is: one that leads nowhere, or to
+      // something that is not a queue's folder or archive, would hide an ordinal, so it stops the command.
+      if (entry.isSymbolicLink()) {
+        const path = join(folder, entry.name);
+        const target = await stat(path).catch((e: Error) => e);
+        if (target instanceof Error || !(archived ? target.isFile() : target.isDirectory())) {
+          throw fail("INTERNAL", `machine queue ${archived ? "archive " : ""}${relQueue(folder, entry.name)} is a link that could not be followed to a queue${target instanceof Error ? ` (${target.message})` : ""}, so which queue is current is unknown; nothing was changed`, { path });
+        }
+      } else if (!(archived ? entry.isFile() : entry.isDirectory())) continue;
       const n = Number(match[1]);
       if (!Number.isSafeInteger(n)) throw fail("VALIDATION", `queue ordinal is not a safe integer: ${entry.name}`);
       max = Math.max(max, n);

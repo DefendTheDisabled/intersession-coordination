@@ -9,6 +9,7 @@
  */
 import { open as openFile, readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { lstatOrAbsent } from "./entry.js";
 import { fail, internal } from "./errors.js";
 import { run } from "./exec.js";
 import { fullPathRefusal, fullyQualified } from "./service-location.js";
@@ -139,12 +140,27 @@ export function createResolver(input: ResolverInput): Resolver {
  */
 export type LiveJobResult = { ok: true; state: JobState } | { ok: false; reason: string; unknown?: true };
 
+/**
+ * Why "not found" from following a path is not yet "nothing there": null when nothing is at the path (entry.ts),
+ * else the reason it is unknown, a link or junction that leads nowhere included.
+ */
+async function notFoundReason(path: string, name: string): Promise<string | null> {
+  try {
+    return (await lstatOrAbsent(path)) === null ? null : `${name} is a link or junction that leads nowhere`;
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
+
 /** null for a regular file, else why not: `missing` when nothing is there, `unknown` when it could not be examined. */
 async function regularFile(path: string, name: string): Promise<{ reason: string; unknown?: true } | null> {
   try {
     return (await stat(path)).isFile() ? null : { reason: `${name} is not a regular file` };
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { reason: `${name} is missing` };
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      const why = await notFoundReason(path, name);
+      return why === null ? { reason: `${name} is missing` } : { reason: why, unknown: true };
+    }
     return { reason: `${name} could not be examined: ${(err as Error).message}`, unknown: true };
   }
 }
@@ -166,7 +182,10 @@ export async function checkLiveJob(dir: string, loadState = replayFile): Promise
   try {
     if (!(await stat(dir)).isDirectory()) return { ok: false, reason: "path is not a directory" };
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ok: false, reason: "job directory does not exist" };
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      const why = await notFoundReason(dir, "the job directory");
+      return why === null ? { ok: false, reason: "job directory does not exist" } : { ok: false, reason: why, unknown: true };
+    }
     return { ok: false, reason: `the job directory could not be examined: ${(err as Error).message}`, unknown: true };
   }
   for (const name of ["events.jsonl", "plan.md"]) {

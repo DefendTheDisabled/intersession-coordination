@@ -7,6 +7,7 @@
  * here consults configuration (AC30).
  */
 import { readFile } from "node:fs/promises";
+import { lstatOrAbsent } from "./entry.js";
 import { fail } from "./errors.js";
 import {
   type IscEvent,
@@ -376,7 +377,9 @@ function apply(st: JobState, e: IscEvent): void {
  * Read and replay a log file. A missing file replays as empty rather than throwing,
  * so callers distinguish "absent" through their own existence checks and a reader
  * never aborts solely because of an interrupted final append (§7.3). A log that is
- * there but could not be read is an error, never an empty log.
+ * there but could not be read is an error, never an empty log, and so is one that
+ * "not found" does not show to be absent: a link that leads nowhere, or a log on a
+ * volume that is not connected (entry.ts).
  */
 export async function replayFile(path: string): Promise<JobState> {
   let raw: Buffer;
@@ -385,7 +388,9 @@ export async function replayFile(path: string): Promise<JobState> {
     // decode here would silently launder invalid bytes into accepted records.
     raw = await readFile(path);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return replay("");
+    let absent = false;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") absent = await lstatOrAbsent(path).then((s) => s === null, () => false);
+    if (absent) return replay("");
     throw fail("INTERNAL", `could not read ${path}: ${(err as Error).message}`, { path });
   }
   return replay(raw);

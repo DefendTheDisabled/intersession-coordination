@@ -1,6 +1,6 @@
 /** Derived family discovery, successor convergence and bound waits. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, rmdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fail } from "../../src/core/errors.js";
@@ -45,6 +45,22 @@ test("archived ordinals count only while their folder can be read: a link to a d
   await rm(store, { recursive: true, force: true }); // the volume is disconnected; the link stays
   await expect(queueFamily(root)).rejects.toMatchObject({ code: "INTERNAL" });
   await expect(queueFamily(root)).rejects.toThrow(/machine queue's folder .*_archive could not be listed/);
+});
+
+test("a queue name that is a link is followed: a relocated queue is current, one whose volume is gone stops the scan, and with the link itself gone the older queue stays", async () => {
+  const LINK = process.platform === "win32" ? "junction" : "dir";
+  await job(1, [{ kind: "job_close" }]);
+  const moved = join(scratch, "other-volume", "host-queue-2");
+  await populate(moved);
+  await symlink(moved, dir(2), LINK);
+  const found = await queueFamily(root);
+  expect(found.current?.id).toBe("host-queue-2");
+  expect(found.max).toBe(2);
+  await rm(join(scratch, "other-volume"), { recursive: true, force: true }); // the volume is disconnected; the link stays
+  await expect(queueFamily(root)).rejects.toMatchObject({ code: "INTERNAL" });
+  await expect(queueFamily(root)).rejects.toThrow(/machine queue global\/host-queue-2 is a link that could not be followed to a queue/);
+  await (process.platform === "win32" ? rmdir : unlink)(dir(2)); // calibration: nothing at the name at all
+  expect(await queueFamily(root)).toMatchObject({ current: undefined, max: 1, existed: true });
 });
 
 test.if(process.platform !== "win32" && process.getuid?.() !== 0)("a queue that cannot be read is no incomplete successor: the scan stops, where one that is merely incomplete leaves the open queue current", async () => {
