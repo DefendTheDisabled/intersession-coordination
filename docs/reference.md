@@ -38,7 +38,10 @@ stands in for `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is checked as it is, before 
 to it. Each refusal says which rule the value broke.
 
 JSON comments and trailing commas are supported, and so is one UTF-8 byte-order mark at the start
-of the file, as Windows Notepad saves one.
+of the file, as Windows Notepad saves one. The file must be UTF-8: bytes that are not, such as a name
+saved in a Windows code page, refuse it. Only a file that is positively absent gives the defaults: a
+link or junction at `isc.jsonc`, or at a folder above it, whose target is gone refuses the file, as
+does one that cannot be read.
 
 ```jsonc
 {
@@ -131,6 +134,23 @@ claim's owner as gone when no process with its recorded ID runs where the check 
 writer on another system sharing the root could have its live lock broken or its running claim
 released.
 
+### Moving a root
+
+ISC assumes that a root, a project folder, a job or `_archive` is not moved, re-pointed or given a
+second name while an ISC command or an acf-opencode service is using it. To move a root:
+
+1. close the sessions and services that use it;
+2. wait for any running ISC command to exit;
+3. move it;
+4. update the root setting (`root`, `ISC_ROOT` or `--root`).
+
+Two project folders that lead to one physical folder are not supported. A command running while a
+root moves can work on the wrong job or report a misleading result; ISC does not guard every step
+against that. It does refuse where a move could destroy data: `init` creates its files only in the
+folder it made, and only where none is there; an archive never replaces another archive at its name;
+and archive, restore and reopen each find their folders once and stop, keeping the job and the
+archive, when one of them has moved.
+
 ## Shell variables
 
 On valid configuration, the plugin supplies these values, through acf-opencode's shell hook, to
@@ -182,6 +202,16 @@ database. A *cursor* is one per member per job: the highest sequence number the 
 or dismissed through. A post above it, in a group the member receives and written by another
 member, is unread for that member; groups have no separate cursors. Git recovery metadata and
 other job files may coexist with them.
+
+A name counts as free only when nothing is there, a dangling link included, and the folders above it
+can be reached; a name ISC cannot examine is an error, so `init` refuses rather than create a job
+beside something it could not see. A job ISC cannot read (a log or a plan the user cannot open, say)
+is neither live nor missing nor empty: `status` and the plugin skip it with the reason, a command
+addressed to it fails, and a machine queue that cannot be read stops the queue commands rather than
+let them pick another queue. A plan's claim block may follow a UTF-8 byte-order mark and use CRLF
+line endings throughout, as a Windows editor saves it; ISC keeps both when it rewrites the block. A
+block with ISC's keys whose line endings are mixed, or whose bytes are not UTF-8, is malformed, so
+`close` and `edit` refuse it rather than take the plan as unclaimed.
 
 Use `--job <id>` for a job in the current repository's project namespace,
 `--job <project>/<id>` for another namespace, or an absolute job-directory path. The current
@@ -597,11 +627,17 @@ folder and file of the job as the folder or file it is, and, under the job's loc
 has changed, gone or been added since. It then removes only those folders and files, and ISC's own
 temporaries, deepest first. A file that arrives or changes meanwhile stops the removal where it is
 found: the archive and what is left of the job both remain, and the error names where removal
-stopped. A batch names each job it keeps live and goes on to the next. The job's lock orders ISC's
+stopped. A batch names each job it keeps live and goes on to the next. It skips a job as already
+archived by a concurrent pass only when the archive itself found the job gone and its archive in
+place, in the folders it was archiving; any other failure stops the batch. The job's lock orders ISC's
 own writes, not other programs', so keep other programs out of a job while it is archived. `tar`
 writes the archive into a hidden staging folder of its own in `_archive`,
 `<root>/<project>/_archive/.<job>.isc-tmp-archive-*`, created so that only you can open it on Linux,
-and the finished archive, readable only by you, is then moved into place; `_archive`'s own
+and the finished archive, readable only by you, is then put in place with a hard link, which refuses
+anything already at its name: an archive is never overwritten, even by another job whose `_archive`
+leads to the same folder, which is kept live instead. On a volume without hard links an empty file
+first reserves the name: readers can see it for a moment, and an interrupted archive can leave it,
+which then keeps that job from being archived until it is removed. `_archive`'s own
 permissions are left as they are. An interrupted archive can leave that folder behind. It is never
 read and blocks nothing; remove it once no `isc archive` and no automatic archiving of that job is
 running. ISC runs
@@ -615,8 +651,8 @@ elsewhere, as when a root, a project folder or `_archive` is moved to another vo
 re-pointed while the archive runs, the archive stops, touching nothing in the new place, and keeps
 the job live; if the archive was already published, the archive and the job both remain. A restore
 does the same with the project folder, `_archive` and its staging folder, so a move during a restore
-puts nothing in place and keeps the archive. Move a root, or re-point a link, only while no
-acf-opencode service and no ISC command uses it. Two limits remain: `tar`'s exclusion of the job's own lock
+puts nothing in place and keeps the archive. Move a root only as [Moving a root](#moving-a-root)
+describes. Two limits remain: `tar`'s exclusion of the job's own lock
 also matches a user's `.lock` file in a folder named like the job, such as `<job>/notes/<job>/.lock`,
 so such a job is kept live rather than archived without that file; and on Windows a root whose path
 the system code page cannot represent cannot be archived, because `tar` cannot open it. Replacing a
@@ -624,11 +660,13 @@ folder on the job's physical path with a link while an archive runs is outside t
 ISC serves. A restore refuses an existing
 destination. `isc restore` keeps the archive. `isc reopen` restores an archived job the same way
 and records the reopen; then, only if that same invocation restored the job, it tries to remove
-the archive it restored from. It finds the job's folder once, following any link then, and the
-restore, the reopen record and that removal all use it: if the job's path leads elsewhere before
-the reopen is recorded, as when a root is moved, the reopen stops with nothing recorded and the
-archive kept. A restore that loses to a competing restore or reopen of the same job, in the same
-place, goes on with the job that one put there. If removal fails, or the job was already live beside an archive (for example after a
+the archive it restored from. It finds where the job belongs once, before its restore, and hands
+that to the restore; the reopen record and that removal use the job's own folder, following a link
+at the job's name then. If the job's path leads elsewhere at any of those steps, as when a root is
+moved, the reopen stops with nothing restored or recorded there and the archive kept. A reopen goes
+on with a job that another restore or reopen of the same job put in the same place only when its own
+restore found that job there, or found the archive already gone; any other failure of its restore
+stops it. If removal fails, or the job was already live beside an archive (for example after a
 competing restore), the archive stays and ISC warns; the reopen stands. While such an archive
 remains, `isc archive` refuses to overwrite it and automatic archiving skips the job, so look into
 the two copies rather than assume the archive is stale. A restore starts the system's `tar` as a
@@ -688,7 +726,9 @@ own `.git/config` can (see the limits below). A
 Git stores (`* text` normalizes line endings, for example). ISC skips the snapshot, warns and touches
 nothing there when the job's `.git` is a link or junction, is a `gitdir:` file, holds a `commondir`
 file or an `objects/info/alternates` file, or has an `objects` or `refs` folder that is a link: the
-forms with which Git works in another repository. A job
+forms with which Git works in another repository. A part of `.git` that cannot be examined skips
+the snapshot the same way, and a Git step that could not be run at all (one whose working folder is
+gone, say) is a failure, never taken for Git's own answer. A job
 folder owned by another account fails Git's own ownership check, since the user's
 `safe.directory` setting is not read, and the snapshot is reported as failed. Each Git step has a
 two-minute limit; a lock file a stopped step leaves stays for the user to remove. ISC reads HEAD

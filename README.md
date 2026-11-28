@@ -588,7 +588,9 @@ the service starts. Make those edits with the service stopped, as step 4 describ
    home's data, or one that must not join another home's jobs, needs a root of its own (step 5).
    A root is for one user, and for one system's processes: put it where other accounts cannot
    read it, and do not write to one root from both Windows and WSL
-   ([access](docs/reference.md#configuration)).
+   ([access](docs/reference.md#configuration)). Move a root only while nothing uses it: close the
+   sessions and services that use it, let ISC commands finish, move it, then update the setting
+   ([moving a root](docs/reference.md#moving-a-root)).
    If `isc.jsonc` is missing and Git
    discovery succeeds, the plugin creates it with a `.isc` directory as its default root, placed
    beside the current repository's main checkout, in that checkout's parent folder; repositories
