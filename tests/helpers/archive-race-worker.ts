@@ -89,6 +89,7 @@ async function legacyRemoval(): Promise<void> {
 }
 async function open(...args: Parameters<typeof real.open>) {
   const [path, flags] = args;
+  if (flags === "r+") await parkB(String(path)); // tail repair opens the log to read and cut it through one handle
   if (String(path) === EVENTS_A && flags === "a" && st.published) st.appendOpens++;
   if (String(path) !== LOCK_A || flags !== "wx") return real.open(...args);
   if (mode === "open-denied" && gatedSeen > 0) throw slots[0]!.fail; // persistent, not a one-shot transient create
@@ -103,21 +104,23 @@ async function open(...args: Parameters<typeof real.open>) {
   if (actors.getStore() === "B" && !st.created) { st.created = true; st.eventsAtCreate = await exists(EVENTS_A); }
   return fh;
 }
-async function readFile(...args: any[]) {
-  if (actors.getStore() === "B" && !st.parked) {
-    const p = String(args[0]);
-    if ((mode === "ownership-lost" && p === LOCK_A) || (mode === "repair-missing" && p === EVENTS_A)) {
-      st.parked = true; st.ownershipPassed = mode === "repair-missing"; bParked.resolve();
-      try { await within(bResume.promise, HOLD_MS, "archiver completion"); } catch { st.holdTimedOut = true; }
-    }
+/** B parks at its ownership read of the lock, or at tail repair's first touch of the log, until A finishes. */
+async function parkB(p: string): Promise<void> {
+  if (actors.getStore() !== "B" || st.parked) return;
+  if ((mode === "ownership-lost" && p === LOCK_A) || (mode === "repair-missing" && p === EVENTS_A)) {
+    st.parked = true; st.ownershipPassed = mode === "repair-missing"; bParked.resolve();
+    try { await within(bResume.promise, HOLD_MS, "archiver completion"); } catch { st.holdTimedOut = true; }
   }
+}
+async function readFile(...args: any[]) {
+  await parkB(String(args[0]));
   return (real.readFile as (...a: any[]) => Promise<unknown>)(...args);
 }
 async function rename(...args: Parameters<typeof real.rename>) {
   await real.rename(...args);
   if (String(args[1]) === FINAL_A) { st.published = true; st.phase = "step5"; }
 }
-// Publication is a hard link to the final name (archive.ts publishExclusive); a rename where links are unsupported.
+// Publication is a hard link to the final name (archive.ts publishExclusive).
 async function link(...args: Parameters<typeof real.link>) {
   await real.link(...args);
   if (String(args[1]) === FINAL_A) { st.published = true; st.phase = "step5"; }

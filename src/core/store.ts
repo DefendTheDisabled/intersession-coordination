@@ -6,7 +6,7 @@
  * ownership confirmation prevents displaced writers, and tail repair recovers an
  * interrupted final write. There is no append-size atomicity claim on any platform.
  */
-import { open, readFile, rm, stat, truncate } from "node:fs/promises";
+import { type FileHandle, open, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fail, internal } from "./errors.js";
 import { type IscEvent, serializeEvent } from "./model.js";
@@ -197,11 +197,29 @@ export async function stillMine(lockPath: string): Promise<boolean> {
  * final line that merely fails shape or replay validation is left in place as
  * evidence with its sequence still reserved (§5.2). Byte offsets are used throughout
  * because UTF-16 string indices would corrupt multi-byte records.
+ *
+ * The log is read and truncated through one open file, so the bytes cut are the ones
+ * judged torn, in the file that was read, even if the job's path leads to another
+ * folder by the time the cut is made.
  */
 export async function repairTail(eventsPath: string, warn: Warn): Promise<void> {
+  let fh: FileHandle;
+  try {
+    fh = await open(eventsPath, "r+");
+  } catch (err) {
+    throw internal("reading events.jsonl for tail repair", err);
+  }
+  try {
+    await repairOpenTail(fh, eventsPath, warn);
+  } finally {
+    await fh.close();
+  }
+}
+
+async function repairOpenTail(fh: FileHandle, eventsPath: string, warn: Warn): Promise<void> {
   let buf: Buffer;
   try {
-    buf = await readFile(eventsPath);
+    buf = await fh.readFile();
   } catch (err) {
     throw internal("reading events.jsonl for tail repair", err);
   }
@@ -224,7 +242,7 @@ export async function repairTail(eventsPath: string, warn: Warn): Promise<void> 
 
   if (buf.length !== original) {
     try {
-      await truncate(eventsPath, buf.length);
+      await fh.truncate(buf.length);
     } catch (err) {
       throw internal("truncating an invalid events.jsonl tail", err);
     }

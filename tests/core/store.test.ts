@@ -4,7 +4,8 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { rmdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IscError } from "../../src/core/errors.js";
@@ -142,6 +143,31 @@ describe("tail repair (§7.2)", () => {
     const st = replay(await readFile(join(dir, "events.jsonl"), "utf8"));
     expect(st.events).toHaveLength(4);
     expect(st.warnings).toHaveLength(0);
+  });
+
+  test("the bytes cut are cut from the log that was read, even when the job's path leads elsewhere by then", async () => {
+    // Two jobs of one name under two folders, and a link that leads to the first. The warning about the
+    // torn tail comes after the log is read and before the cut; the link is re-pointed to the second
+    // folder there. The torn tail goes from the first job's log; the second job's complete log is kept.
+    const LINK = process.platform === "win32" ? "junction" : "dir";
+    const base = await mkdtemp(join(tmpdir(), "isc-store-move-"));
+    dirs.push(base);
+    const [a, b, via] = [join(base, "volume-a"), join(base, "volume-b"), join(base, "linked")];
+    for (const v of [a, b]) await mkdir(join(v, "job"), { recursive: true });
+    const two = `${SETUP.split("\n").slice(0, 2).join("\n")}\n`;
+    await writeFile(join(a, "job", "events.jsonl"), `${two}{"seq":3,"kind":"jo`, "utf8");
+    await writeFile(join(b, "job", "events.jsonl"), SETUP, "utf8");
+    await symlink(a, via, LINK);
+    const repoint = () => {
+      if (process.platform === "win32") rmdirSync(via); else unlinkSync(via);
+      symlinkSync(b, via, LINK);
+    };
+    const warns: string[] = [];
+    await repairTail(join(via, "job", "events.jsonl"), (m) => { warns.push(m); if (warns.length === 1) repoint(); });
+    expect(warns[0]).toContain("unterminated byte(s)");
+    expect(await readFile(join(a, "job", "events.jsonl"), "utf8")).toBe(two);
+    expect(await readFile(join(b, "job", "events.jsonl"), "utf8")).toBe(SETUP);
+    expect(replay(await readFile(join(b, "job", "events.jsonl"), "utf8")).events).toHaveLength(3);
   });
 
   test("multi-byte records are truncated on byte boundaries, never UTF-16 indices", async () => {
