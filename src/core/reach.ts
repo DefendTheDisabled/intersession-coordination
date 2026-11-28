@@ -161,16 +161,24 @@ export function renderPointer(routes: Route[], p: Pointer): string {
   return line;
 }
 
-function activity(s: ReachSession, senderChain?: Chain, consoleUser = false): string {
-  const attention = consoleUser ? "" : "; for earlier attention address the top-level session above it if joined, or tell the user (--tag USER)";
-  if (classification(s) === "yielded") return `waiting on its subagents (idle since ${time(s.idleSince)}): reads it when one of them returns${attention}`;
+const attentionOf = (consoleUser: boolean) => consoleUser ? "" : "; for earlier attention address the top-level session above it if joined, or tell the user (--tag USER)";
+
+/** What a running session was observed doing: no claim about when it reads anything. */
+function observed(s: ReachSession, senderChain?: Chain): string {
   let out = s.activity?.tools.map((t) => `running ${normalizeLine(t.name)} since ${time(t.sinceMs)}`).join("; ")
     || "running, no tool call in progress";
-  if (senderChain?.sessions.some((n) => n.session === s.session)) out += "; if it is waiting on your Task, it sees this only after you return";
+  if (senderChain?.sessions.some((n) => n.session === s.session)) out += "; if it is waiting on your Task, nothing reaches it before you return";
+  return out;
+}
+
+/** What a session is doing and, for a pointer stored with it, when its host shows it the pointer. */
+function activity(s: ReachSession, senderChain?: Chain, consoleUser = false): string {
+  const attention = attentionOf(consoleUser);
+  if (classification(s) === "yielded") return `waiting on its subagents (idle since ${time(s.idleSince)}): reads it when one of them returns${attention}`;
   const held = (s.busyUnder ?? 0) > 1; // A running session counts itself.
   const when = s.activity?.tools.length ? "reads it after that call"
     : held ? "may be waiting on its subagents: reads it when one returns" : "reads it at its next step";
-  return `${out}; ${when}${s.activity?.tools.length || held ? attention : ""}`;
+  return `${observed(s, senderChain)}; ${when}${s.activity?.tools.length || held ? attention : ""}`;
 }
 
 /** `notices`: whether this home's settings show ISC notices (`notice.enabled`). */
@@ -197,10 +205,16 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
     }
     const state = classification(s), facts = chain.incarnation === undefined ? [] : [chain.incarnation];
     if (state === "running") {
-      const doing = activity(s, await callers(), consoleUser);
-      context.set(a.by, doing);
-      // A running member is sent no pointer: its notice tells it, if this home shows notices. Either way it is not a wake.
-      if (a.active) { report(a, notices ? "no pointer sent: relies on its ISC notice at its next step" : "no pointer sent; notices are off here, so it is not told until it next reads the job"); continue; }
+      const c = await callers();
+      if (a.active) {
+        // A running member is sent no pointer: it is left to its ISC notice. The setting reported is the one this
+        // command read; the member's plugin read it when it started. Either way this is not a wake, and nothing
+        // here says when the member reads the post.
+        const held = (s.busyUnder ?? 0) > 1;
+        context.set(a.by, `${observed(s, c)}${held ? "; with subagents running" : ""}${s.activity?.tools.length || held ? attentionOf(consoleUser) : ""}`);
+        report(a, notices ? "no pointer sent: left to its ISC notice (notices are on in the ISC settings this command read)" : "no pointer sent: notices are off in the ISC settings this command read, so it learns of the post only when it reads the job"); continue;
+      }
+      context.set(a.by, activity(s, c, consoleUser));
     }
     let target = s, mode: Route["mode"] = state === "running" ? "store" : "turn";
     if (state !== "running" && !s.isRoot) {
@@ -231,7 +245,7 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
     for (const r of routes) report(r.addressee, result.result === "delivered"
       ? first.mode === "turn" ? classification(first.target) === "running"
         ? `pointer admitted with running root ${target}${context.has(r.addressee.by) ? "" : `: ${activity(first.target, senderChain, consoleUser)}`}`
-        : `idle since ${time(r.source[0]!.idleSince)}; woke root ${target}`
+        : `idle since ${time(r.source[0]!.idleSince)}; pointer admitted to root ${target}, asking it to start a turn`
         : context.has(r.addressee.by) ? "pointer stored with it"
           : `idle since ${time(r.source[0]!.idleSince)}; pointer stored with ${target}: ${activity(first.target, senderChain, consoleUser)}`
       : result.result === "unknown"

@@ -36,7 +36,7 @@ test("idle release pair passes a leftover-load warning and routes from a root ho
   expect(c.r.monotonic()).toBe(60_000); expect(releases(await from(dir))).toHaveLength(1);
   expect(f.deliveries()[0]).toMatchObject({ session: "ses_a", mode: "turn" });
   expect(f.deliveries()[0]!.line).toContain("released your started claim host-queue-1#6");
-  expect(lines.join(" ")).toContain("woke root ses_a");
+  expect(lines.join(" ")).toContain("pointer admitted to root ses_a, asking it to start a turn");
 });
 
 test("through the built-in host: a genuine idle pair releases; a replaced service starts a fresh pair; a malformed or type-coerced idle row releases nothing", async () => {

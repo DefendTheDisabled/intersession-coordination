@@ -61,7 +61,7 @@ test("selective lists resolve sessions/latest joins, wake only their subset, and
 test("agent boolean trailing-body calls remain valid; agents also get selective wakes", async () => {
   const legacy = await cli(agent("--to", B, "--wake", "body")); expect(legacy.code).toBe(0);
   expect(legacy.stdout.split("\n").filter((s) => s.startsWith(`${B}:`))).toHaveLength(1);
-  expect(legacy.stdout).toContain("woke root");
+  expect(legacy.stdout).toContain("pointer admitted to root");
   const narrowed = await cli([...agent("--to", `${B},${C}`, "--wake", "ses_b"), "--", "body"]);
   expect(narrowed.code).toBe(0); expect(narrowed.calls.filter((c) => c.kind === "deliver").map((c) => c.session)).toEqual(["ses_b"]);
   expect(narrowed.stdout).toContain(`${C}: in job; last ISC record `); expect(narrowed.stdout).toContain("; not prompted by this post (not selected for wake); before waiting on its reply, prompt it (for a subagent, its caller)\n");
@@ -106,17 +106,17 @@ test("the CLI passes the canonical user's sender and message through subagent ro
   expect(busy.stdout).toContain("running fixture"); expect(busy.stdout).not.toContain("tell the user");
   // A running member is sent no pointer, for the user's post as for an agent's: it is left to its notice, which is not a wake.
   const consoleLine = busy.stdout.split(/\r?\n/).filter((l) => l.startsWith(`${B}: `) && !/; last ISC record \d\d:\d\d; /.test(l)).at(-1)!;
-  expect(consoleLine).toContain("; no pointer sent: relies on its ISC notice at its next step"); expect(busy.stdout).not.toContain("sees it");
+  expect(consoleLine).toContain("; no pointer sent: left to its ISC notice (notices are on in the ISC settings this command read)"); expect(busy.stdout).not.toMatch(/sees it|reads it/);
   expect(busy.calls.some((c) => c.kind === "deliver")).toBe(false);
   const agentBusy = await cli([...agent("--to", B, "--wake"), "--", "body"], { chains: { ses_b: chain(node("ses_b", null,
     { state: "running", activity: { tools: [{ name: "fixture", sinceMs: 0, basis: "call" }] } })) } });
-  expect(agentBusy.stdout).toContain("; no pointer sent: relies on its ISC notice at its next step");
+  expect(agentBusy.stdout).toContain("; no pointer sent: left to its ISC notice (notices are on in the ISC settings this command read)");
 });
 
 test("with notices off in this home, a running member sent no pointer is reported as not told; with them on, as left to its notice", async () => {
   const running = { chains: { ses_b: chain(node("ses_b", null, { state: "running" })) } };
-  for (const [enabled, wanted, other] of [[true, "no pointer sent: relies on its ISC notice at its next step", "notices are off here"],
-    [false, "no pointer sent; notices are off here, so it is not told until it next reads the job", "relies on its ISC notice"]] as const) {
+  for (const [enabled, wanted, other] of [[true, "no pointer sent: left to its ISC notice (notices are on in the ISC settings this command read)", "notices are off"],
+    [false, "no pointer sent: notices are off in the ISC settings this command read, so it learns of the post only when it reads the job", "left to its ISC notice"]] as const) {
     await writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ root, notice: { enabled } }));
     for (const args of [user("--to", B, "--wake"), [...agent("--to", B, "--wake"), "--", "body"]]) {
       const r = await cli(args, running);

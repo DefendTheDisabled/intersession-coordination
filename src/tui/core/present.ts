@@ -192,8 +192,8 @@ export function notSentText(reason: string): string {
 
 /**
  * What a send shows: a toast when the post was refused or unconfirmed; after a confirmed post, one line each, by agent
- * name, for the wakes that failed, the running members that were not woken (told by their notice, or with notices off
- * not told at all), and the wakes not confirmed. Nothing for what went right.
+ * name, for the wakes that failed, the running members that were not woken (left to their ISC notice, or, with notices
+ * off in this home's settings, to their next read of the job), and the wakes not confirmed. Nothing for what went right.
  */
 export function postToasts(r: PostResult): Toast[] {
   if (r.kind === "not-sent") return [{ variant: "error", message: notSentText(r.reason) }]
@@ -205,8 +205,8 @@ export function postToasts(r: PostResult): Toast[] {
   const names = (ws: WakeOutcome[]) => [...new Set(ws.map((w) => agentName(w.by)))].join(", ")
   return [
     ...(failed.length ? [{ variant: "warning" as const, message: `Failed to wake ${names(failed)}` }] : []),
-    ...(untold.length ? [{ variant: "warning" as const, message: `Not woken: ${names(untold)} (running; notices are off here)` }] : []),
-    ...(noticed.length ? [{ variant: "warning" as const, message: `Not woken: ${names(noticed)} (running; left to its notice at its next step)` }] : []),
+    ...(untold.length ? [{ variant: "warning" as const, message: `Not woken: ${names(untold)} (running; ISC notices are off in this home's settings)` }] : []),
+    ...(noticed.length ? [{ variant: "warning" as const, message: `Not woken: ${names(noticed)} (running; left to its ISC notice)` }] : []),
     ...(unknown.length ? [{ variant: "warning" as const, message: `Wake not confirmed: ${names(unknown)}` }] : []),
   ]
 }

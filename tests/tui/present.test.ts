@@ -136,7 +136,7 @@ describe("job page", () => {
       { by, reached: false, text: "admission unknown (message m1): do not resend; no answer" },
       { by: other, reached: false, text: "wake result unknown" },
     ])).map((t) => t.message)).toEqual(["Failed to wake Builder-Opus, Builder-GPT", "Wake not confirmed: Builder-Opus, Builder-GPT"])
-    expect(postToasts(sent([{ by, reached: true, text: "idle since 02:10; woke root ses_aaaa" }]))).toEqual([]) // reached: nothing
+    expect(postToasts(sent([{ by, reached: true, text: "idle since 02:10; pointer admitted to root ses_aaaa, asking it to start a turn" }]))).toEqual([]) // reached: nothing
   })
   test("one word for participants everywhere", () => {
     expect([participantsText(1), participantsText(4), participantsText(1200)]).toEqual(["1 participant", "4 participants", "1,200 participants"])

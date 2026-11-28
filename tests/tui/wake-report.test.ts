@@ -122,9 +122,24 @@ describe("a post that wakes six addressees, each answered a different way", () =
     expect(names).toMatch(/Failed to wake [^|]*gone/)
     expect(names).toMatch(/Wake not confirmed: agent-unk/)
     expect(names).not.toMatch(/Wake not confirmed:[^|]*(idle1|run1|dep1)/)
-    expect(names).toMatch(/Not woken: agent-run1 \(running; left to its notice at its next step\)/)
+    expect(names).toMatch(/Not woken: agent-run1 \(running; left to its ISC notice\)/)
   })
 })
+
+test("(4b) with ISC notices off in this home's settings, ses_run1 gets no pointer and the console says so", async () => {
+  const settings = join(r.config().iscConfigHome!, "opencode", "isc.jsonc")
+  await mkdir(join(r.config().iscConfigHome!, "opencode"), { recursive: true })
+  await writeFile(settings, JSON.stringify({ notice: { enabled: false } }))
+  try {
+    posts.length = 0
+    const p = await post(consoleRunner(wake), [uuid("ses_run1")], [uuid("ses_run1")])
+    expect(p.r.kind, p.result.stderr).toBe("sent")
+    expect(byOf(p, "ses_run1")).toMatchObject({ reached: false, notice: "off" })
+    expect(byOf(p, "ses_run1")?.text).not.toMatch(/reads it|sees it|left to its ISC notice/)
+    expect(postToasts(p.r).map((t) => t.message)).toEqual(["Not woken: agent-run1 (running; ISC notices are off in this home's settings)"])
+    expect(posts).toEqual([])
+  } finally { await rm(settings, { force: true }) }
+}, 30_000)
 
 test("(10) a cut-off last line is a wake result unknown, never reached", async () => {
   const p = await post(consoleRunner(wake), [uuid("ses_idle1")], [uuid("ses_idle1")], true)

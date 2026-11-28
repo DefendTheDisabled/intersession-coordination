@@ -44,9 +44,9 @@ The displayed values are the defaults apart from the explicit root.
   about a session's own claim (its turn, a lapse, a release). It does not affect the shell
   exports, and it does not stop an explicit wake: a wake can still reach an idle top-level session
   or a session that has left the job. But ISC sends a running active member no pointer whatever
-  the setting, and relies on its notice instead, so with notices off such a member is not told
-  until it reads the job; the wake's report then says `notices are off here`. `maxItems` is per job; both notice limits must be
-  positive integers.
+  the setting, and leaves it to its notice instead, so with notices off such a member learns of
+  the post only when it reads the job; the wake's report then says notices are off in the settings
+  that command read. `maxItems` is per job; both notice limits must be positive integers.
 - `message.maxBodyChars` can be set from 1 to 8000, and `maxSubjectChars`, which also limits titles,
   notes, reasons and hold purposes, to 1 or more. Each sets a maximum, not a minimum length for a
   post. 8000 is what one command line reliably carries; a lower cap is a site's own policy, and
@@ -441,12 +441,16 @@ For each addressee selected for waking, the command reports what happened:
 - **Admitted:** the service has accepted the pointer. Admission is confirmed only by a message of
   ISC's own kind with the pointer's ID in the receiving session's pending input or history; it is
   not proof of reading, action or a started turn.
-- **No pointer sent:** the addressee is an active member and its session is running, so ISC relies
-  on its ordinary notice (`no pointer sent: relies on its ISC notice at its next step`); where this
-  home's `isc.jsonc` turns notices off, the report says so instead (`no pointer sent; notices are
-  off here`), since nothing tells the member until it reads the job. Or the addressee is an idle
-  subagent and the report gives one of the two pieces of advice above. Neither is a wake: the
-  console shows such an addressee as not woken.
+- **No pointer sent:** the addressee is an active member and its session is running, so ISC
+  leaves the post to its ordinary notice (`no pointer sent: left to its ISC notice (notices are on in
+  the ISC settings this command read)`). Where the `isc.jsonc` the command read turns notices off,
+  the report says so instead (`no pointer sent: notices are off in the ISC settings this command
+  read, ...`): nothing tells the member until it reads the job. The setting is the one the command
+  read; the member's plugin read the same file when it started, so an edit since then can differ.
+  Before either, the line says what the member was seen doing, not when it will read the post.
+  Neither is a wake, and the console shows such a member as not woken. Or the addressee is an idle
+  subagent and an agent's report gives one of the two pieces of advice above; a post from the
+  console has no caller chain, so it never gets that advice.
 - **`not delivered`**, with a reason: the route could not be read, or the pointer failed or was
   refused before ISC prepared its message ID, so nothing was sent. For example, no service
   answers, or the session that would receive the pointer has an undo in progress: its user has

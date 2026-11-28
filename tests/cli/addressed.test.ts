@@ -67,7 +67,7 @@ test("write wake reports membership, last record, activity and outcome on one li
   const r = await run(write("--to", "ses_b", "--wake"));
   expect(r.code).toBe(0);
   const lines = r.stdout.split("\n").filter((s) => s.startsWith(`${B}:`)); expect(lines).toHaveLength(1);
-  expect(lines[0]).toContain("in job"); expect(lines[0]).toContain("last ISC record"); expect(lines[0]).toContain("woke root");
+  expect(lines[0]).toContain("in job"); expect(lines[0]).toContain("last ISC record"); expect(lines[0]).toContain("pointer admitted to root");
 });
 
 test("committed write stays visible if a wake throws or the invoking shell kills its slow call", async () => {

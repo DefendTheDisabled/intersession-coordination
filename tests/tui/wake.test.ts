@@ -106,18 +106,18 @@ describe("the post with wakes", () => {
     const cut = `${out(...WROTE, `${A}: in job; last ISC record 19:02; wake requested`)}${A}: running, no tool call in progress; not deliv`
     expect(wakeOutcomes(cut, [A])).toEqual([{ by: A, reached: false, text: "wake result unknown" }])
     expect(wakeOutcomes(out(...WROTE, `${A}: something ISC never prints`), [A])).toEqual([{ by: A, reached: false, text: "wake result unknown: something ISC never prints" }])
-    for (const ok of ["pointer admitted with running root ses_x", "idle since 02:10; woke root ses_x", "pointer stored with it", "idle since 02:10; pointer stored with ses_x: idle"])
+    for (const ok of ["pointer admitted with running root ses_x", "idle since 02:10; pointer admitted to root ses_x, asking it to start a turn", "pointer stored with it", "idle since 02:10; pointer stored with ses_x: idle"])
       expect(wakeOutcomes(out(...WROTE, `${A}: ${ok}`), [A])[0]!.reached).toBe(true)
   })
   test("a running member sent no pointer is not reached: left to its notice, or with notices off not told; an older 'sees it' line is unknown", () => {
     const doing = "running, no tool call in progress; reads it at its next step"
-    expect(wakeOutcomes(out(...WROTE, `${A}: ${doing}; no pointer sent: relies on its ISC notice at its next step`), [A])[0]).toEqual(
-      { by: A, reached: false, text: `${doing}; no pointer sent: relies on its ISC notice at its next step`, notice: "on" })
-    expect(wakeOutcomes(out(...WROTE, `${A}: ${doing}; no pointer sent; notices are off here, so it is not told until it next reads the job`), [A])[0]).toMatchObject({ reached: false, notice: "off" })
+    expect(wakeOutcomes(out(...WROTE, `${A}: ${doing}; no pointer sent: left to its ISC notice (notices are on in the ISC settings this command read)`), [A])[0]).toEqual(
+      { by: A, reached: false, text: `${doing}; no pointer sent: left to its ISC notice (notices are on in the ISC settings this command read)`, notice: "on" })
+    expect(wakeOutcomes(out(...WROTE, `${A}: ${doing}; no pointer sent: notices are off in the ISC settings this command read, so it learns of the post only when it reads the job`), [A])[0]).toMatchObject({ reached: false, notice: "off" })
     expect(wakeOutcomes(out(...WROTE, `${A}: sees it in its ISC notice at its next step`), [A])[0]).toEqual({ by: A, reached: false, text: "wake result unknown: sees it in its ISC notice at its next step" })
-    const r = { kind: "sent" as const, seq: 41, recipients: 3, wakes: wakeOutcomes(out(...WROTE, `${A}: idle since 19:05; woke root ses_x`,
-      `${B}: ${doing}; no pointer sent: relies on its ISC notice at its next step`, `${C}: ${doing}; no pointer sent; notices are off here, so it is not told until it next reads the job`), [A, B, C]) }
-    expect(postToasts(r).map((t) => t.message)).toEqual(["Not woken: Lead-Opus (running; notices are off here)", "Not woken: Reviewer-GPT (running; left to its notice at its next step)"])
+    const r = { kind: "sent" as const, seq: 41, recipients: 3, wakes: wakeOutcomes(out(...WROTE, `${A}: idle since 19:05; pointer admitted to root ses_x, asking it to start a turn`,
+      `${B}: ${doing}; no pointer sent: left to its ISC notice (notices are on in the ISC settings this command read)`, `${C}: ${doing}; no pointer sent: notices are off in the ISC settings this command read, so it learns of the post only when it reads the job`), [A, B, C]) }
+    expect(postToasts(r).map((t) => t.message)).toEqual(["Not woken: Lead-Opus (running; ISC notices are off in this home's settings)", "Not woken: Reviewer-GPT (running; left to its ISC notice)"])
   })
   test("ISC killed or failing after `wrote seq`: the post is sent; a wake with no report is `wake result unknown`", async () => {
     const stdout = out(...WROTE, `${A}: in job; last ISC record 19:02; wake requested`)
@@ -138,13 +138,13 @@ describe("the post confirmation deadline (`wrote seq` within 15 s)", () => {
     expect(r).toEqual({ kind: "unknown", reason: "ISC did not confirm the post within 0 s" })
   })
   test("once `wrote seq` arrives the deadline no longer applies: the wake reports may take longer", async () => {
-    const stdout = out(...WROTE, `${A}: in job; last ISC record 19:02; wake requested`, `${A}: idle since 19:05; woke root ses_x`)
+    const stdout = out(...WROTE, `${A}: in job; last ISC record 19:02; wake requested`, `${A}: idle since 19:05; pointer admitted to root ses_x, asking it to start a turn`)
     const runner = async (_q: ReadRequest, s?: AbortSignal, onStdout?: (x: string) => void) => {
       onStdout?.(out(...WROTE)); await Bun.sleep(80)
       return s?.aborted ? run("", { ok: false, aborted: true, error: "aborted" }) : run(stdout)
     }
     const r = await postAsUser(runner, "demo/j", "b", [A], { wake: [A], confirmMs: 30 })
-    expect(r.kind === "sent" && r.wakes).toEqual([{ by: A, reached: true, text: "idle since 19:05; woke root ses_x" }])
+    expect(r.kind === "sent" && r.wakes).toEqual([{ by: A, reached: true, text: "idle since 19:05; pointer admitted to root ses_x, asking it to start a turn" }])
   })
 })
 
@@ -152,25 +152,27 @@ describe("parser cases in ISC's own forms", () => {
   const D = "Lead-Opus@other:ses_xccccdddd"
   test("reports print as each settles, not in addressee order: each is matched by its identity", () => {
     const stdout = out(...WROTE, `${A}: in job; last ISC record 19:02; wake requested`, `${B}: in job; last ISC record 19:03; wake requested`, `${D}: in job; last ISC record 19:04; wake requested`,
-      `${D}: not delivered: state unknown or incomplete chain`, `${B}: idle since 19:05; woke root ses_xijklmnop`, `${A}: running, no tool call in progress; reads it at its next step; pointer stored with it`)
+      `${D}: not delivered: state unknown or incomplete chain`, `${B}: idle since 19:05; pointer admitted to root ses_xijklmnop, asking it to start a turn`, `${A}: running, no tool call in progress; reads it at its next step; pointer stored with it`)
     expect(wakeOutcomes(stdout, [A, B, D]).map((w) => [w.by, w.reached])).toEqual([[A, true], [B, true], [D, false]])
   })
   test("not-reached wins wherever it follows the activity; reached only in a form ISC prints", () => {
-    const doing = "running, no tool call in progress; reads it at its next step"
+    const doing = "running, no tool call in progress"
     for (const [text, reached] of [[`${doing}; not delivered: busy elsewhere`, false], [`${doing}; admission unknown (message m1): do not resend; no answer`, false],
-      ["wake failed: import timed out; it may have arrived, so do not resend", false], ["no pointer sent: relies on its ISC notice at its next step", false],
-      ["it is waiting on its subagents, including you: it sees this when you return; return or checkpoint", true], ["woke a session somewhere", false]] as const)
+      ["wake failed: import timed out; it may have arrived, so do not resend", false], ["no pointer sent: left to its ISC notice (notices are on in the ISC settings this command read)", false],
+      // Advice to an agent sender is not a wake (the console posts as the user, who has no caller chain, so never gets it).
+      ["it is waiting on its subagents, including you: it sees this when you return; return or checkpoint", false], ["woke a session somewhere", false],
+      ["idle since 19:05; pointer admitted to root ses_x, asking it to start a turn", true], ["pointer admitted with running root ses_x", true]] as const)
       expect(wakeOutcomes(out(...WROTE, `${A}: ${text}`), [A])[0]!.reached).toBe(reached)
   })
   test("mixed recipients: one toast line for failures and one for unknowns, by agent name, nothing for the reached", () => {
-    const stdout = out(...WROTE, `${A}: idle since 19:05; woke root ses_xabcdefgh`, `${B}: not delivered: failed the target refused`, `${C}: admission unknown: do not resend; no answer`)
+    const stdout = out(...WROTE, `${A}: idle since 19:05; pointer admitted to root ses_xabcdefgh, asking it to start a turn`, `${B}: not delivered: failed the target refused`, `${C}: admission unknown: do not resend; no answer`)
     const r = { kind: "sent" as const, seq: 41, recipients: 3, wakes: wakeOutcomes(stdout, [A, B, C]) }
     expect(postToasts(r).map((t) => t.message)).toEqual(["Failed to wake Reviewer-GPT", "Wake not confirmed: Lead-Opus"])
   })
   test("partial output after `wrote seq`: the post is sent; an addressee with no complete report is unknown", async () => {
-    const stdout = `${out(...WROTE, `${A}: in job; last ISC record 19:02; wake requested`, `${B}: in job; last ISC record 19:03; wake requested`, `${A}: idle since 19:05; woke root ses_x`)}${B}: idle since 19:06; wo`
+    const stdout = `${out(...WROTE, `${A}: in job; last ISC record 19:02; wake requested`, `${B}: in job; last ISC record 19:03; wake requested`, `${A}: idle since 19:05; pointer admitted to root ses_x, asking it to start a turn`)}${B}: idle since 19:06; wo`
     const r = await postAsUser(async () => run(stdout, { ok: false, code: null, aborted: true, error: "aborted" }), "demo/j", "b", [A, B], { wake: [A, B] })
-    expect(r).toEqual({ kind: "sent", seq: 41, recipients: 3, wakes: [{ by: A, reached: true, text: "idle since 19:05; woke root ses_x" }, { by: B, reached: false, text: "wake result unknown" }] })
+    expect(r).toEqual({ kind: "sent", seq: 41, recipients: 3, wakes: [{ by: A, reached: true, text: "idle since 19:05; pointer admitted to root ses_x, asking it to start a turn" }, { by: B, reached: false, text: "wake result unknown" }] })
   })
   test("refused only when ISC's symbol and exit code agree; otherwise unknown, and never resent", async () => {
     let calls = 0

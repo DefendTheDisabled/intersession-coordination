@@ -163,9 +163,10 @@ test("running subtree count includes self; only descendants imply a held step", 
   for (const busyUnder of [0, 1, 2, null]) for (const activity of [null, { tools: [] }]) {
     const f = fake({ ses_b: chain(node("ses_b", null, { state: "running", busyUnder, idleSince: null, activity })) });
     const report = (await route(f)).join(" ");
-    expect(report.includes("may be waiting on its subagents")).toBe(busyUnder === 2);
-    expect(report.includes("reads it at its next step")).toBe(busyUnder !== 2);
-    expect(report).toContain("no pointer sent: relies on its ISC notice at its next step"); expect(f.deliveries()).toHaveLength(0);
+    // The prefix is what was observed; nothing in it says when the member reads the post.
+    expect(report).not.toMatch(/reads it|sees it/);
+    expect(report.includes("with subagents running")).toBe(busyUnder === 2);
+    expect(report).toContain("no pointer sent: left to its ISC notice (notices are on in the ISC settings this command read)"); expect(f.deliveries()).toHaveLength(0);
   }
 });
 
@@ -255,14 +256,14 @@ test("coalesced root-direct and child pointers name only the root's subagent; a 
 test("a running active member with this home's notices off is reported as not told; a member that left the job still gets its stored pointer", async () => {
   const running = { ses_b: chain(node("ses_b", null, { state: "running" })) };
   const off = fake(running), report = await routePointers(off.reach, to(B, true), "ses_a", pointer, Infinity, false);
-  expect(report.join(" ")).toContain("no pointer sent; notices are off here, so it is not told until it next reads the job"); expect(off.deliveries()).toHaveLength(0);
+  expect(report.join(" ")).toContain("no pointer sent: notices are off in the ISC settings this command read, so it learns of the post only when it reads the job"); expect(off.deliveries()).toHaveLength(0);
   const left = fake(running); await routePointers(left.reach, to(B, false), "ses_a", pointer, Infinity, false);
   expect(left.deliveries()).toHaveLength(1); // notices do not decide this route
 });
 
 test("running plus unknown subtree count follows the running row, but idle plus unknown stays unknown", async () => {
   const f = fake({ ses_b: chain(node("ses_b", null, { state: "running", busyUnder: null })) });
-  expect((await route(f)).join(" ")).toContain("no pointer sent: relies on its ISC notice at its next step"); expect(f.deliveries()).toHaveLength(0);
+  expect((await route(f)).join(" ")).toContain("no pointer sent: left to its ISC notice (notices are on in the ISC settings this command read)"); expect(f.deliveries()).toHaveLength(0);
   const g = fake({ ses_b: chain(node("ses_b", null, { busyUnder: null })) });
   expect((await route(g)).join(" ")).toContain("not delivered"); expect(g.deliveries()).toHaveLength(0);
 });
