@@ -20,6 +20,7 @@
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import type { Stats } from "node:fs";
 import { chmod, link, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fail, internal, type IscError } from "./errors.js";
@@ -88,8 +89,11 @@ const raced = new WeakSet<Error>();
 /** A restore that found the job already restored, or its archive already gone, where it was restoring. */
 export const competingRestore = (e: unknown): boolean => e instanceof Error && raced.has(e);
 const archived = new WeakSet<Error>();
-/** An archive that found the job gone and its archive in place where it was archiving. */
+/** An archive that found the job gone and its archive, one ISC can read, in place where it was archiving. */
 export const archivedMeanwhile = (e: unknown): boolean => e instanceof Error && archived.has(e);
+const unproven = new WeakSet<Error>();
+/** An archive that found the job gone but, at its archive's name, something that is not an archive ISC can read. */
+export const goneWithoutArchive = (e: unknown): boolean => e instanceof Error && unproven.has(e);
 
 /** The largest log and plan an archived job may hold and still be read back with `isc view --archive`. */
 const LOG_BYTES = 64 * 1024 * 1024, PLAN_BYTES = 1024 * 1024;
@@ -590,10 +594,40 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   try {
     return await transition(jobDir, here, slot, minDormantDays, warn);
   } catch (err) {
-    // Gone here, with its archive here: another archiver completed this job's transition first.
-    if (err instanceof Error && (err as IscError).code === "NOT_FOUND"
-      && !(await entryAt(here).catch(() => true)) && (await entryAt(slot.path).catch(() => false))) archived.add(err);
+    if (err instanceof Error && (err as IscError).code === "NOT_FOUND" && !(await entryAt(here).catch(() => true))) {
+      const outcome = await meanwhile(here, slot.path);
+      // Gone here, with a readable archive of it here: another archiver completed this job's transition first.
+      if (outcome === "archived") archived.add(err);
+      // Gone here, with something else at its archive's name: no proof that it was archived, so it is named, not counted.
+      else if (outcome !== null) {
+        const e = fail("NOT_FOUND", `${jobDir} is gone, and ${outcome}, so it is not counted as archived`, { job: jobDir });
+        unproven.add(e);
+        throw e;
+      }
+    }
     throw err;
+  }
+}
+
+/**
+ * What is at a vanished job's archive name, in its project's `_archive` where that leads now: "archived" for an
+ * archive of this job that the checks `view --archive` applies accept; why not, for anything else there (a link that
+ * leads nowhere, a folder, an empty or unreadable file); null when nothing is there or `_archive` cannot be found.
+ */
+async function meanwhile(here: string, slotPath: string): Promise<"archived" | string | null> {
+  const store = await realpathOrAbsent(dirname(slotPath)).catch(() => null);
+  if (store === null) return null;
+  const final = join(store, basename(slotPath));
+  let found: Stats | null;
+  try { found = await lstatOrAbsent(final); }
+  catch (err) { return `what is at ${final} could not be examined (${(err as Error).message})`; }
+  if (found === null) return null;
+  if (!found.isFile()) return `${final} is ${found.isSymbolicLink() ? "a link or junction" : "not a file"}, not an archive ISC can read`;
+  try {
+    await inspectArchive(final, basename(here));
+    return "archived";
+  } catch (err) {
+    return `${final} holds no archive of it that ISC can read (${(err as Error).message})`;
   }
 }
 

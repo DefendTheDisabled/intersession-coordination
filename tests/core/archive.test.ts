@@ -1391,6 +1391,30 @@ describe("initialization archive selection (§10.4)", () => {
     expect((await checkLiveJob(unseen.dir)).ok).toBe(true);
   });
 
+  test("a job gone with a link that leads nowhere at its archive's name is named and skipped, not counted as archived; the next job is archived", async () => {
+    const original = archiveModule.archiveJob;
+    const root = await newRoot(), first = await makeJob(root, terminalLog(20), "job-a"), second = await makeJob(root, terminalLog(10), "job-b");
+    const final = archivePathOf(first), logs: string[] = [];
+    const spy = spyOn(archiveModule, "archiveJob").mockImplementation(async (dir, ...rest) => {
+      if (dir === first) {
+        // The job vanishes, and a link that leads nowhere takes its archive's name, as a stale reservation would.
+        await rm(dir, { recursive: true, force: true });
+        await mkdir(join(root, "proj", "_archive"), { recursive: true });
+        await symlink(join(root, "gone"), final, process.platform === "win32" ? "junction" : "file");
+      }
+      return original(dir, ...rest);
+    });
+    try { await initializationArchivePass({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays: 1 } }, collect(logs)); }
+    finally { spy.mockRestore(); }
+    expect(logs).toHaveLength(2);
+    expect(logs[0]).toStartWith("isc: skipping proj/job-a: ");
+    expect(logs[0]).toContain("is a link or junction, not an archive ISC can read, so it is not counted as archived");
+    expect(logs[0]).not.toContain("already archived");
+    expect(logs[1]).toBe(`isc: archived ${join(await realpath(join(root, "proj", "_archive")), "job-b.tar.gz")}`);
+    expect((await lstat(final)).isSymbolicLink()).toBe(true);
+    expect(await exists(second)).toBe(false);
+  });
+
   test("startup skips a retained final archive and archives a later eligible job", async () => {
     const root = await newRoot();
     const collision = await makeJob(root, terminalLog(20), "job-a");

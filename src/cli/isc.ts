@@ -12,7 +12,7 @@
  */
 import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { archivedMeanwhile, archiveJob, competingRestore, enumerateArchives, evaluateEligibility, physicalJob, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, withCollision } from "../core/archive.js";
+import { archivedMeanwhile, archiveJob, competingRestore, goneWithoutArchive, enumerateArchives, evaluateEligibility, physicalJob, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, withCollision } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { entryAt, realpathOrAbsent } from "../core/entry.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
@@ -1001,6 +1001,8 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
         warn(`isc: skipping ${c.canonical}: already archived by a concurrent pass`);
         continue;
       }
+      // Gone, with something that is not its archive at the archive's name: named, and not counted as archived.
+      if (goneWithoutArchive(err)) { warn(`isc: skipping ${c.canonical}: ${(err as Error).message}`); continue; }
       // A job whose tree cannot be preserved as it is stays live; the batch names it and goes on.
       if (refusedKeptLive(err)) { warn(`isc: skipping ${c.canonical}: ${(err as Error).message}`); continue; }
       // Earlier successes remain committed and are named on stderr; the buffered
