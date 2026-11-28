@@ -9,6 +9,16 @@ import { bindHome, configOf, freshBinding, RECONNECTED, serviceTechnical, UNLIST
 import { INTERLINK_REFUSED } from "../../src/tui/core/service-v2.ts"
 import { FULL_PATH, fullPathRefusal } from "../../src/core/service-location.ts"
 
+test("the console reads settings as strict UTF-8: bytes that are not UTF-8 are unreadable, and a BOM is kept for the JSONC reader", () => {
+  const d = mkdtempSync(join(tmpdir(), "isc-binding-utf8-"))
+  try {
+    writeFileSync(join(d, "ansi.jsonc"), Buffer.from([0x7b, 0x22, 0x72, 0x22, 0x3a, 0x22, 0xe9, 0x22, 0x7d]))
+    expect(realFiles.read(join(d, "ansi.jsonc"))).toBeNull()
+    writeFileSync(join(d, "bom.jsonc"), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{"r":"é"}', "utf8")]))
+    expect(realFiles.read(join(d, "bom.jsonc"))).toBe('\ufeff{"r":"é"}')
+  } finally { rmSync(d, { recursive: true, force: true }) }
+})
+
 // Binding: which service this window is on, which home's settings it reads, and which Interlink client runs its
 // controls; in the order the rules require, against files written here (a fake Files for what real files cannot show).
 

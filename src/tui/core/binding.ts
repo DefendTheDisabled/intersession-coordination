@@ -39,7 +39,8 @@ export const realFiles: Files = {
   kind: (path) => { try { const s = lstatSync(path); return s.isFile() && !s.isSymbolicLink() ? "file" : "other" } catch (e) { return missing(e) ? null : "unreadable" } },
   link: (path) => { try { return lstatSync(path).isSymbolicLink() } catch (e) { return missing(e) ? null : "unreadable" } },
   real: (path) => { try { return realpathSync.native(path) } catch { return null } },
-  read: (path) => { try { return readFileSync(path, "utf8") } catch { return null } },
+  // Strict UTF-8, as ISC's command line reads its settings: bytes that are not UTF-8 are unreadable, not U+FFFD.
+  read: (path) => { try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(path)) } catch { return null } },
 }
 
 // Two kinds of comparison. samePath compares paths as given (by settings, the environment or a registration), where

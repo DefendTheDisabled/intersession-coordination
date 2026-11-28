@@ -8,6 +8,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { entryAt } from "./entry.js";
 import { fail } from "./errors.js";
 import { FULL_PATH, fullPathRefusal, fullyQualified } from "./service-location.js";
 
@@ -178,18 +179,27 @@ export function mergeConfig(parsed: unknown, warn: (m: string) => void): LoadedC
   return { values, explicitRoot, present: true };
 }
 
+/** Strict UTF-8: a byte sequence that is not UTF-8 refuses the file rather than become U+FFFD in, say, a root path. */
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 /** Load `isc.jsonc`. An absent file yields computed defaults; the CLI never creates it (§9). */
 export async function loadConfig(warn: (m: string) => void, path = configPath()): Promise<LoadedConfig> {
   let text: string;
   try {
-    text = await readFile(path, "utf8");
+    text = UTF8.decode(await readFile(path));
   } catch (err) {
+    if (err instanceof TypeError) throw fail("VALIDATION", `isc.jsonc is not valid UTF-8: ${path}; save it as UTF-8`, { path });
     // ONLY absence means "use computed defaults". A permission error, a directory in
     // the config's place, or any other I/O failure is a real configuration failure and
-    // must fail closed rather than silently becoming defaults (§9.2).
+    // must fail closed rather than silently becoming defaults (§9.2). So is a file that
+    // cannot be reached: a dangling link at its name, or above it, is not "no settings".
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
       throw fail("VALIDATION", `isc.jsonc could not be read: ${(err as Error).message}`, { path });
     }
+    let there: boolean;
+    try { there = await entryAt(path); }
+    catch (e) { throw fail("VALIDATION", `isc.jsonc could not be read: ${(e as Error).message}`, { path }); }
+    if (there) throw fail("VALIDATION", `isc.jsonc could not be read: ${path} is a link to a file that cannot be found`, { path });
     return { values: { notice: { ...DEFAULT_VALUES.notice }, message: { ...DEFAULT_VALUES.message }, archive: { ...DEFAULT_VALUES.archive }, queue: { ...DEFAULT_VALUES.queue } }, explicitRoot: null, present: false };
   }
   let parsed: unknown;

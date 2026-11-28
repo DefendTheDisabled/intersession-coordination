@@ -3,7 +3,7 @@
  * configuration boundaries.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { configPath, DEFAULT_VALUES, loadConfig, mergeConfig, renderConfigFile, stripJsonc } from "../../src/core/config.js";
@@ -185,6 +185,49 @@ describe("boundaries fail closed (§9.1, §9.2)", () => {
       expect(await codeOf(`${mark}{ "queue": { "idleRelease": tr/* on */ue } }`)).toBe("VALIDATION");
       expect(await codeOf(`${mark}{ "notice": { "maxItems": 1/**/2 } }`)).toBe("VALIDATION");
     }
+  });
+});
+
+describe("only settings that are positively absent become defaults", () => {
+  const LINK = process.platform === "win32" ? "junction" : "dir";
+  const dirs: string[] = [];
+  afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
+  const tmp = async () => { const d = await mkdtemp(join(tmpdir(), "isc-cfg-absent-")); dirs.push(d); return d; };
+  const oldRead = (p: string) => readFile(p, "utf8").then(() => "read", (e) => (e.code === "ENOENT" ? "defaults" : "refused"));
+
+  test("no file at all gives defaults; a dangling link at the file's name or at its folder refuses", async () => {
+    const d = await tmp();
+    expect((await loadConfig(() => {}, join(d, "opencode", "isc.jsonc"))).present).toBe(false);
+    const leaf = join(d, "leaf", "isc.jsonc");
+    await mkdir(join(d, "leaf"));
+    await symlink(join(d, "gone"), leaf, LINK);
+    const folder = join(d, "linked-folder");
+    await symlink(join(d, "gone-folder"), folder, LINK);
+    for (const path of [leaf, join(folder, "isc.jsonc")]) {
+      expect(await oldRead(path)).toBe("defaults"); // calibration: ENOENT alone, as the old reader took it
+      await expect(loadConfig(() => {}, path)).rejects.toMatchObject({ code: "VALIDATION" });
+      await expect(loadConfig(() => {}, path)).rejects.toThrow(/isc\.jsonc could not be read: /);
+    }
+  });
+
+  test("settings reached through a working folder link are read", async () => {
+    const d = await tmp();
+    await mkdir(join(d, "real"));
+    await writeFile(join(d, "real", "isc.jsonc"), '{ "archive": { "enabled": false } }');
+    await symlink(join(d, "real"), join(d, "via"), LINK);
+    expect((await loadConfig(() => {}, join(d, "via", "isc.jsonc"))).values.archive.enabled).toBe(false);
+  });
+
+  test("bytes that are not UTF-8 refuse the file; a valid non-ASCII root after a BOM is read exactly", async () => {
+    const d = await tmp(), path = join(d, "isc.jsonc");
+    const root = process.platform === "win32" ? "C:\\Users\\Zoë\\状態" : "/home/zoë/状態";
+    await writeFile(path, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify({ root }), "utf8")]));
+    expect((await loadConfig(() => {}, path)).explicitRoot).toBe(root);
+    // An ANSI-saved é is the byte 0xE9 alone, which UTF-8 cannot hold.
+    const ansi = Buffer.concat([Buffer.from('{ "root": "' + (process.platform === "win32" ? "C:\\\\Users\\\\Zo" : "/home/zo"), "latin1"), Buffer.from([0xe9]), Buffer.from('" }', "latin1")]);
+    await writeFile(path, ansi);
+    expect(ansi.toString("utf8")).toContain("\ufffd"); // calibration: a replacing decode turns it into U+FFFD silently
+    await expect(loadConfig(() => {}, path)).rejects.toThrow(/isc\.jsonc is not valid UTF-8/);
   });
 });
 
