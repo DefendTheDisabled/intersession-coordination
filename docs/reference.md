@@ -672,20 +672,26 @@ does not create one later. An actual Git failure can be reported after the relea
 or close event is already recorded.
 The snapshot runs Git only in the job's own repository and reads none of the user's Git
 configuration: no global or system settings, hooks, templates, attribute filters, ignore files,
-signing or automatic maintenance, so the job's files are stored byte for byte. A `.git` that is a
-link, a junction or a `gitdir:` file, or that shares objects or references with another
-repository, is not the job's own: ISC warns, skips the snapshot and touches nothing there. A job
+signing or automatic maintenance, so no setting of the user's changes what is stored. A
+`.gitattributes` file inside the job is still read, as in any repository, and can change the bytes
+Git stores (`* text` normalizes line endings, for example). ISC skips the snapshot, warns and touches
+nothing there when the job's `.git` is a link or junction, is a `gitdir:` file, holds a `commondir`
+file or an `objects/info/alternates` file, or has an `objects` or `refs` folder that is a link: the
+forms with which Git works in another repository. A job
 folder owned by another account fails Git's own ownership check, since the user's
 `safe.directory` setting is not read, and the snapshot is reported as failed. Each Git step has a
-two-minute limit; a lock file a stopped step leaves stays for the user to remove. When `close`
-cannot read the repository's HEAD, it reports the failure rather than take the snapshot as missing.
-Two limits follow from ISC serving one user and cooperating agents. The job's own `.git/config` is
-ISC's, created with Git's defaults, and the snapshot reads it: whoever edits it, or restores an
-archive whose `.git` was edited, takes responsibility for what it then makes Git run. And ISC
-checks only that `.git` itself is the job's own folder, holding none of the files with which Git
-borrows another repository's objects or references; a link made elsewhere inside `.git` is not
-checked. ISC fences neither, because only a change to ISC's own repository makes them, and checking
-every file Git reads would mean redoing Git's own repository checks.
+two-minute limit; a lock file a stopped step leaves stays for the user to remove. ISC reads HEAD
+before staging anything. A HEAD Git cannot read, one naming a commit the repository does not hold,
+or one naming a branch Git cannot read although a reference file or a `packed-refs` entry for it
+exists (an empty or damaged reference file, say) is reported as a failure with nothing staged or
+committed: only a branch with no reference anywhere counts as having no snapshot yet, which
+`close` then makes. Two limits follow from ISC serving one
+user and cooperating agents. The job's own `.git/config` is ISC's, created with Git's defaults, and
+the snapshot reads it: whoever edits it, or restores an archive whose `.git` was edited, takes
+responsibility for what it then makes Git run. And ISC checks only the forms of redirection named
+above; any other link made inside `.git` (a link for one of the folders inside `objects` or
+`refs/heads`, say) is not checked. ISC fences neither, because only a change to ISC's own repository
+makes them, and checking every file Git reads would mean redoing Git's own repository checks.
 All writers sharing a root must use compatible ISC code; do not downgrade across newer record
 kinds without a compatibility review. An ISC build that meets a record kind it does not know
 skips that record with a warning, so it computes a different roster, unread list or queue from the
