@@ -216,7 +216,7 @@ describe("initialization and creator membership (§6.3.1, AC1)", () => {
   test.if(process.platform !== "win32" && process.getuid?.() !== 0)("a job name that cannot be examined is refused, not taken as free", async () => {
     await mkdir(join(root, "demo"), { recursive: true });
     const { chmod } = await import("node:fs/promises");
-    await chmod(join(root, "demo"), 0o300); // writable but not searchable: nothing in it can be examined
+    await chmod(join(root, "demo"), 0o600); // readable and writable but not searchable: nothing in it can be examined
     try {
       const r = expectFailure(await init(), 1);
       expect(r.stderr).toContain("could not tell whether anything is at");
