@@ -83,6 +83,60 @@ describe("parsing (§5.3)", () => {
   });
 });
 
+describe("a claim saved by a Windows editor is the same claim", () => {
+  const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+  const crlf = (s: string) => s.replaceAll("\n", "\r\n");
+  const editing = renderEditing(UUID, "why", TS, TS2);
+  const old = (b: Buffer) => (b.toString("utf8").startsWith("---\n") ? "block" : "absent"); // what the LF-only parser saw
+
+  test("CRLF, a BOM, or both: still the claim, with its span measured in the file's own bytes", () => {
+    for (const [lead, text] of [[Buffer.alloc(0), crlf(editing)], [BOM, editing], [BOM, crlf(editing)]] as const) {
+      const buf = Buffer.concat([lead, Buffer.from(text + (text.includes("\r") ? "body\r\n" : "body\n"), "utf8")]);
+      expect(old(buf)).toBe("absent"); // calibration: the old parser called each one no claim at all
+      const parsed = parseBlock(buf);
+      expect(parsed.kind).toBe("editing");
+      if (parsed.kind !== "editing") continue;
+      expect(parsed.reason).toBe("why");
+      expect(parsed.spanStart).toBe(lead.length);
+      expect(parsed.eol).toBe(text.includes("\r") ? "\r\n" : "\n");
+      expect(parsed.spanEnd).toBe(lead.length + Buffer.byteLength(text, "utf8"));
+    }
+  });
+
+  test("unrelated CRLF front matter is foreign and plain CRLF markdown has no block; mixed line endings with ISC keys are malformed", () => {
+    expect(parseBlock(Buffer.from(crlf("---\ntitle: x\n---\nbody\n"))).kind).toBe("foreign");
+    expect(parseBlock(Buffer.from(crlf("# Title\n\ntext\n"))).kind).toBe("absent");
+    const mixed = editing.replace("isc-reason: \"why\"\n", "isc-reason: \"why\"\r\n");
+    expect(parseBlock(Buffer.from(mixed)).kind).toBe("malformed");
+  });
+
+  test("a header whose bytes are not UTF-8 is malformed, never decoded into another reason and accepted", () => {
+    const [head, tail] = editing.split('"why"');
+    const bad = Buffer.concat([Buffer.from(head + '"wh', "utf8"), Buffer.from([0xff]), Buffer.from('"' + tail, "utf8")]);
+    expect(bad.toString("utf8")).toContain("\ufffd"); // calibration: a replacing decode reads it as a different reason
+    expect(parseBlock(bad).kind).toBe("malformed");
+  });
+
+  test("claiming and releasing a CRLF plan with a BOM keep the BOM, the block's CRLF and every body byte", async () => {
+    const d = await newDir(), f = join(d, "plan.md");
+    const body = Buffer.from("# Plan\r\n\r\nOne line\r\n", "utf8");
+    await writeFile(f, Buffer.concat([BOM, Buffer.from(crlf(renderAvailable(TS))), body]));
+    let prior = await readFile(f), block = parseBlock(prior);
+    expect(block.kind).toBe("available");
+    if (block.kind !== "available") return;
+    await replaceSpan(f, renderEditing(UUID, "why", TS2, TS2), block.spanEnd, prior, block);
+    prior = await readFile(f);
+    expect(prior.subarray(0, 3)).toEqual(BOM);
+    expect(prior.subarray(prior.length - body.length)).toEqual(body);
+    const claimed = parseBlock(prior);
+    expect(claimed.kind).toBe("editing");
+    if (claimed.kind !== "editing") return;
+    expect(prior.subarray(3, claimed.spanEnd).toString("utf8")).toBe(crlf(renderEditing(UUID, "why", TS2, TS2)));
+    await replaceSpan(f, renderAvailable(TS2), claimed.spanEnd, prior, claimed);
+    expect(await readFile(f)).toEqual(Buffer.concat([BOM, Buffer.from(crlf(renderAvailable(TS2))), body]));
+  });
+});
+
 describe("crash-safe transitions (§5.3, AC34)", () => {
   test("a first claim on an empty file writes the block and leaves an empty remainder", async () => {
     const d = await newDir();

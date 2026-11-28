@@ -1057,7 +1057,7 @@ async function cmdEdit(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promis
 
     const ts = nowTs();
     const spanEnd = block.kind === "available" ? block.spanEnd : 0;
-    await replaceSpan(target.abs, renderEditing(me.by, reason, ts, ts), spanEnd, prior);
+    await replaceSpan(target.abs, renderEditing(me.by, reason, ts, ts), spanEnd, prior, block.kind === "available" ? block : undefined);
     const [res] = await job.append((seq) => ({
       seq, kind: "message", ts: nowTs(), by: me.by, group: "main", tag: "EDIT",
       subject: `Editing ${target.rel}`, body: reason,
@@ -1098,7 +1098,7 @@ async function cmdEditDone(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pr
     if (!force && !sameSession) throw fail("VALIDATION", `${target.rel} is claimed by ${block.editor}, not by you; use --force --reason`, { file: target.rel, editor: block.editor });
 
     const ts = nowTs();
-    await replaceSpan(target.abs, renderAvailable(ts), block.spanEnd, prior);
+    await replaceSpan(target.abs, renderAvailable(ts), block.spanEnd, prior, block);
     const [res] = await job.append((seq) => ({
       seq, kind: "message", ts: nowTs(), by: me.by, group: "main", tag: "EDIT",
       subject: force ? `Forced edit release: ${target.rel}` : `Editing complete: ${target.rel}`,

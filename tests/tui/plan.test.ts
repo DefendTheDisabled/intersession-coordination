@@ -109,6 +109,12 @@ describe("the plan's edit claim (ISC's exact front matter, src/core/plan.ts rend
       block("p@q:r", "x", "not a time"), "---\nisc-status: editing\nisc-editor: p@q:r\n---\n"])
       expect(claimLine(plan)).toBeNull()
   })
+  test("the same claim saved with CRLF, after a BOM, shows its line too", () => {
+    const since = "2026-10-30T19:20:00.000-05:00"
+    const plan = block("lead-opus@demo:ses_xabcdefgh", "add a step", since)
+    for (const saved of [plan.replaceAll("\n", "\r\n"), "\ufeff" + plan, "\ufeff" + plan.replaceAll("\n", "\r\n")])
+      expect(editClaim(saved)).toEqual({ editor: "lead-opus@demo:ses_xabcdefgh", reason: "add a step", since })
+  })
   test("a plan with no front matter shows no claim line", async () => {
     expect(claimLine((await read("demo/open")).value.plan)).toBeNull()
   })

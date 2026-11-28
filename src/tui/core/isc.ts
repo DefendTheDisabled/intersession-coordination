@@ -275,10 +275,11 @@ export async function postAsUser(runner: Runner, job: string, body: string, to: 
  * `plan.md` (isc src/core/plan.ts renderEditing): exactly that form, or nothing.
  */
 export function editClaim(plan: string): { editor: string; reason: string; since: string } | null {
-  const m = /^---\nisc-status: editing\nisc-editor: (.+)\nisc-reason: (.+)\nisc-since: (.+)\nisc-updated: (.+)\n---\n/.exec(plan)
+  // After a BOM, and with CRLF line endings, it is the same claim, as ISC's own parser reads it.
+  const m = /^\uFEFF?---(\r?\n)isc-status: editing\1isc-editor: (.+?)\1isc-reason: (.+?)\1isc-since: (.+?)\1isc-updated: (.+?)\1---\1/.exec(plan)
   if (!m) return null
   try {
-    const [editor, reason, since] = [m[1], m[2], m[3]].map((v) => JSON.parse(v!))
+    const [editor, reason, since] = [m[2], m[3], m[4]].map((v) => JSON.parse(v!))
     return typeof editor === "string" && typeof reason === "string" && isoTs(since) ? { editor, reason, since } : null
   } catch { return null }
 }

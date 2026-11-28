@@ -230,6 +230,23 @@ describe("initialization and creator membership (§6.3.1, AC1)", () => {
   });
 });
 
+describe("a claim saved by a Windows editor still holds a job open", () => {
+  test("close refuses while a CRLF claim with a BOM is open, and closes once it is released", async () => {
+    expect((await init()).code).toBe(0);
+    const plan = join(root, "demo", "j", "plan.md");
+    const block = `---\r\nisc-status: editing\r\nisc-editor: "${A}"\r\nisc-reason: "editing in Notepad"\r\nisc-since: "2026-07-28T09:00:00.000-06:00"\r\nisc-updated: "2026-07-28T09:00:00.000-06:00"\r\n---\r\n`;
+    await writeFile(plan, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(block + "# Plan\r\n")]));
+    const r = expectFailure(await isc(R("close", "--job", "demo/j", "--uuid", A)), 4);
+    expect(r.stderr).toContain("1 outstanding edit claim(s) in demo/j");
+    expect((await readFile(join(root, "demo", "j", "events.jsonl"), "utf8")).includes("job_close")).toBe(false);
+    expect((await isc(R("edit-done", "--job", "demo/j", "--uuid", A, "--file", "plan.md"))).code).toBe(0);
+    const after = await readFile(plan);
+    expect(after.subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+    expect(after.toString("utf8").endsWith("---\r\n# Plan\r\n")).toBe(true);
+    expect((await isc(R("close", "--job", "demo/j", "--uuid", A))).code).toBe(0);
+  });
+});
+
 describe("init writes only into the folder it created", () => {
   const LINK = process.platform === "win32" ? "junction" : "dir";
   /** The root as a link to an empty volume, and a second volume already holding a job of the same name. */

@@ -39,8 +39,14 @@ export type BlockParse =
   | { kind: "foreign" }
   /** A leading fence carrying ISC keys but not conforming to either exact form. */
   | { kind: "malformed" }
-  | { kind: "available"; updated: string; spanEnd: number }
-  | { kind: "editing"; editor: string; reason: string; since: string; updated: string; spanEnd: number };
+  | ({ kind: "available"; updated: string } & Span)
+  | ({ kind: "editing"; editor: string; reason: string; since: string; updated: string } & Span);
+
+/**
+ * Where the block lies, in BYTES of the original file: from after a leading UTF-8 BOM, if any, to just after the
+ * closing fence's line ending. `eol` is the block's own line ending: a plan saved by a Windows editor has CRLF.
+ */
+export interface Span { spanStart: number; spanEnd: number; eol: "\n" | "\r\n" }
 
 /** Every quoted placeholder is exactly `JSON.stringify(value)`, which is also a YAML double-quoted scalar. */
 const q = (v: string): string => JSON.stringify(v);
@@ -64,29 +70,48 @@ function decode(line: string, key: string): string | null {
   }
 }
 
+const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+/** Strict UTF-8 for the block: a header that is not UTF-8 is never decoded into something else and accepted. */
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 /**
- * Parse the byte-zero block. Operates on a Buffer because the replaceable span's end
- * must be a BYTE offset: `isc-reason` may hold non-ASCII, and a UTF-16 index would
- * corrupt the remainder the SPEC requires to stay byte-identical.
+ * Parse the byte-zero block. Operates on a Buffer because the replaceable span must be
+ * in BYTES: `isc-reason` may hold non-ASCII, and a UTF-16 index would corrupt the
+ * remainder the SPEC requires to stay byte-identical.
+ *
+ * The block may follow a UTF-8 BOM and may use CRLF throughout, as a plan saved by a
+ * Windows editor does; either is the same block, so a claim saved that way still counts.
+ * Mixed line endings, or header bytes that are not UTF-8, make a block with ISC keys
+ * malformed rather than absent.
  */
 export function parseBlock(buf: Buffer): BlockParse {
-  const text = buf.toString("utf8");
-  if (!text.startsWith("---\n")) return { kind: "absent" };
+  const spanStart = buf.subarray(0, 3).equals(BOM) ? 3 : 0;
+  const eol = buf.subarray(spanStart, spanStart + 5).toString("latin1") === "---\r\n" ? "\r\n"
+    : buf.subarray(spanStart, spanStart + 4).toString("latin1") === "---\n" ? "\n" : null;
+  if (eol === null) return { kind: "absent" };
+  const keys = hasIscKeys(buf.toString("latin1")); // ISC's keys are ASCII, so this needs no decoding
 
-  const close = text.indexOf("\n---\n", 3);
-  if (close < 0) return hasIscKeys(text) ? { kind: "malformed" } : { kind: "foreign" };
+  const fence = Buffer.from(`${eol}---${eol}`, "latin1");
+  const close = buf.indexOf(fence, spanStart + 3);
+  if (close < 0) return keys ? { kind: "malformed" } : { kind: "foreign" };
 
-  const body = text.slice(4, close + 1);
-  const lines = body.split("\n").slice(0, -1);
-  // The span ends after the LF immediately following the closing fence.
-  const spanEnd = Buffer.byteLength(text.slice(0, close + 5), "utf8");
+  let body: string;
+  try {
+    body = UTF8.decode(buf.subarray(spanStart + 3 + eol.length, close + eol.length));
+  } catch {
+    return keys ? { kind: "malformed" } : { kind: "foreign" };
+  }
+  const lines = body.split(eol).slice(0, -1);
+  // The span ends after the line ending immediately following the closing fence.
+  const span: Span = { spanStart, spanEnd: close + fence.length, eol };
   const bad = (): BlockParse => (hasIscKeys(body) ? { kind: "malformed" } : { kind: "foreign" });
+  if (lines.some((l) => /[\r\n]/.test(l))) return bad(); // a line ending of the other kind inside the block
 
   if (lines[0] === "isc-status: available") {
     if (lines.length !== 2) return bad();
     const updated = decode(lines[1] as string, "isc-updated");
     if (updated === null || !isValidTs(updated)) return { kind: "malformed" };
-    return { kind: "available", updated, spanEnd };
+    return { kind: "available", updated, ...span };
   }
   if (lines[0] === "isc-status: editing") {
     if (lines.length !== 5) return bad();
@@ -100,7 +125,7 @@ export function parseBlock(buf: Buffer): BlockParse {
     // the constraint must be checked on the decoded value, not the source line.
     if (reason.length === 0 || /[\r\n\u2028\u2029]/.test(reason)) return { kind: "malformed" };
     if (!isValidUuid(editor) || !isValidTs(since) || !isValidTs(updated)) return { kind: "malformed" };
-    return { kind: "editing", editor, reason, since, updated, spanEnd };
+    return { kind: "editing", editor, reason, since, updated, ...span };
   }
   return bad();
 }
@@ -113,8 +138,9 @@ const hasIscKeys = (s: string): boolean => /(^|\n)isc-[a-z]+:/.test(s);
  * renames over the target. The temporary is a sibling so the rename stays on one
  * filesystem. See the D-3 note above for exactly which failure classes this covers.
  */
-export async function replaceSpan(target: string, block: string, spanEnd: number, prior: Buffer): Promise<void> {
-  const bytes = Buffer.concat([Buffer.from(block, "utf8"), prior.subarray(spanEnd)]);
+export async function replaceSpan(target: string, block: string, spanEnd: number, prior: Buffer, at: { spanStart: number; eol: string } = { spanStart: 0, eol: "\n" }): Promise<void> {
+  // A BOM before the block, and the block's own line ending, are kept; everything after the block is unchanged.
+  const bytes = Buffer.concat([prior.subarray(0, at.spanStart), Buffer.from(block.replaceAll("\n", at.eol), "utf8"), prior.subarray(spanEnd)]);
   const dir = dirname(target);
   const tmp = join(dir, `.${basename(target)}.isc-tmp-${process.pid}-${randomBytes(5).toString("hex")}`);
 
