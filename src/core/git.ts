@@ -10,9 +10,9 @@
  * A commit snapshots DIRECTORY STATE, not authorship: `git add -A` deliberately collects
  * other participants' concurrent work, and the UUID names only the actor who triggered it.
  */
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import { fail } from "./errors.js";
+import { fail, IscError } from "./errors.js";
 import { type RunResult, run } from "./exec.js";
 import { replay } from "./replay.js";
 import type { Warn } from "./store.js";
@@ -144,6 +144,77 @@ const gitFailed = (op: string, r: RunResult) => r.timedOut
   ? fail("INTERNAL", `git ${op} did not finish within ${GIT_TIMEOUT_MS / 1000} s and was stopped; a lock file it left in the job's .git folder stays until the user removes it`, { op })
   : fail("INTERNAL", `git ${op} failed with exit ${r.code}: ${(r.stderr || r.stdout).trim()}`, { op, exit: r.code });
 
+/** What the job's HEAD names: a commit, or a branch that has no commit yet. */
+type Head = { kind: "commit"; sha: string } | { kind: "unborn" };
+
+/** `INTERNAL` for a HEAD whose state is unknown: nothing is staged or committed on it. */
+const headUnknown = (repo: JobRepo, why: string) => fail("INTERNAL",
+  `the job's Git HEAD ${why}, so whether it holds a snapshot is unknown; nothing was staged or committed. Repair or remove the job's .git, then run the command again`,
+  { job: repo.dir });
+
+/**
+ * The job's HEAD, or null when the executable is absent, having warned. Git's own answer
+ * cannot tell a branch with no commit yet from one whose reference file is empty or
+ * damaged (`rev-parse --verify --quiet` exits 1 silently for both), and treating a
+ * damaged one as new would stage and commit on it. So a branch counts as having no commit
+ * only on positive evidence: HEAD names a branch, that branch has no reference file (looked
+ * up without following links), `packed-refs` does not list it, and the repository keeps
+ * its references in no other store. Anything else, a timeout included, throws.
+ */
+async function headOf(repo: JobRepo, warn: Warn): Promise<Head | null> {
+  const step = async (op: string, args: string[], ok: (r: RunResult) => boolean): Promise<RunResult | null> => {
+    const r = await snapshot(inRepo(repo, args), repo.dir);
+    if (r.missing) { warn(ABSENT_EXECUTABLE); return null; }
+    if (!ok(r)) throw gitFailed(op, r);
+    return r;
+  };
+  const silentMiss = (r: RunResult) => r.code === 0 || (r.code === 1 && !r.timedOut && r.stderr.trim() === "");
+  const head = await step("rev-parse HEAD", ["rev-parse", "--verify", "--quiet", "HEAD"], silentMiss);
+  if (!head) return null;
+  if (head.code === 0) {
+    const sha = head.stdout.trim();
+    const commit = await step("rev-parse HEAD^{commit}", ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`], (r) => r.code === 0 || (r.code === 1 && !r.timedOut));
+    if (!commit) return null;
+    if (commit.code === 1) throw headUnknown(repo, `names ${sha}, which is not a commit in its repository`);
+    return { kind: "commit", sha };
+  }
+  // Which branch HEAD names, from the HEAD file itself: Git's own symbolic-ref also fails on a damaged branch file.
+  let ref = "";
+  try {
+    const file = join(repo.gitDir, "HEAD");
+    if (!(await lstat(file)).isFile()) throw headUnknown(repo, "file is not a regular file");
+    ref = /^ref: (\S+)\s*$/.exec(await readFile(file, "utf8"))?.[1] ?? "";
+  } catch (err) {
+    if (err instanceof IscError) throw err;
+    throw headUnknown(repo, `file could not be read (${(err as Error).message})`);
+  }
+  if (!/^refs\/[^\0]+$/.test(ref) || ref.split("/").some((part) => part === "" || part === "." || part === "..")) {
+    throw headUnknown(repo, "names nothing Git can read, and no branch either");
+  }
+  try {
+    await lstat(join(repo.gitDir, ...ref.split("/")));
+    throw headUnknown(repo, `names the branch ${ref}, whose reference file Git could not read`);
+  } catch (err) {
+    if (err instanceof IscError) throw err;
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw headUnknown(repo, `names the branch ${ref}, whose reference file could not be examined (${(err as Error).message})`);
+  }
+  if (await lstat(join(repo.gitDir, "reftable")).then(() => true, () => false)) {
+    throw headUnknown(repo, `names the branch ${ref} in a reference store ISC does not read`);
+  }
+  let packed = "";
+  try {
+    if ((await lstat(join(repo.gitDir, "packed-refs"))).isSymbolicLink()) throw headUnknown(repo, `names the branch ${ref}, and its packed-refs file is a link`);
+    packed = await readFile(join(repo.gitDir, "packed-refs"), "utf8");
+  } catch (err) {
+    if (err instanceof IscError) throw err;
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw headUnknown(repo, `names the branch ${ref}, whose packed-refs file could not be read (${(err as Error).message})`);
+  }
+  if (packed.split(/\r?\n/).some((line) => line.split(" ")[1] === ref)) {
+    throw headUnknown(repo, `names the branch ${ref}, which packed-refs lists but Git could not read`);
+  }
+  return { kind: "unborn" };
+}
+
 export async function gitAvailable(): Promise<boolean> {
   return !(await snapshot(["--version"])).missing;
 }
@@ -187,6 +258,8 @@ export async function commitBoundary(
 ): Promise<"committed" | "unavailable"> {
   const repo = await jobRepo(jobDir, warn);
   if (!repo) return "unavailable";
+  // Nothing is staged on a HEAD whose state is unknown.
+  if (!(await headOf(repo, warn))) return "unavailable";
 
   const add = await snapshot(inRepo(repo, ["add", "-A"]), repo.dir);
   if (add.missing) {
@@ -230,19 +303,11 @@ export async function headHasCloseSeq(jobDir: string, closeSeq: number, warn: Wa
     if (!ok(r)) throw gitFailed(op, r);
     return r;
   };
-  // `--verify --quiet` exits 1, silently, only when HEAD names nothing yet (no commit was ever made): that is absent.
-  // Anything else is a failure, and so is a HEAD that names an object which is not a commit here (a missing or
-  // corrupt commit): whether a snapshot holds the close is then unknown, so nothing is committed on it.
-  const head = await step("rev-parse HEAD", ["rev-parse", "--verify", "--quiet", "HEAD"],
-    (r) => r.code === 0 || (r.code === 1 && !r.timedOut && r.stderr.trim() === ""));
+  // A branch with no commit yet, shown positively, is absent; a HEAD whose state is unknown throws (headOf).
+  const head = await headOf(repo, warn);
   if (!head) return "unavailable";
-  if (head.code === 1) return "absent";
-  const sha = head.stdout.trim();
-  const commit = await step("rev-parse HEAD^{commit}", ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`], (r) => r.code === 0 || (r.code === 1 && !r.timedOut));
-  if (!commit) return "unavailable";
-  if (commit.code === 1) {
-    throw fail("INTERNAL", `the job's Git HEAD names ${sha}, which is not a commit in its repository, so whether a snapshot holds the close is unknown; nothing was committed. Repair or remove the job's .git, then close again`, { job: jobDir });
-  }
+  if (head.kind === "unborn") return "absent";
+  const sha = head.sha;
   const listed = await step("ls-tree HEAD", ["ls-tree", "--name-only", sha, "--", "events.jsonl"], (r) => r.code === 0);
   if (!listed) return "unavailable";
   if (listed.stdout.trim() !== "events.jsonl") return "absent";

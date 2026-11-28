@@ -519,14 +519,14 @@ describe("only the job's own repository is used", () => {
 });
 
 describe("a present Git that fails is not absence (§10.5, AC36)", () => {
-  test("a corrupt job repository fails the add with INTERNAL naming the operation", async () => {
+  test("a corrupt job repository fails with INTERNAL naming the operation, before anything is staged", async () => {
     const dir = await newJob();
     await mkdir(join(dir, ".git"), { recursive: true }); // present, but not a repository
     const warns: string[] = [];
     const err = await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], collect(warns)).catch((e) => e);
     expect(err).toBeInstanceOf(IscError);
     expect((err as IscError).code).toBe("INTERNAL");
-    expect((err as IscError).message).toMatch(/git add -A failed/);
+    expect((err as IscError).message).toMatch(/git rev-parse HEAD failed/); // HEAD is read before anything is staged
     expect(warns).toEqual([]); // a failure is reported, not degraded into a warning
   });
 
@@ -599,6 +599,53 @@ describe("HEAD close-sequence inspection (§6.3.11, AC12)", () => {
     expect(await readFile(ref, "utf8")).toBe("1".repeat(40) + "\n"); // nothing committed on it
     await writeFile(ref, good, "utf8");
     expect(await headHasCloseSeq(dir, 3, noop)).toBe("present");
+  });
+
+  test("an empty or damaged branch reference is unknown, not a branch with no commit: nothing is staged or committed; a branch with no reference at all is new and recovers", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop);
+    const branch = (await readFile(join(dir, ".git", "HEAD"), "utf8")).trim().replace(/^ref: /, "");
+    const ref = join(dir, ".git", ...branch.split("/")), good = await readFile(ref, "utf8");
+    await writeFile(join(dir, "plan.md"), "# a change a snapshot would stage\n", "utf8");
+    const index = join(dir, ".git", "index"), staged = await readFile(index);
+    for (const damaged of ["", "garbage\n"]) {
+      await writeFile(ref, damaged, "utf8");
+      // Git's own answer is the same as for a branch with no commit: rev-parse exits 1 and says nothing.
+      expect((await git(["rev-parse", "--verify", "--quiet", "HEAD"], dir)).code).toBe(1);
+      for (const act of [() => headHasCloseSeq(dir, 3, noop), () => commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)]) {
+        const err = await act().catch((e) => e);
+        expect(err).toBeInstanceOf(IscError);
+        expect((err as IscError).code).toBe("INTERNAL");
+        expect((err as IscError).message).toContain(`names the branch ${branch}, whose reference file Git could not read`);
+        expect((err as IscError).message).toContain("nothing was staged or committed");
+      }
+      expect(await readFile(index)).toEqual(staged); // nothing staged
+      expect(await readFile(ref, "utf8")).toBe(damaged); // nothing committed
+    }
+    // The branch's reference removed: a branch with no commit, shown by its absence, so recovery commits.
+    await rm(ref);
+    expect(await headHasCloseSeq(dir, 3, noop)).toBe("absent");
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+    expect(await headHasCloseSeq(dir, 3, noop)).toBe("present");
+    expect(good.trim()).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  test("a branch packed-refs lists with no commit, or a HEAD naming no branch, is unknown too", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    const branch = (await readFile(join(dir, ".git", "HEAD"), "utf8")).trim().replace(/^ref: /, "");
+    expect(await headHasCloseSeq(dir, 3, noop)).toBe("absent"); // no commit yet, nothing listed anywhere
+    await writeFile(join(dir, ".git", "packed-refs"), `# pack-refs with: peeled fully-peeled sorted \n${"0".repeat(40)} ${branch}\n`, "utf8");
+    const listed = await headHasCloseSeq(dir, 3, noop).catch((e) => e);
+    expect(listed).toBeInstanceOf(IscError);
+    expect((listed as IscError).code).toBe("INTERNAL");
+    expect((listed as IscError).message).toContain("nothing was staged or committed");
+    await rm(join(dir, ".git", "packed-refs"));
+    await writeFile(join(dir, ".git", "HEAD"), "1".repeat(40) + "\n", "utf8"); // detached at an object that is not there
+    const detached = await headHasCloseSeq(dir, 3, noop).catch((e) => e);
+    expect(detached).toBeInstanceOf(IscError);
+    expect((detached as IscError).code).toBe("INTERNAL");
   });
 
   test("the check uses tolerant replay, so a committed but replay-REJECTED job_close is absent", async () => {

@@ -92,6 +92,21 @@ describe("close's recovery snapshot", () => {
     const again = await isc(R("close", "--job", "demo/j", "--uuid", A));
     expect(again.code).toBe(0); expect(again.stdout).toMatch(/already closed at seq \d+; git committed-recovery/);
   });
+
+  test("with the branch reference empty, close reports HEAD as unknown and stages nothing; with it removed, close recovers", async () => {
+    expect((await init()).code).toBe(0);
+    expect((await isc(R("close", "--job", "demo/j", "--uuid", A))).code).toBe(0);
+    const branch = git("symbolic-ref", "HEAD").stdout.trim(), ref = join(dir(), ".git", ...branch.split("/"));
+    await writeFile(ref, "", "utf8");
+    const index = await readFile(join(dir(), ".git", "index"));
+    const failed = expectFailure(await isc(R("close", "--job", "demo/j", "--uuid", A)), 1);
+    expect(failed.stderr).toContain(`names the branch ${branch}, whose reference file Git could not read`);
+    expect(await readFile(join(dir(), ".git", "index"))).toEqual(index);
+    expect(await readFile(ref, "utf8")).toBe("");
+    await rm(ref);
+    const again = await isc(R("close", "--job", "demo/j", "--uuid", A));
+    expect(again.code).toBe(0); expect(again.stdout).toMatch(/already closed at seq \d+; git committed-recovery/);
+  });
 });
 
 describe("roots and job paths name one place from any drive", () => {
