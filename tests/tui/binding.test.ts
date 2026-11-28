@@ -45,6 +45,7 @@ describe("where the window's service may have registered", () => {
     const st = resolve("/h/state"), viewer = resolve("/v/state")
     expect(candidates({ XDG_STATE_HOME: st, XDG_CONFIG_HOME: resolve("/h/config"), OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME: viewer }, "/u")).toEqual({ list: [{ base: st, source: "state" }, { base: viewer, source: "viewer" }], problems: [] })
     expect(candidates({}, resolve("/u")).list).toEqual([{ base: resolve("/u/.local/state"), source: "state" }])
+    if (process.platform === "win32") expect(candidates({}, "\\Users\\u")).toEqual({ list: [], problems: [`the home folder is not ${FULL_PATH}, so its state folder is unknown; set XDG_STATE_HOME`] })
     expect(candidates({ XDG_CONFIG_HOME: resolve("/h/config") }, resolve("/u")).list.map((c) => c.source)).toEqual(["state", "config"])
   })
   test("a relative XDG_STATE_HOME or viewer hint is a problem, never a candidate", () => {
@@ -81,6 +82,8 @@ describe("the endpoint this window connects to", () => {
   })
   test("default mode: the registration in its own state folder; standalone or a relative XDG_STATE_HOME refuses", () => {
     expect(windowEndpoint(["bun", "i.ts"], {}, resolve("/u"))).toEqual(DEFAULT(resolve("/u/.local/state")))
+    // The home folder stands in for an unset XDG_STATE_HOME, so it is held to the same rule.
+    if (process.platform === "win32") expect(windowEndpoint(["bun", "i.ts"], {}, "\\Users\\u")).toEqual({ refused: `the home folder is not ${FULL_PATH}, so its state folder is unknown; set XDG_STATE_HOME` })
     expect((windowEndpoint(["bun", "i.ts", "--standalone"], {}) as any).refused).toContain("private server")
     expect(windowEndpoint(["bun", "i.ts"], { XDG_STATE_HOME: "rel" })).toEqual({ refused: `XDG_STATE_HOME is not ${FULL_PATH}` })
     if (process.platform === "win32") {

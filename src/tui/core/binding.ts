@@ -120,6 +120,7 @@ export function candidates(env: Readonly<Record<string, string | undefined>>, ho
   const add = (base: string, source: CandidateSource) => { if (!list.some((c) => samePath(c.base, base))) list.push({ base: resolve(base), source }) }
   const state = env.XDG_STATE_HOME
   if (state && !fullyQualified(state)) problems.push(`XDG_STATE_HOME is not ${FULL_PATH}`)
+  else if (!state && !fullyQualified(home)) problems.push(`the home folder is not ${FULL_PATH}, so its state folder is unknown; set XDG_STATE_HOME`)
   else add(state || join(home, ".local", "state"), "state")
   const config = env.XDG_CONFIG_HOME
   if (config && fullyQualified(config)) add(join(dirname(resolve(config)), "state"), "config")
@@ -160,6 +161,7 @@ export function windowEndpoint(argv: readonly string[], env: Readonly<Record<str
   if (args.includes("--standalone")) return { refused: "this window runs a private server, which no home registers" }
   const state = env.XDG_STATE_HOME
   if (state && !fullyQualified(state)) return { refused: `XDG_STATE_HOME is not ${FULL_PATH}` }
+  if (!state && !fullyQualified(home)) return { refused: `the home folder is not ${FULL_PATH}, so its state folder is unknown; set XDG_STATE_HOME` }
   return { mode: "default", file: registrationFile(state || join(home, ".local", "state")) }
 }
 

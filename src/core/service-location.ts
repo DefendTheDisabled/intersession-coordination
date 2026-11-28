@@ -13,14 +13,18 @@ import { join } from "node:path";
 
 /**
  * Whether a path names the same place from any current folder and drive. On POSIX that is any
- * path from `/`. On Windows it is a path from a drive's root (`C:\x`), a share (`\\server\share\x`)
- * or a device path (`\\?\…`): Node's `isAbsolute` also accepts `\x` and `/x`, which name a folder
- * on whichever drive is current, and a home or root named that way would be one place for one
- * command and another for the next.
+ * path from `/`. On Windows it is a path from a drive's root (`C:\x`), a share (`\\server\share\x`),
+ * or the device namespace (`\\?\`, `\\.\`) followed by a drive, a share (`UNC\server\share`) or a
+ * volume (`Volume{GUID}`): Node's `isAbsolute` also accepts `\x` and `/x`, which name a folder on
+ * whichever drive is current, and a bare `\\?\` or `\\.\` resolves to the current drive's root, so a
+ * home or root named that way would be one place for one command and another for the next. Any
+ * other device name (`\\.\pipe\x`) is no folder at all.
  */
 export function fullyQualified(path: string, platform: NodeJS.Platform = process.platform): boolean {
   if (platform !== "win32") return path.startsWith("/");
-  return /^[A-Za-z]:[\\/]/.test(path) || /^[\\/]{2}[?.][\\/]/.test(path) || /^[\\/]{2}[^\\/?.][^\\/]*[\\/]+[^\\/]/.test(path);
+  return /^[A-Za-z]:[\\/]/.test(path)
+    || /^[\\/]{2}[?.][\\/](?:[A-Za-z]:[\\/]|UNC[\\/][^\\/]+[\\/]+[^\\/]|Volume\{[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\}[\\/])/i.test(path)
+    || /^[\\/]{2}[^\\/?.][^\\/]*[\\/]+[^\\/]/.test(path);
 }
 
 /** How a message names the rule `fullyQualified` applies. */

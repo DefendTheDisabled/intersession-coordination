@@ -20,10 +20,11 @@ statement.
 
 ISC reads `$XDG_CONFIG_HOME/opencode/isc.jsonc`, or
 `~/.config/opencode/isc.jsonc` when `XDG_CONFIG_HOME` is unset or empty; an
-`XDG_CONFIG_HOME` that is not a full path is refused. A *full path*, here and below, names the
-same place from any folder: on Windows it starts with a drive and its root (`C:\…`) or names a
-share (`\\server\share\…`), while `\x`, `/x` and `C:x` depend on the current drive or that
-drive's current folder, so they are not. JSON comments and
+`XDG_CONFIG_HOME`, or a home folder standing in for it, that is not a full path is refused. A
+*full path*, here and below, names the same place from any folder: on Windows it starts with a
+drive and its root (`C:\…`), names a share (`\\server\share\…`), or is a `\\?\` or `\\.\` path
+followed by a drive, `UNC\server\share` or `Volume{…}`, while `\x`, `/x`, `C:x` and a bare `\\?\` or
+`\\.\` depend on the current drive or that drive's current folder, so they are not. JSON comments and
 trailing commas are supported, and so is one UTF-8 byte-order mark at the start of the file, as
 Windows Notepad saves one.
 

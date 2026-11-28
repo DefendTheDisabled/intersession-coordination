@@ -208,14 +208,18 @@ describe("a full path names one place from any folder and drive", () => {
     const { win32 } = require("node:path") as typeof import("node:path");
     // Two current folders on two drives: a path that names one place resolves the same from both.
     const fromBoth = (p: string) => win32.resolve("C:\\work", p) === win32.resolve("D:\\work", p);
-    for (const p of ["C:\\fixture-state", "c:/fixture-state", "\\\\server\\share\\state", "//server/share", "\\\\?\\C:\\state", "\\\\.\\pipe\\x"]) {
+    for (const p of ["C:\\fixture-state", "c:/fixture-state", "\\\\server\\share\\state", "//server/share", "\\\\?\\C:\\state", "\\\\.\\D:\\state",
+      "\\\\?\\UNC\\server\\share\\state", "\\\\?\\Volume{0b7d8c2a-1c3e-4f5a-9b6d-7e8f90a1b2c3}\\state"]) {
       expect(fullyQualified(p, "win32")).toBe(true);
       expect(fromBoth(p)).toBe(true);
     }
-    for (const p of ["\\fixture-state", "/fixture-state", "C:fixture-state", "fixture-state", "\\\\server", "\\\\server\\"]) {
+    // The device namespace only with a drive, a share or a volume after it: a bare one resolves to the current drive's
+    // root, and another device name (a pipe, a bare name) is no folder at all.
+    for (const p of ["\\fixture-state", "/fixture-state", "C:fixture-state", "fixture-state", "\\\\server", "\\\\server\\",
+      "\\\\.\\", "\\\\?\\", "\\\\.\\x", "\\\\?\\x", "\\\\.\\pipe\\x", "\\\\?\\C:", "\\\\?\\UNC\\server", "\\\\?\\Volume{x}\\state"]) {
       expect(fullyQualified(p, "win32")).toBe(false);
     }
-    for (const p of ["\\fixture-state", "/fixture-state", "C:fixture-state"]) expect(fromBoth(p)).toBe(false); // the failure refused
+    for (const p of ["\\fixture-state", "/fixture-state", "C:fixture-state", "\\\\.\\", "\\\\?\\"]) expect(fromBoth(p)).toBe(false); // the failure refused
   });
 
   test("POSIX: a path from /; not a relative one, nor a Windows spelling", () => {
@@ -228,6 +232,15 @@ describe("a full path names one place from any folder and drive", () => {
     try { configPath({ XDG_CONFIG_HOME: "\\fixture-config" }); } catch (e) { err = e; }
     expect((err as IscError).message).toBe(`XDG_CONFIG_HOME must be ${FULL_PATH}, not '\\fixture-config'`);
     expect(configPath({ XDG_CONFIG_HOME: "C:\\fixture-config" })).toBe("C:\\fixture-config\\opencode\\isc.jsonc");
+  });
+
+  test.if(process.platform === "win32")("with XDG_CONFIG_HOME unset or empty, the home folder stands in for it and is held to the same rule", () => {
+    for (const env of [{}, { XDG_CONFIG_HOME: "" }]) {
+      expect(configPath(env, () => "C:\\Users\\u")).toBe("C:\\Users\\u\\.config\\opencode\\isc.jsonc");
+      let err: unknown;
+      try { configPath(env, () => "\\Users\\u"); } catch (e) { err = e; }
+      expect((err as IscError).message).toBe(`the home folder is not ${FULL_PATH}, so isc.jsonc's folder is unknown; set XDG_CONFIG_HOME`);
+    }
   });
 });
 

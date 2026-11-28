@@ -61,6 +61,11 @@ test("unset and empty XDG_STATE_HOME use the host's default under the home direc
   const s = serve(), base = await home();
   await register(s, join(base, ".local", "state", "opencode", "service-local.json")); add(s, "ses_b");
   for (const env of [{}, { XDG_STATE_HOME: "" }]) expect((await createHost(env, { home: () => base }).chain("ses_b", call())).complete).toBe(true);
+  // The home folder that stands in for XDG_STATE_HOME is held to the same rule.
+  if (process.platform === "win32") {
+    const c = counting(), r = await createHost({}, { files: c.files, home: () => "\\Users\\u" }).chain("ses_b", call());
+    expect(r.reason).toBe(`the home folder is not ${FULL_PATH}, so the state folder is unknown; set XDG_STATE_HOME`); expect(c.reads()).toBe(0);
+  }
   for (const bad of ["relative/state", ...(process.platform === "win32" ? ["\\fixture-state", "/fixture-state", "C:fixture-state"] : [])]) {
     const c = counting(), r = await createHost({ XDG_STATE_HOME: bad }, { files: c.files, home: () => base }).chain("ses_b", call());
     expect(r.reason).toBe(`XDG_STATE_HOME must be ${FULL_PATH}`); expect(c.reads()).toBe(0);

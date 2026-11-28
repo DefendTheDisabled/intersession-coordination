@@ -40,13 +40,16 @@ export const DEFAULT_VALUES: ConfigValues = {
 };
 
 /**
- * An `XDG_CONFIG_HOME` that is not a full path would name a different file from each folder (or, on Windows, drive)
- * ISC is run in, so it is refused, as the service lookup refuses such an `XDG_STATE_HOME`; an empty one counts as unset.
+ * An `XDG_CONFIG_HOME`, or the home folder that stands in for it when it is unset or empty, that is not a full path
+ * would name a different file from each folder (or, on Windows, drive) ISC is run in, so it is refused, as the
+ * service lookup refuses such an `XDG_STATE_HOME`.
  */
-export function configPath(env: NodeJS.ProcessEnv = process.env): string {
+export function configPath(env: NodeJS.ProcessEnv = process.env, home: () => string = homedir): string {
   const xdg = env.XDG_CONFIG_HOME;
   if (xdg && !fullyQualified(xdg)) throw fail("VALIDATION", `XDG_CONFIG_HOME must be ${FULL_PATH}, not '${xdg}'`, { XDG_CONFIG_HOME: xdg });
-  return join(xdg || join(homedir(), ".config"), "opencode", "isc.jsonc");
+  const base = xdg || home();
+  if (!xdg && !fullyQualified(base)) throw fail("VALIDATION", `the home folder is not ${FULL_PATH}, so isc.jsonc's folder is unknown; set XDG_CONFIG_HOME`, { home: base });
+  return join(xdg || join(base, ".config"), "opencode", "isc.jsonc");
 }
 
 /**
