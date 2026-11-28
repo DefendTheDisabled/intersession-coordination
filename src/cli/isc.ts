@@ -323,13 +323,25 @@ async function cmdInit(p: Parsed, resolver: Resolver, cfg: ConfigValues, quiet =
   } catch (err) {
     throw fail("VALIDATION", `could not exclusively create ${addr.dir}: ${(err as Error).message}`, { job: addr.canonical });
   }
-  const own = { encoding: "utf8", mode: FILE_MODE } as const;
-  await writeFile(join(addr.dir, ".gitignore"), ".lock\n.*.isc-tmp-*\n", own);
-  await initJobRepo(addr.dir, warn);
-  await writeFile(join(addr.dir, "events.jsonl"), "", own);
-  await writeFile(join(addr.dir, "plan.md"), "", own);
+  // Everything below is written where the folder just made physically is, and each file is created exclusively:
+  // a root or namespace moved while init runs can make it fail, but never write into a job already there.
+  const here = await physicalJob(addr.dir);
+  if (here === null) throw fail("INTERNAL", `the job folder ${addr.dir} could not be found after init created it`, { job: addr.canonical });
+  const own = { encoding: "utf8", mode: FILE_MODE, flag: "wx" } as const;
+  for (const [name, bytes] of [["events.jsonl", ""], ["plan.md", ""], [".gitignore", ".lock\n.*.isc-tmp-*\n"]] as const) {
+    try {
+      await writeFile(join(here, name), bytes, own);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+        throw fail("VALIDATION", `init created ${addr.dir}, but ${join(here, name)} is already there: the root or namespace moved while init ran, so nothing more was written; check both places`,
+          { job: addr.canonical, path: here });
+      }
+      throw fail("INTERNAL", `writing ${join(here, name)}: ${(err as Error).message}`, { job: addr.canonical });
+    }
+  }
+  await initJobRepo(here, warn);
 
-  const res = await withJobLock(addr.dir, warn, (job) =>
+  const res = await withJobLock(here, warn, (job) =>
     job.append(
       (seq) => ({ seq, kind: "job_open", ts: nowTs(), by: uuid, ...(title !== null ? { title } : {}) }),
       (seq) => ({ seq, kind: "join", ts: nowTs(), by: uuid, groups: ["main"], start_at: 1 }),

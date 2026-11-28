@@ -14,6 +14,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const BUN = process.execPath; // subprocesses use the runtime selected for this suite
 const CLI = join(import.meta.dir, "..", "..", "src", "cli", "isc.ts");
@@ -27,7 +28,7 @@ let xdg: string;
 let cwd: string;
 
 /** Run the CLI with a scrubbed environment and an isolated config home. */
-function isc(args: string[], extraEnv: Record<string, string> = {}): Promise<Run> {
+function isc(args: string[], extraEnv: Record<string, string> = {}, cli = CLI): Promise<Run> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "",
     SystemRoot: process.env.SystemRoot ?? "",
@@ -36,7 +37,7 @@ function isc(args: string[], extraEnv: Record<string, string> = {}): Promise<Run
     ...extraEnv,
   };
   return new Promise((resolve, reject) => {
-    const c = spawn(BUN, ["--no-env-file", "run", CLI, ...args], { cwd, env, windowsHide: true });
+    const c = spawn(BUN, ["--no-env-file", "run", cli, ...args], { cwd, env, windowsHide: true });
     let stdout = "";
     let stderr = "";
     c.stdout.on("data", (d) => { stdout += String(d); });
@@ -226,6 +227,45 @@ describe("initialization and creator membership (§6.3.1, AC1)", () => {
 
   test("--plan is rejected as an unknown flag", async () => {
     expectFailure(await isc(R("init", "--job", "demo/j", "--uuid", A, "--plan", "x")), 2);
+  });
+});
+
+describe("init writes only into the folder it created", () => {
+  const LINK = process.platform === "win32" ? "junction" : "dir";
+  /** The root as a link to an empty volume, and a second volume already holding a job of the same name. */
+  async function movingRoot() {
+    const first = join(root, "volume-a"), second = join(root, "volume-b"), link = join(root, "linked-root");
+    await mkdir(first);
+    expect((await isc(["--root", second, "init", "--job", "demo/j", "--uuid", B, "--title", "the other job"])).code).toBe(0);
+    await symlink(first, link, LINK);
+    const files = ["events.jsonl", "plan.md", ".gitignore"], other = join(second, "demo", "j");
+    const snapshot = async () => Promise.all(files.map((f) => readFile(join(other, f), "utf8")));
+    const swap = `{ const fs = await import('node:fs/promises'); await (process.platform === 'win32' ? fs.rmdir : fs.unlink)(${JSON.stringify(link)}); await fs.symlink(${JSON.stringify(second)}, ${JSON.stringify(link)}, ${JSON.stringify(LINK)}); }`;
+    const wrapper = async (name: string, module: string, fn: string) => {
+      const path = join(root, name), url = pathToFileURL(join(import.meta.dir, "..", "..", "src", "core", module)).href;
+      await writeFile(path, `import * as m from ${JSON.stringify(url)}; import {spyOn} from 'bun:test';
+const original=m.${fn}; spyOn(m,'${fn}').mockImplementation(async (...a)=>{ ${swap} return original(...a); });
+await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
+      return path;
+    };
+    const run = (cli: string) => isc(["--root", link, "init", "--job", "demo/j", "--uuid", A, "--title", "T"], {}, cli);
+    return { first, other, snapshot, before: await snapshot(), wrapper, run };
+  }
+
+  test("a root moved after init found its new folder: init finishes there, and the job at the new target stays byte-identical", async () => {
+    const m = await movingRoot();
+    const r = await m.run(await m.wrapper("move-at-git.ts", "git.ts", "initJobRepo"));
+    expect(r.code).toBe(0);
+    expect(await m.snapshot()).toEqual(m.before);
+    const made = (await readFile(join(m.first, "demo", "j", "events.jsonl"), "utf8")).trimEnd().split("\n").map((l) => JSON.parse(l));
+    expect(made.map((e: { kind: string }) => e.kind)).toEqual(["job_open", "join"]);
+  });
+
+  test("a root moved before init found its new folder: init stops with nothing written, and the job at the new target stays byte-identical", async () => {
+    const m = await movingRoot();
+    const r = expectFailure(await m.run(await m.wrapper("move-at-bind.ts", "archive.ts", "physicalJob")), 5);
+    expect(r.stderr).toContain("the root or namespace moved while init ran, so nothing more was written");
+    expect(await m.snapshot()).toEqual(m.before);
   });
 });
 
