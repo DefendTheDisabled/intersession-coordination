@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -190,6 +190,38 @@ describe("initialization and creator membership (§6.3.1, AC1)", () => {
     const before = await readFile(join(root, "demo", "j", "events.jsonl"), "utf8");
     expectFailure(await init(), 5);
     expect(await readFile(join(root, "demo", "j", "events.jsonl"), "utf8")).toBe(before);
+  });
+
+  test("a dangling link or junction at the job's name, or at its archive's name, occupies that name: init refuses and leaves it", async () => {
+    const kind = process.platform === "win32" ? "junction" : "dir";
+    await mkdir(join(root, "demo", "_archive"), { recursive: true });
+    const job = join(root, "demo", "j");
+    await symlink(join(root, "gone"), job, kind);
+    const r = expectFailure(await init(), 5);
+    expect(r.stderr).toContain(`destination already exists: ${job}`);
+    expect((await lstat(job)).isSymbolicLink()).toBe(true);
+    await rm(job, { recursive: true, force: true });
+
+    const slot = join(root, "demo", "_archive", "j.tar.gz");
+    await symlink(join(root, "gone"), slot, kind);
+    const s = expectFailure(await init(), 5);
+    expect(s.stderr).toContain("collides with an existing archive in demo");
+    expect((await lstat(slot)).isSymbolicLink()).toBe(true);
+    expect(await lstat(job).then(() => true, () => false)).toBe(false); // nothing was created
+    await rm(slot, { recursive: true, force: true });
+    expect((await init()).code).toBe(0); // the same names, once free, work
+  });
+
+  test.if(process.platform !== "win32" && process.getuid?.() !== 0)("a job name that cannot be examined is refused, not taken as free", async () => {
+    await mkdir(join(root, "demo"), { recursive: true });
+    const { chmod } = await import("node:fs/promises");
+    await chmod(join(root, "demo"), 0o300); // writable but not searchable: nothing in it can be examined
+    try {
+      const r = expectFailure(await init(), 1);
+      expect(r.stderr).toContain("could not tell whether anything is at");
+    } finally {
+      await chmod(join(root, "demo"), 0o700);
+    }
   });
 
   test("--plan is rejected as an unknown flag", async () => {

@@ -25,6 +25,7 @@ import { basename, dirname, join } from "node:path";
 import { fail, internal, type IscError } from "./errors.js";
 import { run } from "./exec.js";
 import { isValidJobId, isValidProject, tsToInstant } from "./model.js";
+import { entryAt, lstatOrAbsent } from "./entry.js";
 import { DIR_MODE, FILE_MODE, POSIX } from "./modes.js";
 import { archiveDirOf, archivePathOf, checkLiveJob } from "./paths.js";
 import { type JobState, isTerminal, replay, replayFile, unreadFor } from "./replay.js";
@@ -100,8 +101,9 @@ export interface PlainTree { physical: string; namespace: string; entries: Entry
  */
 export async function plainTree(physical: string, id: string): Promise<PlainTree | { refused: string }> {
   const namespace = dirname(physical);
-  const top = await lstat(physical).catch(() => null);
-  if (!top || top.isSymbolicLink() || !top.isDirectory()) {
+  const top = await lstatOrAbsent(physical);
+  if (!top) return { refused: "the job folder is no longer there" };
+  if (top.isSymbolicLink() || !top.isDirectory()) {
     return { refused: "the job folder is a link to a folder elsewhere, which removing it would not remove" };
   }
   const entries: Entry[] = [], temps: string[] = [];
@@ -277,14 +279,8 @@ export function evaluateEligibility(state: JobState, minDormantDays: number, now
   };
 }
 
-async function pathExists(p: string): Promise<boolean> {
-  try {
-    await stat(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
+/** Whether anything, a dangling link included, is at `p`; a path that could not be examined is an error (entry.ts). */
+const pathExists = entryAt;
 
 /**
  * §10.2 step 1 makes an existing final archive a hard `VALIDATION` failure, so a job
@@ -580,7 +576,9 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   // A job archived beyond these sizes could be restored but no longer read with `isc view --archive`.
   // An early answer: the archive's own declared sizes are checked again below.
   for (const [name, limit] of [["events.jsonl", LOG_BYTES], ["plan.md", PLAN_BYTES]] as const) {
-    const size = (await stat(join(here, name)).catch(() => null))?.size ?? 0;
+    let size: number;
+    try { size = (await stat(join(here, name))).size; }
+    catch (err) { throw internal(`reading the size of ${join(here, name)}`, err); }
     if (size > limit) {
       throw keptLive(jobDir, `its ${name} is ${size} bytes, more than the ${limit} an archived job can be read back with`);
     }
@@ -729,7 +727,8 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
     // Any failed recheck, lock failure, or publication failure discards the temporary
     // when possible and leaves the live job untouched. After a successful rename the
     // temporary no longer exists, so a later failure never deletes the published copy.
-    if (await pathExists(staging)) await discardTemp(temp, warn);
+    // A staging folder that could not be examined is treated as present, so its cleanup is still tried.
+    if (await pathExists(staging).catch(() => true)) await discardTemp(temp, warn);
     throw err;
   }
 }

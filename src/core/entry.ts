@@ -1,0 +1,48 @@
+/**
+ * Whether something is at a path, answered only from what was seen.
+ *
+ * Nothing is there only when `lstat` reports ENOENT and the nearest folder above that does
+ * exist is a folder that can be reached: a link or junction whose target is gone, or a
+ * file, above the path leaves the answer unknown. A link at the path itself, even a
+ * dangling one, occupies the name. Any other failure to look is an error, never "nothing
+ * there", so a check that could not be made never permits creating, replacing or deleting.
+ */
+import type { Stats } from "node:fs";
+import { lstat, stat } from "node:fs/promises";
+import { dirname } from "node:path";
+import { fail } from "./errors.js";
+
+const unknown = (path: string, why: string) =>
+  fail("INTERNAL", `could not tell whether anything is at ${path}: ${why}`, { path });
+
+/** `lstat` of the path itself, or null when nothing is there (see above); otherwise throws INTERNAL. */
+export async function lstatOrAbsent(path: string): Promise<Stats | null> {
+  try {
+    return await lstat(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw unknown(path, (err as Error).message);
+  }
+  for (let up = dirname(path), below = path; up !== below; below = up, up = dirname(up)) {
+    let s: Stats;
+    try {
+      s = await lstat(up);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw unknown(path, `${up} could not be examined (${(err as Error).message})`);
+    }
+    if (s.isDirectory()) return null;
+    if (!s.isSymbolicLink()) throw unknown(path, `${up} is not a folder`);
+    try {
+      if ((await stat(up)).isDirectory()) return null;
+    } catch (err) {
+      throw unknown(path, `${up} is a link or junction whose target cannot be reached (${(err as Error).message})`);
+    }
+    throw unknown(path, `${up} is a link to something that is not a folder`);
+  }
+  return null;
+}
+
+/** True when anything, including a dangling link, is at the path; false only on positive absence. */
+export async function entryAt(path: string): Promise<boolean> {
+  return (await lstatOrAbsent(path)) !== null;
+}

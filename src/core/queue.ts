@@ -1,6 +1,7 @@
 /** Whole-machine queue. No authoritative queue state survives outside the log. */
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { entryAt } from "./entry.js";
 import { fail, IscError } from "./errors.js";
 import { resolveParticipant } from "./identity.js";
 import { hostExitReason, idleReleaseReason, type IscEvent, isSafeSeq, nowTs, sessionOf, tsToInstant } from "./model.js";
@@ -69,7 +70,7 @@ export async function nextQueue(root: string, create: (id: string) => Promise<vo
     let waiting = family.pending !== undefined;
     try { if (!waiting) await create(id); }
     catch (e) {
-      if ((e instanceof IscError ? e.code !== "VALIDATION" : (e as NodeJS.ErrnoException)?.code !== "EEXIST") || !(await stat(dir).catch(() => null))) throw e;
+      if ((e instanceof IscError ? e.code !== "VALIDATION" : (e as NodeJS.ErrnoException)?.code !== "EEXIST") || !(await entryAt(dir))) throw e;
       waiting = true;
     }
     if (waiting) {

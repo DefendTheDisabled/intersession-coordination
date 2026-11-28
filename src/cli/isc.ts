@@ -14,6 +14,7 @@ import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/
 import { dirname, join, sep } from "node:path";
 import { archiveJob, enumerateArchives, evaluateEligibility, physicalJob, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, stoppedByMove, withCollision } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
+import { entryAt } from "../core/entry.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
 import { addressedTo, consoleParticipant, parseAddressees, requireFullUuid, resolveParticipant, USER_UUID } from "../core/identity.js";
@@ -244,11 +245,8 @@ async function liveJob(resolver: Resolver, p: Parsed): Promise<{ addr: JobAddres
   const addr = await resolver.job(need(p, "--job"));
   const check = await checkLiveJob(addr.dir);
   if (!check.ok) {
-    let exists = true;
-    try { await stat(addr.dir); } catch { exists = false; }
-    if (!exists) {
-      let archived = false;
-      try { await stat(archivePathOf(addr.dir)); archived = true; } catch { /* none */ }
+    if (!(await entryAt(addr.dir))) {
+      const archived = await entryAt(archivePathOf(addr.dir));
       throw fail(
         "NOT_FOUND",
         `no live job at ${addr.dir}${archived ? `; an archive exists — inspect with 'isc view --job ${addr.canonical} --archive'; resume an ordinary (non-queue) job with 'isc reopen --job ${addr.canonical} --uuid <full> --reason "<why>"'` : ""}`,
@@ -261,9 +259,8 @@ async function liveJob(resolver: Resolver, p: Parsed): Promise<{ addr: JobAddres
   return { addr, state: check.state };
 }
 
-async function pathExists(path: string): Promise<boolean> {
-  try { await stat(path); return true; } catch { return false; }
-}
+/** Whether anything, a dangling link included, is at `path`; a path that could not be examined is an error (entry.ts). */
+const pathExists = entryAt;
 
 const activeOthers = (state: JobState, sessionId: string) =>
   state.participants.filter((x) => x.active && x.sessionId !== sessionId);
@@ -312,14 +309,11 @@ async function cmdInit(p: Parsed, resolver: Resolver, cfg: ConfigValues, quiet =
   }
   const addr = await resolver.job(need(p, "--job"));
 
-  let exists = true;
-  try { await stat(addr.dir); } catch { exists = false; }
-  if (exists) throw fail("VALIDATION", `destination already exists: ${addr.dir}`, { job: addr.canonical });
-  try {
-    await stat(archivePathOf(addr.dir));
+  // Only a positively empty name is free: a dangling link occupies it, and a name that could not be examined
+  // is an error rather than free (entry.ts).
+  if (await entryAt(addr.dir)) throw fail("VALIDATION", `destination already exists: ${addr.dir}`, { job: addr.canonical });
+  if (await entryAt(archivePathOf(addr.dir))) {
     throw fail("VALIDATION", `job id '${addr.id}' collides with an existing archive in ${addr.project}`, { job: addr.canonical });
-  } catch (err) {
-    if (err instanceof IscError) throw err;
   }
 
   // The root and namespace folders this creates are private like the job's (src/core/modes.ts).
@@ -942,9 +936,7 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
     const addr = await resolver.job(jobArg);
     const live = await checkLiveJob(addr.dir);
     if (!live.ok) {
-      let exists = true;
-      try { await stat(addr.dir); } catch { exists = false; }
-      if (!exists) throw fail("NOT_FOUND", `no live job at ${addr.dir}`, { job: addr.canonical });
+      if (!(await entryAt(addr.dir))) throw fail("NOT_FOUND", `no live job at ${addr.dir}`, { job: addr.canonical });
       throw fail("VALIDATION", `invalid job directory ${addr.dir}: ${live.reason}`, { job: addr.canonical });
     }
     const verdict = await withCollision(addr.dir, evaluateEligibility(live.state, days));

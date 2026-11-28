@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFile, spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -740,6 +740,23 @@ describe("archive proves its copy before removing the job", () => {
     expect(await readFile(join(nested, "sub", "job-b", ".lock"), "utf8")).toBe("the user's file\n");
   });
 
+  test("a dangling link or junction at the final archive's name occupies it: the job is kept live and the link left as it is", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, terminalLog(5), "job-a");
+    const slot = archivePathOf(dir);
+    await mkdir(join(root, "proj", "_archive"), { recursive: true });
+    await symlink(join(root, "gone"), slot, process.platform === "win32" ? "junction" : "file");
+    expect(await exists(slot)).toBe(false); // calibration: `stat`, as the old check did, sees nothing there
+    expect((await withCollision(dir, evaluateEligibility(replay(terminalLog(5)), 1))).eligible).toBe(false);
+    const err = await archiveJob(dir, 1, noop).catch((e) => e);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toContain(`an archive already exists at ${slot}`);
+    expect((await checkLiveJob(dir)).ok).toBe(true);
+    expect((await lstat(slot)).isSymbolicLink()).toBe(true);
+    await rm(slot, { recursive: true, force: true });
+    expect(await archiveJob(dir, 1, noop)).toBe(slot); // the same name, once free, takes the archive
+  });
+
   test("a plan of exactly 1 MiB is archived; one byte more is refused and the job kept, so every archive can be read back", async () => {
     const root = await newRoot();
     const fits = await makeJob(root, terminalLog(5), "job-a");
@@ -1228,12 +1245,13 @@ describe("a job archive refuses to remove stays live and does not stop a batch",
     expect(await exists(archivePathOf(later))).toBe(true);
     expect(logs[0]).toMatch(/^isc: skipping proj\/job-a: .*job-a was not archived: its plan\.md is 1048577 bytes/);
     expect(logs[1]).toBe(`isc: archived ${archivePathOf(later)}`);
-    // A failure that is not such a refusal (here `_archive` is a file, so no archive folder can be made) still stops the pass.
+    // A failure that is not such a refusal still stops the pass. Here `_archive` is a file, so whether an archive is in it
+    // cannot even be told: the pass stops while it selects, before any job is touched.
     const root2 = await newRoot(), first = await makeJob(root2, terminalLog(20), "job-a"), second = await makeJob(root2, terminalLog(10), "job-b");
     await writeFile(join(root2, "proj", "_archive"), "not a folder\n");
     const stopped: string[] = [];
     await initializationArchivePass({ ...DEFAULT_VALUES, root: root2, archive: { enabled: true, minDormantDays: 1 } }, collect(stopped));
-    expect(stopped.some((l) => l.startsWith(`isc: archive pass stopped at ${first}`))).toBe(true);
+    expect(stopped.some((l) => l.startsWith("isc: initialization archive pass failed: could not tell whether anything is at"))).toBe(true);
     expect(stopped.some((l) => l.includes("skipping proj/job-a"))).toBe(false);
     expect((await checkLiveJob(first)).ok && (await checkLiveJob(second)).ok).toBe(true);
   });
