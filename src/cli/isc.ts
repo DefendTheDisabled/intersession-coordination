@@ -10,9 +10,9 @@
  * structured records, and arbitrating who wrote what and when. It does NOT
  * reimplement read, write, or edit; the harness already provides those.
  */
-import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { archiveJob, enumerateArchives, evaluateEligibility, physicalJob, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, stoppedByMove, withCollision } from "../core/archive.js";
+import { archivedMeanwhile, archiveJob, competingRestore, enumerateArchives, evaluateEligibility, physicalJob, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, withCollision } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { entryAt } from "../core/entry.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
@@ -261,6 +261,16 @@ async function liveJob(resolver: Resolver, p: Parsed): Promise<{ addr: JobAddres
 
 /** Whether anything, a dangling link included, is at `path`; a path that could not be examined is an error (entry.ts). */
 const pathExists = entryAt;
+
+/** Where a folder physically is, links followed; null when nothing is there. */
+async function realFolder(path: string): Promise<string | null> {
+  try {
+    return await realpath(path);
+  } catch (err) {
+    if (["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return null;
+    throw fail("INTERNAL", `could not find where ${path} leads: ${(err as Error).message}`, { path });
+  }
+}
 
 const activeOthers = (state: JobState, sessionId: string) =>
   state.participants.filter((x) => x.active && x.sessionId !== sessionId);
@@ -844,28 +854,28 @@ async function cmdReopen(p: Parsed, resolver: Resolver, cfg: ConfigValues): Prom
   admit(reason, cfg.message.maxSubjectChars, "reason");
   const addr = await resolver.job(need(p, "--job"));
   if (addr.project === "global" && QUEUE_ID.test(addr.id)) throw fail("VALIDATION", "queue-family jobs cannot be reopened");
-  // Where the job physically is, found once: the restore's destination, the append and the archive cleanup
-  // all use it, so a root moved meanwhile never makes this reopen append to, or clean up after, another job.
+  // Where the job belongs physically, found once and handed to the restore: the restore, the append and the archive
+  // cleanup all use it, so a root moved meanwhile never makes this reopen restore, append to or clean up after another job.
   const target = await physicalJob(addr.dir);
   let restored: { dest: string; archive: string } | null = null; // what this invocation restored, and from where
-  if (!(await pathExists(target ?? addr.dir))) {
+  if (target === null || !(await entryAt(target))) {
     try {
-      restored = await restoreFrom(addr.dir, warn);
+      restored = await restoreFrom(addr.dir, warn, target ?? undefined);
     } catch (err) {
-      // Only an occupied destination or disappeared archive can be a competing restore/reopen, and only at this
-      // same physical destination; a restore that saw a folder move, or a job now found elsewhere, stops here.
-      const competing = err instanceof IscError && ["VALIDATION", "NOT_FOUND"].includes(err.code) && !stoppedByMove(err)
-        && target !== null && (await physicalJob(addr.dir)) === target && (await checkLiveJob(target)).ok;
+      // Only what a competing restore/reopen leaves, seen by the restore itself (the job already in place, or its archive
+      // already gone) at this same physical destination, lets this reopen go on with the job found there.
+      const competing = competingRestore(err) && target !== null && (await physicalJob(addr.dir)) === target && (await checkLiveJob(target)).ok;
       if (!competing) throw err;
     }
   }
-  const here = restored?.dest ?? target;
+  // The job's own folder, a link at its name followed: the append and cleanup go there, and nowhere it leads later.
+  const here = restored?.dest ?? (target === null ? null : await realFolder(target));
   if (here === null) {
     await liveJob(resolver, p); // reports why there is no job here
     throw fail("NOT_FOUND", `no live job at ${addr.dir}`, { job: addr.canonical });
   }
   const moved = async (): Promise<void> => {
-    const now = await physicalJob(addr.dir);
+    const now = await realFolder(addr.dir);
     if (now !== here) {
       throw fail("VALIDATION", `reopen of ${addr.canonical} stopped: ${addr.dir} now leads to ${now ?? "nothing"}, not to ${here}${restored ? ", where this reopen restored the job" : ""}; nothing was appended${restored ? ` and the archive ${restored.archive} is kept` : ""}`,
         { job: addr.canonical });
@@ -987,7 +997,7 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
       // Treat NOT_FOUND as §10.2's successful skip only when the final archive is
       // actually present. A source that vanished WITHOUT a completed transition is a
       // real failure and must not be reported as a successful skip.
-      if (err instanceof IscError && err.code === "NOT_FOUND" && (await pathExists(archivePathOf(c.dir)))) {
+      if (archivedMeanwhile(err)) {
         warn(`isc: skipping ${c.canonical}: already archived by a concurrent pass`);
         continue;
       }

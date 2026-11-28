@@ -286,10 +286,12 @@ test("a root moved before the restore is no competing restore: nothing is append
   const r = await linkedRoot(), archive = pathToFileURL(join(import.meta.dir, "../../src/core/archive.ts")).href;
   const moved = join(root, "move-before-restore.ts");
   await writeFile(moved, `import * as archive from ${JSON.stringify(archive)}; import {spyOn} from 'bun:test';
-const original=archive.restoreFrom; spyOn(archive,'restoreFrom').mockImplementation(async (dir,warn)=>{ ${r.swap} return original(dir,warn); });
+const original=archive.restoreFrom; spyOn(archive,'restoreFrom').mockImplementation(async (...a)=>{ ${r.swap} return original(...a); });
 await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
   const out = await r.via(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], moved);
-  expect(out.code).toBe(3); expect(out.stdout).toBe("");
+  expect(out.code).toBe(5); expect(out.stdout).toBe("");
+  expect(out.stderr).toContain("restore of");
+  expect(out.stderr).toContain("stopped:");
   expect(await tree(r.other)).toEqual(r.otherBefore);
   expect(await readFile(r.stored)).toEqual(r.archiveBefore);
   expect(await stat(r.job).catch(() => null)).toBeNull();
@@ -299,7 +301,7 @@ await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
   await symlink(join(root, "volume-a"), join(root, "linked-root"), LINK_TYPE);
   const competing = join(root, "competing-restore.ts");
   await writeFile(competing, `import * as archive from ${JSON.stringify(archive)}; import {spyOn} from 'bun:test';
-const original=archive.restoreFrom; spyOn(archive,'restoreFrom').mockImplementation(async (dir,warn)=>{ await original(dir,warn); return original(dir,warn); });
+const original=archive.restoreFrom; spyOn(archive,'restoreFrom').mockImplementation(async (...a)=>{ await original(...a); return original(...a); });
 await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
   const won = await r.via(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], competing);
   expect(won.code).toBe(0); expect(won.stdout).toBe("reopened demo/j at seq 9\n");
@@ -308,6 +310,68 @@ await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
   expect(replay(await readFile(join(r.job, "events.jsonl"))).closed).toBe(false);
   expect(await tree(r.other)).toEqual(r.otherBefore);
   await r.unlinkRoot();
+});
+
+test("a root moved before the restore to a second root holding only an archive: no second restore, append or deletion there", async () => {
+  const r = await linkedRoot(), archive = pathToFileURL(join(import.meta.dir, "../../src/core/archive.ts")).href;
+  // The second root's job is archived too, so neither job is live: only the bound destination tells them apart.
+  await r.unlinkRoot();
+  const { symlink } = await import("node:fs/promises");
+  await symlink(join(root, "volume-b"), join(root, "linked-root"), LINK_TYPE);
+  expect((await r.via(["archive", "--job", "demo/j"])).code).toBe(0);
+  await r.unlinkRoot();
+  await symlink(join(root, "volume-a"), join(root, "linked-root"), LINK_TYPE);
+  const otherArchive = archivePathOf(r.other), otherArchiveBefore = await readFile(otherArchive), secondBefore = await tree(join(root, "volume-b"));
+  const moved = join(root, "move-before-restore-2.ts");
+  await writeFile(moved, `import * as archive from ${JSON.stringify(archive)}; import {spyOn} from 'bun:test';
+const original=archive.restoreFrom; spyOn(archive,'restoreFrom').mockImplementation(async (...a)=>{ ${r.swap} return original(...a); });
+await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
+  const out = await r.via(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], moved);
+  expect(out.code).toBe(5); expect(out.stdout).toBe("");
+  expect(out.stderr).toContain("now leads to");
+  expect(await tree(join(root, "volume-b"))).toEqual(secondBefore); // nothing restored, appended or removed there
+  expect(await readFile(otherArchive)).toEqual(otherArchiveBefore);
+  expect(await readFile(r.stored)).toEqual(r.archiveBefore);
+  expect(await stat(r.job).catch(() => null)).toBeNull();
+  await r.unlinkRoot();
+});
+
+test("a link at the job's own name re-pointed while reopen waits for the lock stops it: the job it now leads to gets nothing", async () => {
+  const { symlink } = await import("node:fs/promises");
+  const first = join(root, "real-a"), second = join(root, "real-b"), named = join(root, "demo", "j");
+  await cp(dir, first, { recursive: true }); await cp(dir, second, { recursive: true });
+  await rm(dir, { recursive: true, force: true });
+  await symlink(first, named, LINK_TYPE);
+  const secondBefore = await tree(second), store = pathToFileURL(join(import.meta.dir, "../../src/core/store.ts")).href;
+  const swap = `{ const fs = await import('node:fs/promises'); await (process.platform === 'win32' ? fs.rmdir : fs.unlink)(${JSON.stringify(named)}); await fs.symlink(${JSON.stringify(second)}, ${JSON.stringify(named)}, ${JSON.stringify(LINK_TYPE)}); }`;
+  const wrapper = join(root, "repoint-leaf.ts");
+  await writeFile(wrapper, `import * as store from ${JSON.stringify(store)}; import {spyOn} from 'bun:test';
+const original=store.withJobLock; spyOn(store,'withJobLock').mockImplementation(async (dir,warn,fn)=>{ ${swap} return original(dir,warn,fn); });
+await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
+  const out = await isc(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], {}, wrapper);
+  expect(out.code).toBe(5); expect(out.stderr).toContain("reopen of demo/j stopped:");
+  expect(await tree(second)).toEqual(secondBefore);
+  expect(replay(await readFile(join(first, "events.jsonl"))).closed).toBe(true);
+  // Calibration: with the link left alone, reopen through it works and reopens the job it leads to.
+  await (process.platform === "win32" ? (await import("node:fs/promises")).rmdir : (await import("node:fs/promises")).unlink)(named);
+  await symlink(first, named, LINK_TYPE);
+  expect((await isc(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"])).code).toBe(0);
+  expect(replay(await readFile(join(first, "events.jsonl"))).closed).toBe(false);
+  await (process.platform === "win32" ? (await import("node:fs/promises")).rmdir : (await import("node:fs/promises")).unlink)(named);
+});
+
+test("a restore that failed its own checks is no competing restore, even with a live copy now in place: nothing is appended and the archive stays", async () => {
+  expect((await isc(["archive", "--job", "demo/j"])).code).toBe(0);
+  const stored = archivePathOf(dir), before = await readFile(stored);
+  const archive = pathToFileURL(join(import.meta.dir, "../../src/core/archive.ts")).href, errors = pathToFileURL(join(import.meta.dir, "../../src/core/errors.ts")).href;
+  const wrapper = join(root, "verification-fails.ts");
+  await writeFile(wrapper, `import * as archive from ${JSON.stringify(archive)}; import { fail } from ${JSON.stringify(errors)}; import {spyOn} from 'bun:test';
+const original=archive.restoreFrom; spyOn(archive,'restoreFrom').mockImplementation(async (...a)=>{ await original(...a); throw fail('VALIDATION', 'simulated: the archive could not be verified'); });
+await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
+  const out = await isc(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], {}, wrapper);
+  expect(out.code).toBe(5); expect(out.stderr).toContain("simulated: the archive could not be verified");
+  expect(replay(await readFile(join(dir, "events.jsonl"))).closed).toBe(true); // the copy in place, not reopened
+  expect(await readFile(stored)).toEqual(before);
 });
 
 test("reopen is refused on an open job and accepted on a closed job", () => {

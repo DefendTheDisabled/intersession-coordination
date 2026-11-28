@@ -78,6 +78,19 @@ const kept = new WeakSet<Error>();
 export const refusedKeptLive = (e: unknown): boolean => e instanceof Error && kept.has(e);
 const keptLive = (job: string, reason: string): IscError => { const e = fail("VALIDATION", `${job} was not archived: ${reason}; the job is kept live`, { job }); kept.add(e); return e; };
 
+/**
+ * Outcomes a competing transition of the same job leaves, and nothing else: another restore put the job in place or
+ * took the archive away first, or another archiver published this job's archive and removed it. Each is marked only
+ * where it was seen, at the folders this transition bound; a listing that failed, an archive that could not be read or
+ * a folder that moved is never one of them.
+ */
+const raced = new WeakSet<Error>();
+/** A restore that found the job already restored, or its archive already gone, where it was restoring. */
+export const competingRestore = (e: unknown): boolean => e instanceof Error && raced.has(e);
+const archived = new WeakSet<Error>();
+/** An archive that found the job gone and its archive in place where it was archiving. */
+export const archivedMeanwhile = (e: unknown): boolean => e instanceof Error && archived.has(e);
+
 /** The largest log and plan an archived job may hold and still be read back with `isc view --archive`. */
 const LOG_BYTES = 64 * 1024 * 1024, PLAN_BYTES = 1024 * 1024;
 
@@ -592,6 +605,18 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   // Everything below works on the one physical location found now, never on `jobDir` again.
   const here = await physicalJob(jobDir);
   if (!here) throw fail("NOT_FOUND", `no live job at ${jobDir}`, { job: jobDir });
+  const slot = { path: archivePathOf(here) }; // the final archive's name, physical once `_archive` is bound
+  try {
+    return await transition(jobDir, here, slot, minDormantDays, warn);
+  } catch (err) {
+    // Gone here, with its archive here: another archiver completed this job's transition first.
+    if (err instanceof Error && (err as IscError).code === "NOT_FOUND"
+      && !(await entryAt(here).catch(() => true)) && (await entryAt(slot.path).catch(() => false))) archived.add(err);
+    throw err;
+  }
+}
+
+async function transition(jobDir: string, here: string, slot: { path: string }, minDormantDays: number, warn: Warn): Promise<string> {
   const live = await checkLiveJob(here);
   if (!live.ok) {
     // A concurrent archiver that already completed leaves no directory at all. §6.5 maps
@@ -637,6 +662,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   const folders: Bound[] = [{ what: "the job's project folder", named: dirname(jobDir), physical: dirname(here) }, archiveFolder];
   const archiveDir = archiveFolder.physical;
   const finalPath = join(archiveDir, `${basename(here)}.tar.gz`);
+  slot.path = finalPath;
   if (await pathExists(finalPath)) {
     throw fail("VALIDATION", `an archive already exists at ${finalPath}; ISC never overwrites it`, { archive: finalPath });
   }
@@ -781,24 +807,39 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
   return (await restoreFrom(jobDir, warn)).dest;
 }
 
+/** A restore stopped because a folder it bound now leads elsewhere. */
+function movedStop(jobDir: string, why: string, detail: Record<string, unknown>): IscError {
+  const stop = fail("VALIDATION", `restore of ${jobDir} stopped: ${why}. The archive is retained and nothing was restored.`, detail);
+  movedStops.add(stop);
+  return stop;
+}
+
 /**
  * `restoreJob`, also reporting the archive it restored from. The job's project folder and
  * `_archive` are each resolved once, and only where they led then is used: the archive read,
  * the staging folder and the destination. A folder moved before the restored job is put in
- * place stops the restore, the archive kept and nothing restored.
+ * place stops the restore, the archive kept and nothing restored. A caller that already found where
+ * the job belongs passes that as `expected`, so a folder moved before this restore starts stops it too.
  */
-export async function restoreFrom(jobDir: string, warn: Warn): Promise<{ dest: string; archive: string }> {
+export async function restoreFrom(jobDir: string, warn: Warn, expected?: string): Promise<{ dest: string; archive: string }> {
   const id = basename(jobDir);
   const named = archivePathOf(jobDir);
   const missing = () => fail("NOT_FOUND", `no archive at ${named}`, { archive: named });
   const project = await bound("the job's project folder", dirname(jobDir));
   if (!project) throw missing();
+  if (expected !== undefined && join(project.physical, id) !== expected) {
+    throw movedStop(jobDir, `${dirname(jobDir)} now leads to ${project.physical}, not to ${dirname(expected)} where it was checked`, { job: jobDir });
+  }
   const archiveFolder = await bound("the archive folder", join(project.physical, "_archive"));
   if (!archiveFolder) throw missing();
   const namespace = project.physical;
   const archivePath = join(archiveFolder.physical, `${id}.tar.gz`);
 
-  if (!(await pathExists(archivePath))) throw missing();
+  if (!(await pathExists(archivePath))) {
+    const gone = missing();
+    raced.add(gone); // seen gone where this restore bound it: another restore may have taken it
+    throw gone;
+  }
 
   // --- 1. Verify the archive and prove the member tree safe BEFORE extraction ---
   const listed = await listArchive(archivePath);
@@ -822,8 +863,11 @@ export async function restoreFrom(jobDir: string, warn: Warn): Promise<{ dest: s
 
   // --- 2. Refuse an existing destination; name crashed restores' leftovers ---
   const dest = join(namespace, id);
-  const occupied = () =>
-    fail("VALIDATION", `the live destination ${dest} already exists; restore never overwrites or merges a live job`, { job: dest });
+  const occupied = () => {
+    const e = fail("VALIDATION", `the live destination ${dest} already exists; restore never overwrites or merges a live job`, { job: dest });
+    raced.add(e); // seen present where this restore bound it: another restore may have put the job there
+    return e;
+  };
   if (await destinationPresent(dest)) throw occupied();
   await reportOtherRestores(namespace, id, warn);
 
@@ -864,11 +908,7 @@ export async function restoreFrom(jobDir: string, warn: Warn): Promise<{ dest: s
     // On POSIX the rename can replace an empty directory created after the check; nothing
     // in it is lost, and no partial job is visible either way.
     const away = await moved(folders);
-    if (away) {
-      const stop = fail("VALIDATION", `restore of ${jobDir} stopped: ${away}. The archive is retained and nothing was restored.`, { archive: archivePath, job: dest });
-      movedStops.add(stop);
-      throw stop;
-    }
+    if (away) throw movedStop(jobDir, away, { archive: archivePath, job: dest });
     if (await destinationPresent(dest)) throw occupied();
     try {
       await rename(staged, dest);

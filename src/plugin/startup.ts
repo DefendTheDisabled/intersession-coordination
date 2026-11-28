@@ -1,15 +1,11 @@
 /** Shared configuration startup and initialization archive pass. */
-import { access, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { archiveJob, evaluateEligibility, refusedKeptLive, withCollision } from "../core/archive.js";
+import { archivedMeanwhile, archiveJob, evaluateEligibility, refusedKeptLive, withCollision } from "../core/archive.js";
 import { configPath, type IscConfig, loadConfig, renderConfigFile } from "../core/config.js";
-import { IscError } from "../core/errors.js";
+import { entryAt } from "../core/entry.js";
 import { tsToInstant } from "../core/model.js";
-import { archivePathOf, checkLiveJob, deriveGitRoots, enumerateJobDirs } from "../core/paths.js";
-
-const exists = async (p: string): Promise<boolean> => {
-  try { await access(p); return true; } catch { return false; }
-};
+import { checkLiveJob, deriveGitRoots, enumerateJobDirs } from "../core/paths.js";
 
 export async function resolveConfig(directory: string, log: (m: string) => void): Promise<IscConfig | null> {
   let cfg: IscConfig | null = null;
@@ -37,11 +33,8 @@ export async function resolveConfig(directory: string, log: (m: string) => void)
 /** One root-wide automatic pass per plugin-service initialization (§10.4). */
 export async function initializationArchivePass(cfg: IscConfig, log: (m: string) => void): Promise<void> {
   try {
-    await access(cfg.root);
-  } catch {
-    return; // an absent root is an empty successful no-op that creates nothing
-  }
-  try {
+    // An absent root is an empty successful no-op that creates nothing; one that cannot be examined is reported below.
+    if (!(await entryAt(cfg.root))) return;
     // §10.4: "The factory uses exactly the CLI transition and batch-failure rules."
     // That includes selecting the whole finite batch FIRST and processing it oldest
     // activity first, then canonical address — not raw enumeration order.
@@ -71,7 +64,7 @@ export async function initializationArchivePass(cfg: IscConfig, log: (m: string)
         // observes the job is no longer live and skips it as a SUCCESSFUL no-op
         // (§10.2) — confirmed by the final archive actually being present. Any other
         // failure aborts the batch without disturbing the host.
-        if (err instanceof IscError && err.code === "NOT_FOUND" && (await exists(archivePathOf(c.dir)))) {
+        if (archivedMeanwhile(err)) {
           log(`isc: skipping ${c.canonical}: already archived by a concurrent pass`);
           continue;
         }

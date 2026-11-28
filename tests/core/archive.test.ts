@@ -2,13 +2,14 @@
  * Archive and restore — specification §10.1–§10.4. Covers AC16, AC17, and §10.2's
  * conservative-failure, high-water and concurrency rules.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { execFile, spawn } from "node:child_process";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import * as archiveModule from "../../src/core/archive.js";
 import { archiveJob, evaluateEligibility, plainTree, publishExclusive, readArchive, removeVerifiedTree, restoreJob, withCollision } from "../../src/core/archive.js";
 import { DEFAULT_VALUES } from "../../src/core/config.js";
 import { IscError } from "../../src/core/errors.js";
@@ -1319,6 +1320,28 @@ describe("a job archive refuses to remove stays live and does not stop a batch",
 });
 
 describe("initialization archive selection (§10.4)", () => {
+  test("a job another pass archived first is skipped only on what this transition saw: the job gone and its archive in place where it was archiving", async () => {
+    const original = archiveModule.archiveJob;
+    const pass = async (fake: (...a: Parameters<typeof original>) => Promise<string>) => {
+      const root = await newRoot(), dir = await makeJob(root, terminalLog(20), "job-a"), logs: string[] = [];
+      const spy = spyOn(archiveModule, "archiveJob").mockImplementation(fake);
+      try { await initializationArchivePass({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays: 1 } }, collect(logs)); }
+      finally { spy.mockRestore(); }
+      return { dir, logs };
+    };
+    // A real competitor: another pass archives the job just before this one, which then finds it gone and archived.
+    const real = await pass(async (...a) => { await original(...a); return original(...a); });
+    expect(real.logs).toEqual(["isc: skipping proj/job-a: already archived by a concurrent pass"]);
+    // A NOT_FOUND this transition did not classify, with an archive merely found by the job's name, is no such skip.
+    const unseen = await pass(async (dir) => {
+      await mkdir(join(dir, "..", "_archive"), { recursive: true });
+      await writeFile(archivePathOf(dir), "not this job's archive");
+      throw new IscError("NOT_FOUND", "simulated: the job could not be found");
+    });
+    expect(unseen.logs).toEqual([`isc: archive pass stopped at ${unseen.dir}: simulated: the job could not be found`]);
+    expect((await checkLiveJob(unseen.dir)).ok).toBe(true);
+  });
+
   test("startup skips a retained final archive and archives a later eligible job", async () => {
     const root = await newRoot();
     const collision = await makeJob(root, terminalLog(20), "job-a");
