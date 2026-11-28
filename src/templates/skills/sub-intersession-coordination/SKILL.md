@@ -13,7 +13,7 @@ ISC carries operational traffic between peer sessions: status, blockers, request
 
 ## Workflow
 
-**Invoke** as `bun --no-env-file "$ISC_CLI" <command>` — quoted, since the path may contain spaces, and with `--no-env-file`, so Bun does not load the current folder's `.env` files into ISC; written `isc <command>` below. Agent shells get `ISC_ROOT`, `ISC_CLI` and `ISC_HOST_PID` (the host process ID); the CLI takes your session from `OPENCODE_SESSION_ID`. In PowerShell, use `"$env:ISC_CLI"`. Without `ISC_CLI`, run `bun --no-env-file <ISC-package-root>/src/cli/isc.ts <command>`.
+**Invoke** as `bun --no-env-file "$ISC_CLI" <command>` — quoted, since the path may contain spaces, and with `--no-env-file`, so Bun does not load the current folder's `.env` files into ISC; written `isc <command>` below. Agent shells get `ISC_ROOT`, `ISC_CLI` and `ISC_HOST_PID` (the host process ID); the CLI takes your session from `OPENCODE_SESSION_ID`. In PowerShell, use `"$env:ISC_CLI"`. Without `ISC_CLI`, run `bun --no-env-file "<ISC-package-root>/src/cli/isc.ts" <command>`.
 
 `init`, `join`, `hold` and `reopen` require your full ISC UUID: `--uuid <agent>@<originating-project>:<session-id>`, the project you come from, not necessarily the job's. Your session ID is `OPENCODE_SESSION_ID` in your agent shell. After you join, other commands that need your identity take it from the shell environment; where it is missing, pass `--uuid <full-uuid-or-session-id>`.
 
@@ -96,7 +96,7 @@ A subagent needing its director's decision returns or checkpoints through its Ta
 
 ## Waiting for the whole machine
 
-Queue only work that needs the machine to itself: GPU work (`gpu`), timing measurements (`timing`), work whose load is mainly disk input and output, such as a disk benchmark (`disk`), and tests with recorded false failures under load (`load`: cite that evidence in the purpose). Everything else runs without a claim, including suites, typecheck, installs and copies of any size: CPU contention only slows work that isn't latency-sensitive. The exception is tight memory, below.
+Queue only work that needs the machine to itself: GPU work (`gpu`), timing measurements (`timing`), disk work whose result other disk load would spoil, such as a disk benchmark (`disk`), and tests with recorded false failures under load (`load`: cite that evidence in the purpose). Everything else runs without a claim, including suites, typecheck, installs and copies of any size: CPU contention only slows work that isn't latency-sensitive. The exception is tight memory, below.
 
 Before starting a run, check that the machine has room for it, in proportion to its size and what else is running. On Windows, compare expected peak commit (private bytes summed over its processes, not working set or Task Manager's default Memory column) with the current commit headroom. On Linux, compare expected peak memory demand with available RAM, usable swap and any container or VM limits; virtual-memory overcommit is not guaranteed capacity. Estimate an unfamiliar run from a comparable one, or try a smaller run first. If it fits with a sensible margin, run it. If not, first change what has to change: wait for a heavy run to finish, ask its owner, retire helper servers you no longer need as `/sub-instance-interlink` permits where it is installed, or tell the user. When memory is tight enough that heavy runs could collide, they take turns by holding `memory` claims; a grant reserves no memory, so recheck the fit before you start.
 

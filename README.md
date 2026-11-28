@@ -692,7 +692,7 @@ once no claims are open and no leftover-load warning is pending
 
 In an agent's shell inside acf-opencode, where the plugin has set `ISC_CLI`, run
 `bun --no-env-file "$ISC_CLI" --help` (in PowerShell, `bun --no-env-file "$env:ISC_CLI" --help`).
-Elsewhere, use `bun --no-env-file /absolute/path/intersession-coordination/src/cli/isc.ts --help`.
+Elsewhere, use `bun --no-env-file "/absolute/path/intersession-coordination/src/cli/isc.ts" --help`.
 `--no-env-file` keeps Bun from loading the current folder's `.env` files, whose values could
 otherwise change ISC's root, configuration or identity. The skill and examples use **`isc` as
 shorthand for this invocation**; installation does not create a global binary.
