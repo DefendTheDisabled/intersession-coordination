@@ -12,7 +12,7 @@
  */
 import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { archiveJob, enumerateArchives, evaluateEligibility, readArchive, refusedKeptLive, removeStaleArchive, restoreJob, withCollision } from "../core/archive.js";
+import { archiveJob, enumerateArchives, evaluateEligibility, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, withCollision } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
@@ -838,11 +838,10 @@ async function cmdReopen(p: Parsed, resolver: Resolver, cfg: ConfigValues): Prom
   admit(reason, cfg.message.maxSubjectChars, "reason");
   const addr = await resolver.job(need(p, "--job"));
   if (addr.project === "global" && QUEUE_ID.test(addr.id)) throw fail("VALIDATION", "queue-family jobs cannot be reopened");
-  let restored = false;
+  let restored: string | null = null; // the archive this invocation restored from
   if (!(await pathExists(addr.dir))) {
     try {
-      await restoreJob(addr.dir, warn);
-      restored = true;
+      restored = (await restoreFrom(addr.dir, warn)).archive;
     } catch (err) {
       // Only an occupied destination or disappeared archive can be a competing restore/reopen.
       if (!(err instanceof IscError) || !["VALIDATION", "NOT_FOUND"].includes(err.code) || !(await checkLiveJob(addr.dir)).ok) throw err;
@@ -856,7 +855,7 @@ async function cmdReopen(p: Parsed, resolver: Resolver, cfg: ConfigValues): Prom
     if (!job.state.bySession.get(sessionOf(by))?.active) makers.push((seq) => ({ seq, kind: "join", ts: nowTs(), by, groups: ["main"], start_at: seq }));
     const [res] = await job.append(...makers);
     // An existing live copy can be an incomplete archive-removal failure, not a full restore.
-    if (restored) await removeStaleArchive(addr.dir, warn);
+    if (restored) await removeStaleArchive(restored, warn);
     else if (await pathExists(archivePathOf(addr.dir))) warn(`isc: retained existing archive ${archivePathOf(addr.dir)}; this invocation did not establish a complete restore; archive refuses overwrite and automatic batches skip this job while the final archive remains; investigate the retained copies before cleanup`);
     emit(`reopened ${addr.canonical} at seq ${res!.seq}`);
   });

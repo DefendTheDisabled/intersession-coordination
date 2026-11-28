@@ -5,10 +5,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFile, spawn } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { archiveJob, evaluateEligibility, plainTree, removeVerifiedTree, restoreJob, withCollision } from "../../src/core/archive.js";
+import { archiveJob, evaluateEligibility, plainTree, readArchive, removeVerifiedTree, restoreJob, withCollision } from "../../src/core/archive.js";
 import { DEFAULT_VALUES } from "../../src/core/config.js";
 import { IscError } from "../../src/core/errors.js";
 import { commitBoundary, initJobRepo } from "../../src/core/git.js";
@@ -804,7 +805,19 @@ describe("archive proves its copy before removing the job", () => {
     expect(await exists(join(root, "real", "_archive", "job-a.tar.gz"))).toBe(true);
   });
 
-  test("a root link re-pointed while an archive runs leads only later commands elsewhere: the archive finishes where it began, and the new target's job, lock and archive folder stay as they were", async () => {
+  const unlinkFolder = (path: string) => (process.platform === "win32" ? rmdir(path) : unlink(path));
+  /** The staging folder of an archive of job-a that has started writing in `archiveDir`, once it has. */
+  const compressing = async (archiveDir: string): Promise<string> => {
+    for (let i = 0; i < 2000; i++) {
+      for (const name of await readdir(archiveDir).catch(() => [] as string[])) {
+        if (name.startsWith(".job-a.isc-tmp-archive-") && ((await stat(join(archiveDir, name, "job-a.tar.gz")).catch(() => null))?.size ?? 0) > 0) return name;
+      }
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    throw new Error(`no archive of job-a started in ${archiveDir}`);
+  };
+
+  test("a root re-pointed while an archive runs stops it before publishing: the job stays where it was, and the new target's job, lock and archive folder stay as they were", async () => {
     const root = await newRoot(), first = join(root, "volume-a"), second = join(root, "volume-b");
     const dir = await makeJob(first, terminalLog(5));
     // The copy a move to another volume leaves at the new target, its lock held by a live process.
@@ -815,29 +828,93 @@ describe("archive proves its copy before removing the job", () => {
     await linkFolder(first, link);
     // The job's own lock, held so the archive waits at its recheck, after its first walk and compression.
     await writeFile(join(dir, ".lock"), `${process.pid}\n`);
-    const running = archiveJob(join(link, "proj", "job-a"), 1, noop);
-    const archiveDir = join(first, "proj", "_archive");
-    const compressed = async () => {
-      for (const name of await readdir(archiveDir).catch(() => [] as string[])) {
-        if (name.startsWith(".job-a.isc-tmp-archive-") && ((await stat(join(archiveDir, name, "job-a.tar.gz")).catch(() => null))?.size ?? 0) > 0) return true;
-      }
-      return false;
-    };
-    for (let i = 0; i < 1000 && !(await compressed()); i++) await new Promise((r) => setTimeout(r, 2));
-    expect(await compressed()).toBe(true);
+    const running = archiveJob(join(link, "proj", "job-a"), 1, noop).catch((e) => e);
+    await compressing(join(first, "proj", "_archive"));
     // The root re-pointed to the other volume, then the job's lock let go.
-    await (process.platform === "win32" ? rmdir(link) : unlink(link));
+    await unlinkFolder(link);
     await linkFolder(second, link);
     await rm(join(dir, ".lock"));
-    expect(await running).toBe(join(await realpath(join(first, "proj")), "_archive", "job-a.tar.gz"));
-    expect(await exists(dir)).toBe(false);
+    const err = await running;
+    expect(err).toBeInstanceOf(IscError);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toContain("was not archived: the job's project folder");
+    expect((err as IscError).message).toContain(`now leads to ${await realpath(join(second, "proj"))}`);
+    expect((err as IscError).message).toContain("nothing was published; the job is kept live");
+    expect((await checkLiveJob(dir)).ok).toBe(true); // the job is where it was
+    expect(await readdir(join(first, "proj", "_archive"))).toEqual([]); // no archive, and no staging left
     expect(await readFile(join(copy, "events.jsonl"), "utf8")).toBe(copyLog);
     expect(await readFile(join(copy, "plan.md"), "utf8")).toBe("# plan\n");
     expect(await readFile(join(copy, ".lock"), "utf8")).toBe(`${process.pid}\n`);
     expect((await stat(join(copy, ".lock"))).mtimeMs).toBe(copyLock.mtimeMs);
     expect(await exists(join(second, "proj", "_archive"))).toBe(false);
-    await (process.platform === "win32" ? rmdir(link) : unlink(link)); // before cleanup, so it cannot follow the link
+    await unlinkFolder(link); // before cleanup, so it cannot follow the link
   });
+
+  test("an _archive moved to another volume after its copy was checked publishes nothing there or here, the job kept; a linked _archive that stays put is used", async () => {
+    const root = await newRoot(), store = join(root, "archive-a"), other = join(root, "archive-b");
+    await mkdir(store); await mkdir(other);
+    // Calibration: an _archive folder that leads to another volume, and stays there, is used where it leads.
+    const kept = await makeJob(root, terminalLog(5), "job-b");
+    await linkFolder(store, join(root, "proj", "_archive"));
+    expect(await archiveJob(kept, 1, noop)).toBe(join(await realpath(store), "job-b.tar.gz"));
+    expect(await exists(kept)).toBe(false);
+    expect((await readArchive(kept)).state.closed).toBe(true);
+
+    const log = terminalLog(5), dir = await makeJob(root, log);
+    await writeFile(join(dir, ".lock"), `${process.pid}\n`); // the archive waits here, its copy already checked
+    const running = archiveJob(dir, 1, noop).catch((e) => e);
+    const name = await compressing(store);
+    // The archive volume copied while that copy was written, so the new place holds only its first bytes; then _archive moved there.
+    await mkdir(join(other, name));
+    await writeFile(join(other, name, "job-a.tar.gz"), (await readFile(join(store, name, "job-a.tar.gz"))).subarray(0, 16));
+    await unlinkFolder(join(root, "proj", "_archive"));
+    await linkFolder(other, join(root, "proj", "_archive"));
+    await rm(join(dir, ".lock"));
+    const err = await running;
+    expect(err).toBeInstanceOf(IscError);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toContain(`the archive folder ${join(await realpath(join(root, "proj")), "_archive")} now leads to ${await realpath(other)}`);
+    expect((await checkLiveJob(dir)).ok).toBe(true);
+    expect(await readFile(join(dir, "events.jsonl"), "utf8")).toBe(log);
+    expect(await exists(join(other, "job-a.tar.gz"))).toBe(false); // the partial copy was not published
+    expect((await stat(join(other, name, "job-a.tar.gz"))).size).toBe(16); // and was left alone
+    expect(await exists(join(store, "job-a.tar.gz"))).toBe(false);
+    expect((await readdir(store)).filter((n) => n.startsWith(".job-a."))).toEqual([]); // the checked copy was discarded
+    await unlinkFolder(join(root, "proj", "_archive"));
+  });
+
+  test("a restore whose project folder is re-pointed while it extracts puts nothing in place, the archive kept; restored where the folder stays, the job is back", async () => {
+    const root = await newRoot(), first = join(root, "volume-a"), second = join(root, "volume-b");
+    const dir = await makeJob(first, terminalLog(5));
+    await writeFile(join(dir, "bulk.bin"), randomBytes(40 * 1024 * 1024)); // extraction takes long enough to move the root during it
+    const link = join(root, "root");
+    await linkFolder(first, link);
+    const viaLink = join(link, "proj", "job-a");
+    const archive = await archiveJob(viaLink, 1, noop);
+    expect(archive).toBe(join(await realpath(join(first, "proj")), "_archive", "job-a.tar.gz"));
+    await mkdir(join(second, "proj"), { recursive: true });
+    const running = restoreJob(viaLink, noop).catch((e) => e);
+    const project = join(first, "proj");
+    for (let i = 0; i < 20000 && !(await readdir(project)).some((n) => n.startsWith(".job-a.isc-tmp-restore-")); i++) await new Promise((r) => setTimeout(r, 1));
+    expect((await readdir(project)).some((n) => n.startsWith(".job-a.isc-tmp-restore-"))).toBe(true);
+    await unlinkFolder(link);
+    await linkFolder(second, link);
+    const err = await running;
+    expect(err).toBeInstanceOf(IscError);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toContain(`restore of ${viaLink} stopped: the job's project folder`);
+    expect((err as IscError).message).toContain("The archive is retained and nothing was restored.");
+    expect(await exists(archive)).toBe(true);
+    expect(await readdir(project)).toEqual(["_archive"]); // no job, and no staging left
+    expect(await readdir(join(second, "proj"))).toEqual([]);
+    // The root put back and left there: the same restore puts the job in place, where it was archived from.
+    await unlinkFolder(link);
+    await linkFolder(first, link);
+    expect(await restoreJob(viaLink, noop)).toBe(join(await realpath(project), "job-a"));
+    expect((await checkLiveJob(dir)).ok).toBe(true);
+    expect(await exists(archive)).toBe(true);
+    await unlinkFolder(link);
+  }, 60_000);
 
   test("an empty linked folder inside the job is refused too, not stored as an ordinary folder", async () => {
     const root = await newRoot(), dir = await makeJob(root, terminalLog(5)), outside = join(root, "outside");

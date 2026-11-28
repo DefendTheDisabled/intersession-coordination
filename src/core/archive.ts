@@ -460,9 +460,11 @@ async function inspectArchive(archive: string, id: string): Promise<{ state: Job
   return { state, plan, planFileTime };
 }
 
-/** Reopen only: call under the append lock, after the live reopen has been fsynced. */
-export async function removeStaleArchive(jobDir: string, warn: Warn): Promise<void> {
-  const archive = archivePathOf(jobDir);
+/**
+ * Reopen only: call under the append lock, after the live reopen has been fsynced, with the
+ * archive `restoreFrom` restored from, where it was found then.
+ */
+export async function removeStaleArchive(archive: string, warn: Warn): Promise<void> {
   try { await rm(archive, { force: true }); }
   catch (err) { warn(`isc: could not remove stale archive ${archive}: ${(err as Error).message}; archive refuses overwrite and automatic batches skip this job while the final archive remains; investigate the retained copies before cleanup`); }
 }
@@ -498,8 +500,8 @@ export async function enumerateArchives(root: string, warn: Warn): Promise<{ dir
  * Where a job physically is, resolved once: the real path of its project folder, wherever
  * links above it lead, with the job's own name there; null when that folder does not exist.
  * An archive works only there from then on, so a link above the job that is re-pointed
- * while it runs (a root moved to another volume, say) leads later commands elsewhere, never
- * this archive's lock, rechecks, publication or removal.
+ * while it runs (a root moved to another volume, say) never redirects this archive's lock,
+ * rechecks, publication or removal; seeing the move before publishing, it stops (`Bound`).
  */
 export async function physicalJob(jobDir: string): Promise<string | null> {
   try { return join(await realpath(dirname(jobDir)), basename(jobDir)); }
@@ -510,8 +512,36 @@ export async function physicalJob(jobDir: string): Promise<string | null> {
 }
 
 /**
- * The full §10.2 ordered transition. Returns the absolute final archive path, in the
- * job's physical project folder.
+ * A folder an archive or a restore works in: the path it was reached by, and where that led
+ * when it was checked. The operation uses only `physical` from then on, and looks again before
+ * each effect: a folder moved meanwhile (a root, a project folder or `_archive` re-pointed to
+ * another volume, say) stops it with the source and any archive kept, rather than publishing
+ * or removing what the move left in the old place.
+ */
+interface Bound { what: string; named: string; physical: string }
+
+async function bound(what: string, named: string): Promise<Bound | null> {
+  try { return { what, named, physical: await realpath(named) }; }
+  catch (err) {
+    if (["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return null;
+    throw internal(`locating ${what} ${named}`, err);
+  }
+}
+
+/** How a bound folder no longer leads where it did when checked, or null when none has moved. */
+async function moved(folders: readonly Bound[]): Promise<string | null> {
+  for (const f of folders) {
+    let now: string;
+    try { now = await realpath(f.named); }
+    catch (err) { return `${f.what} ${f.named} could no longer be found (${(err as Error).message})`; }
+    if (now !== f.physical) return `${f.what} ${f.named} now leads to ${now}, not to ${f.physical} where it was checked`;
+  }
+  return null;
+}
+
+/**
+ * The full §10.2 ordered transition. Returns the absolute final archive path, where it was
+ * written: in the job's physical project folder's `_archive`, wherever that leads.
  *
  * Every numbered step below is a real gate, and the order is normative: verify before
  * serializing so a corrupt archive never reaches the lock; serialize before publishing
@@ -537,9 +567,9 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
     throw fail("VALIDATION", `${jobDir} is not eligible for archival: ${eligible.reason}`, { job: jobDir });
   }
 
-  const finalPath = archivePathOf(here);
-  if (await pathExists(finalPath)) {
-    throw fail("VALIDATION", `an archive already exists at ${finalPath}; ISC never overwrites it`, { archive: finalPath });
+  const existing = archivePathOf(here);
+  if (await pathExists(existing)) {
+    throw fail("VALIDATION", `an archive already exists at ${existing}; ISC never overwrites it`, { archive: existing });
   }
   // A job archived beyond these sizes could be restored but no longer read with `isc view --archive`.
   // An early answer: the archive's own declared sizes are checked again below.
@@ -554,11 +584,20 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   if ("refused" in tree) throw keptLive(jobDir, tree.refused);
 
   // --- 2. Compress and capture ---------------------------------------------
-  const archiveDir = archiveDirOf(here);
+  const namedArchiveDir = archiveDirOf(here);
   try {
-    await mkdir(archiveDir, { recursive: true, mode: DIR_MODE });
+    await mkdir(namedArchiveDir, { recursive: true, mode: DIR_MODE });
   } catch (err) {
-    throw internal(`creating the archive directory ${archiveDir}`, err);
+    throw internal(`creating the archive directory ${namedArchiveDir}`, err);
+  }
+  // `_archive` may lead to another volume; from here on it is used only where it leads now.
+  const archiveFolder = await bound("the archive folder", namedArchiveDir);
+  if (!archiveFolder) throw fail("INTERNAL", `the archive directory ${namedArchiveDir} could not be found after it was created`, { archive: namedArchiveDir });
+  const folders: Bound[] = [{ what: "the job's project folder", named: dirname(jobDir), physical: dirname(here) }, archiveFolder];
+  const archiveDir = archiveFolder.physical;
+  const finalPath = join(archiveDir, `${basename(here)}.tar.gz`);
+  if (await pathExists(finalPath)) {
+    throw fail("VALIDATION", `an archive already exists at ${finalPath}; ISC never overwrites it`, { archive: finalPath });
   }
 
   // Captured immediately BEFORE compression and compared for EXACT equality under the
@@ -574,6 +613,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   } catch (err) {
     throw internal(`creating the archive's staging folder ${staging}`, err);
   }
+  folders.push({ what: "the archive's staging folder", named: staging, physical: staging });
   const temp = join(staging, `${id}.tar.gz`);
   const made = await tar(["-czf", temp, "-C", tree.namespace, ...excludes(id), id]);
   if (made.missing) throw fail("INTERNAL", `the tar executable ${TAR} was not found`, { tar: TAR });
@@ -638,6 +678,9 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
       if ("refused" in now) throw keptLive(jobDir, now.refused);
       const changed = treeChanged(tree.entries, now.entries);
       if (changed) throw keptLive(jobDir, changed);
+      // Only the file checked above is published, and only where it was checked.
+      const away = await moved(folders);
+      if (away) throw keptLive(jobDir, `${away}; nothing was published`);
 
       // --- 5. Publish, then remove ----------------------------------------
       // The absence of `finalPath` was just confirmed under the lock that serializes
@@ -649,6 +692,11 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
         throw internal(`publishing the archive to ${finalPath}`, err);
       }
       await rmdir(staging).catch(() => warn(`isc: could not remove the archive's staging folder ${staging}; remove it by hand`));
+      const awayNow = await moved(folders.slice(0, 2));
+      if (awayNow) {
+        throw fail("INTERNAL", `the archive was published to ${finalPath}, but ${awayNow} before the live job ${here} was removed; the archive and the job both remain`,
+          { archive: finalPath, job: here });
+      }
 
       // Contents go before .lock: a late writer cannot repair/append a vanished log. A late or
       // changed entry stops removal there, so what the archive does not hold is never deleted.
@@ -688,13 +736,27 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
  * and owns its narrowly authorized stale-archive cleanup after log fsync.
  */
 export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
-  const id = basename(jobDir);
-  const namespace = dirname(jobDir);
-  const archivePath = archivePathOf(jobDir);
+  return (await restoreFrom(jobDir, warn)).dest;
+}
 
-  if (!(await pathExists(archivePath))) {
-    throw fail("NOT_FOUND", `no archive at ${archivePath}`, { archive: archivePath });
-  }
+/**
+ * `restoreJob`, also reporting the archive it restored from. The job's project folder and
+ * `_archive` are each resolved once, and only where they led then is used: the archive read,
+ * the staging folder and the destination. A folder moved before the restored job is put in
+ * place stops the restore, the archive kept and nothing restored.
+ */
+export async function restoreFrom(jobDir: string, warn: Warn): Promise<{ dest: string; archive: string }> {
+  const id = basename(jobDir);
+  const named = archivePathOf(jobDir);
+  const missing = () => fail("NOT_FOUND", `no archive at ${named}`, { archive: named });
+  const project = await bound("the job's project folder", dirname(jobDir));
+  if (!project) throw missing();
+  const archiveFolder = await bound("the archive folder", join(project.physical, "_archive"));
+  if (!archiveFolder) throw missing();
+  const namespace = project.physical;
+  const archivePath = join(archiveFolder.physical, `${id}.tar.gz`);
+
+  if (!(await pathExists(archivePath))) throw missing();
 
   // --- 1. Verify the archive and prove the member tree safe BEFORE extraction ---
   const listed = await listArchive(archivePath);
@@ -735,6 +797,7 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
   } catch (err) {
     throw internal(`creating the restore temporary ${temp}`, err);
   }
+  const folders: Bound[] = [project, archiveFolder, { what: "the restore's staging folder", named: temp, physical: temp }];
   const staged = join(temp, id);
   try {
     const out = await tar(["-xzf", archivePath, "-C", temp]);
@@ -758,6 +821,10 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
     // directory rename refuses on every supported OS; the loser reports it as occupied.
     // On POSIX the rename can replace an empty directory created after the check; nothing
     // in it is lost, and no partial job is visible either way.
+    const away = await moved(folders);
+    if (away) {
+      throw fail("VALIDATION", `restore of ${jobDir} stopped: ${away}. The archive is retained and nothing was restored.`, { archive: archivePath, job: dest });
+    }
     if (await destinationPresent(dest)) throw occupied();
     try {
       await rename(staged, dest);
@@ -773,7 +840,7 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
   }
 
   // --- 6. Retain the archive -------------------------------------------------
-  return dest;
+  return { dest, archive: archivePath };
 }
 
 /**

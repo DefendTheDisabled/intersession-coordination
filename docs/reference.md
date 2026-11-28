@@ -603,14 +603,17 @@ permissions are left as they are. An interrupted archive can leave that folder b
 read and blocks nothing; remove it once no `isc archive` and no automatic archiving of that job is
 running. ISC runs
 `tar` without the `TAR_OPTIONS`, `TAR_READER_OPTIONS` and `TAR_WRITER_OPTIONS` variables of your
-environment, which would otherwise change what it archives. An archive finds the job's physical
-folder once, when it starts, following any link or junction above the job then, and from then on its
-compression, lock, checks, publication and removal all use that folder; the archive it reports is in
-that folder's project. A link re-pointed while an archive runs, as when a root is moved to another
-volume, therefore leads only later commands to the new place: that archive finishes, or keeps the
-job, where it began, and touches nothing at the new target. Move a root, or re-point its link, only
-while no acf-opencode service and no ISC command uses it, so that no command is still working in the
-old place while new ones use the new one. Two limits remain: `tar`'s exclusion of the job's own lock
+environment, which would otherwise change what it archives. An archive finds each folder it uses
+once, following any link or junction then: the job's project folder, `_archive` (which may lead to
+another volume) and its own staging folder. From then on its compression, lock, checks, publication
+and removal use only where those led, and the archive it reports is where it was written. Just
+before publishing, and again before removing the job, it looks again: if a folder now leads
+elsewhere, as when a root, a project folder or `_archive` is moved to another volume and its link
+re-pointed while the archive runs, the archive stops, touching nothing in the new place, and keeps
+the job live; if the archive was already published, the archive and the job both remain. A restore
+does the same with the project folder, `_archive` and its staging folder, so a move during a restore
+puts nothing in place and keeps the archive. Move a root, or re-point a link, only while no
+acf-opencode service and no ISC command uses it. Two limits remain: `tar`'s exclusion of the job's own lock
 also matches a user's `.lock` file in a folder named like the job, such as `<job>/notes/<job>/.lock`,
 so such a job is kept live rather than archived without that file; and on Windows a root whose path
 the system code page cannot represent cannot be archived, because `tar` cannot open it. Replacing a
