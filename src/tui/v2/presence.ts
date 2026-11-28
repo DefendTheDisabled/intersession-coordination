@@ -1,6 +1,6 @@
 /** The public native client and enabled strips are the only session sources. No fabricated handles. */
 import { createEffect, createSignal, onCleanup, onMount } from "solid-js"
-import { ownedClientRefusal, realFiles, samePath } from "../core/binding.ts"
+import { ownedClientRefusal, realFiles } from "../core/binding.ts"
 import { Coalesce } from "../core/flight.ts"
 import { ancestry, readNative, sessionGone, type NativeRead, type NativeReader, type TabStrip } from "../core/session-v2.ts"
 import { selectedService, sameBinding, serviceKey, type SelectedService } from "../core/service-v2.ts"
@@ -73,7 +73,9 @@ export function usePresence(c: Console, inspect?: string) {
  * What it does not: the console settings (launcher and Interlink client), which are adopted from each bind,
  * including a reconnect to the same registration, and the service classification and every Stop server sample,
  * which belong to one binding and are read again. A stop whose outcome is unknown stays unknown for its generation.
- * When the root changes, the old root's jobs, drafts and pages are dropped.
+ * When the root changes, the old root's jobs, drafts and pages are dropped. A change is any change of spelling:
+ * names that differ only in letter case can be two folders (a case-sensitive folder on Windows), so the console
+ * never takes them for one, and an old page's action can never reach a job in the other.
  */
 export async function rebind(c: Console, signal?: AbortSignal, options: { refresh?: boolean } = {}): Promise<void> {
   const seq = ++c.bindSeq
@@ -97,7 +99,7 @@ export async function rebind(c: Console, signal?: AbortSignal, options: { refres
   if (withheld) { if (options.refresh !== false) c.refreshService?.(); return }
   c.activation = { key: published.key, root: published.settings.root, rootMissing: published.settings.rootMissing }
   const oldRoot = act?.root ?? null, newRoot = published.settings.root
-  if (!act || (oldRoot !== newRoot && !(oldRoot && newRoot && samePath(oldRoot, newRoot)))) {
+  if (!act || oldRoot !== newRoot) {
     if (act) c.resetRoot()
     else c.startRoot() // a page mounted before this first bind read with no root: it reads again
     c.watch.setRoot(newRoot)

@@ -814,7 +814,7 @@ function presenceFixture(text: string, platform = "linux") {
   c.service = () => service_; c.setService = (s: any) => { service_ = s; c.services.push(s) }
   c.api = { client: { server: { info: async () => { c.onInfo?.(); return streams([EVS_A]) } } } }
   const binds: { resolve: (v: any) => void }[] = []
-  const f = compile(text, ["rebind", "readSelectedService", "readStopGate"], { ...gate_, serviceKey: service.serviceKey, process: { ...LINUX, platform, cwd: () => "/work/p" }, samePath: (x: string, y: string) => x === y, revOf: (h: any) => h?.rev ?? null,
+  const f = compile(text, ["rebind", "readSelectedService", "readStopGate"], { ...gate_, serviceKey: service.serviceKey, process: { ...LINUX, platform, cwd: () => "/work/p" }, samePath: (x: string, y: string) => x.toLowerCase() === y.toLowerCase(), revOf: (h: any) => h?.rev ?? null,
     bindHome: () => new Promise((resolve) => binds.push({ resolve })), freshBinding: async () => ({ ...binding }), sameBinding: () => true, selectedService: (...args: any[]) => c.classify(...args), ownedClientRefusal: () => null, realFiles: {} })
   const bindTo = async (next: any) => { const p = f.rebind(c); binds.at(-1)!.resolve(next); await p }
   return { c, f, binds, bindTo, gate: () => gate, setHome: (h: any) => { home = h } }
@@ -864,6 +864,20 @@ test("rebinding: the latest bind started wins; a reconnect to the same registrat
     ["if (act) c.resetRoot()", ""], ['if ("refused" in published) return', 'if ("refused" in published) { c.activation = null; return }'],
     ["else c.startRoot()", ""], ["if (act) c.resetRoot()\n    else c.startRoot()", "c.startRoot()"], ["} else if (recovering) {", "} else if (false) {"]] as const)
     await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
+})
+test("a new registration whose root differs from the old one only in letter case is a new root: its views reset; the same spelling keeps them; one mutation killed", async () => {
+  // Windows folds letter case when comparing paths, but a case-sensitive folder can hold Work and WORK as two folders.
+  const check = async (text: string) => {
+    const twins = presenceFixture(text, "win32")
+    await twins.bindTo(reg("A", "C:\\h\\Work")); await twins.bindTo(reg("B", "C:\\h\\WORK"))
+    expect(twins.c.roots).toEqual(["C:\\h\\Work", "C:\\h\\WORK"]); expect(twins.c.resets).toBe(1)
+    expect(twins.c.home()).toMatchObject({ key: "B", settings: { root: "C:\\h\\WORK" } })
+    const same = presenceFixture(text, "win32")
+    await same.bindTo(reg("A", "C:\\h\\Work")); await same.bindTo(reg("B", "C:\\h\\Work"))
+    expect(same.c.roots).toEqual(["C:\\h\\Work"]); expect(same.c.resets).toBe(0)
+  }
+  await check(rebindCode)
+  await diesByAssertionAsync(() => check(mutateOnce(rebindCode, "if (!act || oldRoot !== newRoot) {", "if (!act || (oldRoot !== newRoot && !(oldRoot && newRoot && samePath(oldRoot, newRoot)))) {")))
 })
 test("the same registration with settings that could not be read this time: no root, so no ISC command runs, but the root and its pages wait for the next bind that reads them; three mutations killed", async () => {
   const unread = (key: string) => reg(key, null, { settings: { root: null, rootMissing: "ISC's settings are not read: x is not inside the home", launcher: "L1", unread: "ISC's settings are not read: x is not inside the home" } })
