@@ -136,20 +136,26 @@ released.
 
 ### Moving a root
 
-ISC assumes that a root, a project folder, a job or `_archive` is not moved, re-pointed or given a
-second name while an ISC command or an acf-opencode service is using it. To move a root:
+ISC assumes that no root, project folder, job folder or `_archive` is moved, re-pointed, given a
+second name, deleted or created again while an ISC command or an acf-opencode service is using it.
+**If that happens, ISC can misdirect writes and can lose data.** Its checks reduce that risk but do
+not remove it. To move a root:
 
-1. close the sessions and services that use it;
-2. wait for any running ISC command to exit;
+1. stop every acf-opencode service that uses it, not only its windows: closing a window does not
+   stop the service it belongs to;
+2. wait for every ISC command that uses it to exit, including a detached `watch --keep-running` and
+   any `wait`;
 3. move it;
-4. update the root setting (`root`, `ISC_ROOT` or `--root`).
+4. update the root setting (`root`, `ISC_ROOT` or `--root`) for every caller before resuming.
 
-Two project folders that lead to one physical folder are not supported. A command running while a
-root moves can work on the wrong job or report a misleading result; ISC does not guard every step
-against that. It does refuse where a move could destroy data: `init` creates its files only in the
-folder it made, and only where none is there; an archive never replaces another archive at its name;
-and archive, restore and reopen each find their folders once and stop, keeping the job and the
-archive, when one of them has moved.
+Two project folders that lead to one physical folder are not supported. What the checks do: `init`
+never overwrites a log, plan or `.gitignore` already in the folder it reaches; an archive is put in
+place only by a hard link, which never replaces an archive at its name; archive, restore and reopen
+find their folders once and stop, keeping the job and the archive, when a recheck sees that one has
+moved; and tail repair cuts only the log it read. What they leave: a folder replaced by another of
+the same name after a check is not noticed, so a plan edit can then write over the other job's plan,
+archiving can delete the other job's files, and a reopen can delete the other job's archive; and a
+command that goes on after a move works in whatever the moved name now leads to.
 
 ## Shell variables
 
@@ -651,12 +657,12 @@ environment, which would otherwise change what it archives. An archive finds eac
 once, following any link or junction then: the job's project folder, `_archive` (which may lead to
 another volume) and its own staging folder. From then on its compression, lock, checks, publication
 and removal use only where those led, and the archive it reports is where it was written. Just
-before publishing, and again before removing the job, it looks again: if a folder now leads
-elsewhere, as when a root, a project folder or `_archive` is moved to another volume and its link
-re-pointed while the archive runs, the archive stops, touching nothing in the new place, and keeps
-the job live; if the archive was already published, the archive and the job both remain. A restore
-does the same with the project folder, `_archive` and its staging folder, so a move during a restore
-puts nothing in place and keeps the archive. Move a root only as [Moving a root](#moving-a-root)
+before publishing, and again before removing the job, it looks again: if it sees that a folder now
+leads elsewhere, as when a root, a project folder or `_archive` is moved to another volume and its
+link re-pointed while the archive runs, the archive stops, touching nothing in the new place, and
+keeps the job live; if the archive was already published, the archive and the job both remain. A
+restore does the same with the project folder, `_archive` and its staging folder, so a move it sees
+during a restore puts nothing in place and keeps the archive. Move a root only as [Moving a root](#moving-a-root)
 describes. Two limits remain: `tar`'s exclusion of the job's own lock
 also matches a user's `.lock` file in a folder named like the job, such as `<job>/notes/<job>/.lock`,
 so such a job is kept live rather than archived without that file; and on Windows a root whose path
