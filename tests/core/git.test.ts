@@ -242,6 +242,24 @@ describe("the snapshot runs only Git, in the job's own repository", () => {
     });
   });
 
+  test("hooks in the job repository's own hooks folder, or in a folder ISC named before, do not run; Git pointed at that folder runs them", async () => {
+    const dir = await newJob(), marks = join(dir, "..", "..", "repo-marks");
+    await mkdir(marks);
+    await initJobRepo(dir, noop);
+    const hook = (name: string) => `#!/bin/sh\necho ran > "${join(marks, name).replaceAll("\\", "/")}"\n`;
+    for (const folder of ["hooks", "isc-no-hooks"]) {
+      await mkdir(join(dir, ".git", folder), { recursive: true });
+      await writeFile(join(dir, ".git", folder, "post-commit"), hook(folder), { mode: 0o755 });
+    }
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+    expect(await readdir(marks)).toEqual([]);
+    // Calibration: Git pointed at that folder runs the hook.
+    await writeFile(join(dir, "note.txt"), "n\n");
+    await git(["add", "note.txt"], dir);
+    await git(["-c", `core.hooksPath=${join(dir, ".git", "isc-no-hooks").replaceAll("\\", "/")}`, "-c", "user.name=U", "-c", "user.email=u@u.invalid", "commit", "-q", "-m", "c"], dir);
+    expect(await readdir(marks)).toEqual(["isc-no-hooks"]);
+  });
+
   test("a user's commit.gpgsign=true neither prompts nor blocks: the snapshot is made unsigned; an ordinary commit with it fails", async () => {
     const dir = await newJob(), base = join(dir, "..", "..");
     const config = join(base, "signing.gitconfig");

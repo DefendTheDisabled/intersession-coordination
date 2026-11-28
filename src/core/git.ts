@@ -43,14 +43,19 @@ const NO_FILE = "/dev/null";
  * `snapshotEnv`), so nothing named there — hooks, filter programs, signing, a monitor,
  * credential helpers, maintenance — can run here, and only the job's own repository
  * settings apply. Settings on the command line then outrank even those:
- * - no hooks: `core.hooksPath` names a folder inside the job's repository that ISC never creates;
+ * - no hooks: `core.hooksPath` is the platform's null device, below which no folder can exist;
  * - no user-wide attributes or ignore rules, which would change or leave out bytes the snapshot keeps;
  * - no signing: `commit.gpgsign=true` would ask for a key or a passphrase under the lock;
  * - no file-system monitor and no automatic maintenance, either of which Git would start as a
  *   process that outlives the command.
  */
-const policy = (gitDir: string): string[] => [
-  "-c", `core.hooksPath=${join(gitDir, "isc-no-hooks")}`,
+/**
+ * Where Git looks for hooks: `/dev/null`, or on Windows `\\.\NUL`, since Git for Windows takes `/dev/null` there as a
+ * path from the current drive's root, under which a `dev\null` folder could be made.
+ */
+const NO_HOOKS = process.platform === "win32" ? "\\\\.\\NUL" : "/dev/null";
+const policy = (): string[] => [
+  "-c", `core.hooksPath=${NO_HOOKS}`,
   "-c", `core.attributesFile=${NO_FILE}`,
   "-c", `core.excludesFile=${NO_FILE}`,
   "-c", "commit.gpgsign=false",
@@ -126,7 +131,7 @@ async function jobRepo(jobDir: string, warn: Warn): Promise<JobRepo | null> {
  * possibility structurally, including under a TOCTOU race on that check.
  */
 const inRepo = (repo: JobRepo, args: string[]): string[] => [
-  ...policy(repo.gitDir),
+  ...policy(),
   `--git-dir=${repo.gitDir}`,
   `--work-tree=${repo.dir}`,
   ...args,
@@ -152,7 +157,7 @@ export async function gitAvailable(): Promise<boolean> {
  */
 export async function initJobRepo(jobDir: string, warn: Warn): Promise<boolean> {
   // An empty template: the user's template folder, and any hooks in it, is not copied in.
-  const r = await snapshot([...policy(join(jobDir, ".git")), "init", "-q", "--template=", jobDir]);
+  const r = await snapshot([...policy(), "init", "-q", "--template=", jobDir]);
   if (r.missing) {
     warn("isc: git executable not found; the job is created without a local recovery repository");
     return false;
