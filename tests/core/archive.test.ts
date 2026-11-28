@@ -892,12 +892,13 @@ describe("archive proves its copy before removing the job", () => {
     expect(await readFile(join(edited.dir, "sub", "a.txt"), "utf8")).toBe("edited after\n");
   });
 
-  /** A `tar` first on PATH that passes everything to the real one but fails the type listing. */
-  async function withTypeListingFailing<T>(root: string, fn: () => Promise<T>): Promise<T> {
+  /** A `tar` first on PATH that passes everything to the real one but fails the type listing, or lists nothing and succeeds. */
+  async function withTypeListingFailing<T>(root: string, fn: () => Promise<T>, empty = false): Promise<T> {
     const real = (await new Promise<string>((res) => execFile("sh", ["-c", "command -v tar"], (_e, out) => res(String(out).trim()))));
     const bin = join(root, "fake-bin");
-    await mkdir(bin);
-    await writeFile(join(bin, "tar"), `#!/bin/sh\ncase "$1" in -tvzf) echo "type listing refused" >&2; exit 2;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    await mkdir(bin, { recursive: true });
+    const listing = empty ? "exit 0" : `echo "type listing refused" >&2; exit 2`;
+    await writeFile(join(bin, "tar"), `#!/bin/sh\ncase "$1" in -tvzf) ${listing};; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
     const path = process.env.PATH;
     process.env.PATH = `${bin}:${path}`;
     try { return await fn(); } finally { process.env.PATH = path; }
@@ -911,6 +912,16 @@ describe("archive proves its copy before removing the job", () => {
     const err = await withTypeListingFailing(root, () => restoreJob(dir, noop).catch((e) => e));
     expect((err as IscError).code).toBe("VALIDATION");
     expect((err as IscError).message).toMatch(/tar could not list the member types/);
+    expect(await exists(dir)).toBe(false);
+  });
+
+  test.if(process.platform !== "win32")("a type listing that succeeds with no rows is no evidence either: the job stays live, and restore refuses it", async () => {
+    const root = await newRoot(), dir = await makeJob(root, terminalLog(5), "job-a");
+    await withTypeListingFailing(root, () => refusedLive(dir, /tar listed 0 member types for \d+ members/), true);
+    expect(await archiveJob(dir, 1, noop)).toBe(archivePathOf(dir));
+    const err = await withTypeListingFailing(root, () => restoreJob(dir, noop).catch((e) => e), true);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toMatch(/tar listed 0 member types for \d+ members/);
     expect(await exists(dir)).toBe(false);
   });
 

@@ -341,15 +341,18 @@ test("draining enforces both actual byte caps even if the type listing understat
   }
 });
 
-test("the exact plan cap succeeds, while a failed type listing refuses", async () => {
+test("the exact plan cap succeeds, while a type listing that fails, or succeeds with no rows, refuses", async () => {
   await archive([{ name: "j/events.jsonl", data: encode() }, { name: "j/plan.md", data: Buffer.alloc(1024 * 1024, 32) }]);
   expect((await readArchive(dir)).plan.length).toBe(1024 * 1024);
   const real = childProcess.execFile;
-  const mock = spyOn(childProcess, "execFile").mockImplementation(((file: any, args: any, opts: any, cb: any) => {
-    if (args[0] === "-tvzf") { queueMicrotask(() => cb(Object.assign(new Error("type listing broke"), { code: 1 }), "", "")); return {} as any; }
-    return real(file, args, opts, cb);
-  }) as typeof childProcess.execFile);
-  try { await expect(readArchive(dir)).rejects.toThrow("type listing failed"); } finally { mock.mockRestore(); }
+  for (const [answer, refusal] of [[Object.assign(new Error("type listing broke"), { code: 1 }), "tar could not list the member types (exit 1)"],
+    [null, /tar listed 0 member types for \d+ members/]] as const) {
+    const mock = spyOn(childProcess, "execFile").mockImplementation(((file: any, args: any, opts: any, cb: any) => {
+      if (args[0] === "-tvzf") { queueMicrotask(() => cb(answer, "", "")); return {} as any; }
+      return real(file, args, opts, cb);
+    }) as typeof childProcess.execFile);
+    try { await expect(readArchive(dir)).rejects.toThrow(refusal); } finally { mock.mockRestore(); }
+  }
 });
 
 test("invalid UTF-8 reaches byte replay unchanged: rejected line, warning and no replacement-character event", async () => {

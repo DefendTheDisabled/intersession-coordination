@@ -145,13 +145,27 @@ function listedName(raw: string): string {
       : /^\\.$/.test(part) ? Buffer.from([named[part[1]!]!]) : Buffer.from(part, "utf8"))).toString("utf8");
 }
 
+/**
+ * tar's type listing (`-tvzf`), one row per member, or why it is no evidence: a listing that fails, or that lists a
+ * different number of rows from the archive's members (none at all included), has checked no member's type.
+ */
+async function typeListing(archive: string, members: number): Promise<{ rows: string[] } | { reason: string; missing?: true }> {
+  const r = await tar(["-tvzf", archive]);
+  if (r.missing) return { reason: `the tar executable ${TAR} was not found to list member types`, missing: true };
+  if (r.code !== 0) return { reason: `tar could not list the member types (exit ${r.code}), so no link target was checked` };
+  const rows = r.stdout.split("\n").map((l) => l.replace(/\r$/, "")).filter((l) => l.length > 0);
+  if (rows.length !== members) return { reason: `tar listed ${rows.length} member types for ${members} members, so no link target was checked` };
+  return { rows };
+}
+
 /** Whether the archive holds exactly the tree's entries, each as the folder or file it is; a reason when not. */
 async function archiveDiffers(archive: string, id: string, tree: PlainTree): Promise<string | null> {
-  const names = await tar(["-tzf", archive]), rows = await tar(["-tvzf", archive]);
-  if (names.code !== 0 || rows.code !== 0) return "tar could not list the archive it wrote";
+  const names = await tar(["-tzf", archive]);
+  if (names.code !== 0) return "tar could not list the archive it wrote";
   const nameLines = names.stdout.split("\n").filter((l) => l.replace(/\r$/, "").length > 0);
-  const rowLines = rows.stdout.split("\n").filter((l) => l.replace(/\r$/, "").length > 0);
-  if (nameLines.length !== rowLines.length) return "tar's two listings of the archive it wrote disagree";
+  const types = await typeListing(archive, nameLines.length);
+  if ("reason" in types) return types.reason;
+  const rowLines = types.rows;
   const listed = new Map<string, string>();
   nameLines.forEach((line, i) => {
     const member = listedName(line).replace(/\/+$/, "");
@@ -344,16 +358,12 @@ async function listArchive(archivePath: string): Promise<Listing> {
  *
  * In-tree links are preserved rather than rejected outright: a job may legitimately
  * contain one, and refusing them would make such a job archivable but never
- * restorable. A type listing that cannot be read is a refusal, never a clean result:
- * without it, no link target has been checked.
+ * restorable. It takes the rows of `typeListing`: a type listing that cannot be read, or that
+ * lists another number of rows than the archive has members, is a refusal there, never a clean
+ * result, since no link target has then been checked.
  */
-async function unsafeLinks(archivePath: string, id: string, verbose?: string): Promise<string | null> {
-  const r = verbose === undefined ? await tar(["-tvzf", archivePath]) : { code: 0, missing: false, stdout: verbose };
-  if (r.missing) return `the tar executable ${TAR} was not found to list member types`;
-  if (r.code !== 0) return `tar could not list the member types (exit ${r.code}), so no link target was checked`;
-  for (const raw of r.stdout.split("\n")) {
-    const line = raw.replace(/\r$/, "");
-    if (line.length === 0) continue;
+function unsafeLinks(rows: readonly string[], id: string): string | null {
+  for (const line of rows) {
     const type = line[0];
     if (type !== "l" && type !== "h") continue;
     const m = /^(.*?) (?:-> |link to )(.*)$/.exec(line.slice(line.indexOf(id)));
@@ -421,13 +431,12 @@ async function inspectArchive(archive: string, id: string): Promise<{ state: Job
     const bad = unsafeMember(member, id);
     if (bad) throw invalid(bad);
   }
-  const verbose = await tar(["-tvzf", archive]);
-  if (verbose.missing) throw fail("INTERNAL", `the tar executable ${TAR} was not found`, { archive });
-  if (verbose.code !== 0) throw invalid("tar type listing failed");
-  const badLink = await unsafeLinks(archive, id, verbose.stdout);
+  const types = await typeListing(archive, listed.members.length);
+  if ("reason" in types) throw types.missing ? fail("INTERNAL", types.reason, { archive }) : invalid(types.reason);
+  const badLink = unsafeLinks(types.rows, id);
   if (badLink) throw invalid(badLink);
   // BSD: mode links owner group size month day time name; GNU: mode owner/group size date time name.
-  const rows = verbose.stdout.split(/\r?\n/).filter(Boolean).map((line) =>
+  const rows = types.rows.map((line) =>
     /^(\S+)\s+(?:\d+\s+\S+\s+\S+|\S+)\s+(\d+)\s+((?:\S+\s+\d+\s+\S+|\S+\s+\S+))\s+(.+)$/.exec(line));
   const wanted = [[`${id}/events.jsonl`, LOG_BYTES], [`${id}/plan.md`, PLAN_BYTES]] as const;
   let planFileTime: string | null = null;
@@ -686,7 +695,9 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
   }
   // Member NAMES alone cannot prove the tree safe: a link's target is not a member
   // name, and a later member can be written through an escaping link (§10.3).
-  const badLink = await unsafeLinks(archivePath, id);
+  const types = await typeListing(archivePath, listed.members.length);
+  if ("reason" in types && types.missing) throw fail("INTERNAL", `could not verify ${archivePath}: ${types.reason}`, { archive: archivePath });
+  const badLink = "reason" in types ? types.reason : unsafeLinks(types.rows, id);
   if (badLink) throw fail("VALIDATION", `${archivePath} is unsafe to extract: ${badLink}`, { archive: archivePath });
 
   // --- 2. Refuse an existing destination; name crashed restores' leftovers ---
