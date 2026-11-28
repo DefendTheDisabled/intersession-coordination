@@ -8,6 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { configPath, DEFAULT_VALUES, loadConfig, mergeConfig, renderConfigFile, stripJsonc } from "../../src/core/config.js";
 import type { IscError } from "../../src/core/errors.js";
+import { FULL_PATH, fullyQualified } from "../../src/core/service-location.js";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -197,8 +198,36 @@ describe("where isc.jsonc is", () => {
       let err: unknown;
       try { configPath({ XDG_CONFIG_HOME: relative }); } catch (e) { err = e; }
       expect((err as IscError).code).toBe("VALIDATION");
-      expect((err as IscError).message).toContain("XDG_CONFIG_HOME must be an absolute path");
+      expect((err as IscError).message).toContain(`XDG_CONFIG_HOME must be ${FULL_PATH}`);
     }
+  });
+});
+
+describe("a full path names one place from any folder and drive", () => {
+  test("Windows: a drive's root, a share or a device path; not \\x, /x or C:x, which resolve to a different place from another drive", () => {
+    const { win32 } = require("node:path") as typeof import("node:path");
+    // Two current folders on two drives: a path that names one place resolves the same from both.
+    const fromBoth = (p: string) => win32.resolve("C:\\work", p) === win32.resolve("D:\\work", p);
+    for (const p of ["C:\\fixture-state", "c:/fixture-state", "\\\\server\\share\\state", "//server/share", "\\\\?\\C:\\state", "\\\\.\\pipe\\x"]) {
+      expect(fullyQualified(p, "win32")).toBe(true);
+      expect(fromBoth(p)).toBe(true);
+    }
+    for (const p of ["\\fixture-state", "/fixture-state", "C:fixture-state", "fixture-state", "\\\\server", "\\\\server\\"]) {
+      expect(fullyQualified(p, "win32")).toBe(false);
+    }
+    for (const p of ["\\fixture-state", "/fixture-state", "C:fixture-state"]) expect(fromBoth(p)).toBe(false); // the failure refused
+  });
+
+  test("POSIX: a path from /; not a relative one, nor a Windows spelling", () => {
+    expect(fullyQualified("/home/u/state", "linux")).toBe(true);
+    for (const p of ["state", "./state", "\\state", "C:\\state"]) expect(fullyQualified(p, "linux")).toBe(false);
+  });
+
+  test.if(process.platform === "win32")("a drive-less XDG_CONFIG_HOME is refused; the same with its drive is taken", () => {
+    let err: unknown;
+    try { configPath({ XDG_CONFIG_HOME: "\\fixture-config" }); } catch (e) { err = e; }
+    expect((err as IscError).message).toBe(`XDG_CONFIG_HOME must be ${FULL_PATH}, not '\\fixture-config'`);
+    expect(configPath({ XDG_CONFIG_HOME: "C:\\fixture-config" })).toBe("C:\\fixture-config\\opencode\\isc.jsonc");
   });
 });
 

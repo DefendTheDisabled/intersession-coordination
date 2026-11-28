@@ -19,8 +19,11 @@ statement.
 ## Configuration
 
 ISC reads `$XDG_CONFIG_HOME/opencode/isc.jsonc`, or
-`~/.config/opencode/isc.jsonc` when `XDG_CONFIG_HOME` is unset or empty; a relative
-`XDG_CONFIG_HOME` is refused. JSON comments and
+`~/.config/opencode/isc.jsonc` when `XDG_CONFIG_HOME` is unset or empty; an
+`XDG_CONFIG_HOME` that is not a full path is refused. A *full path*, here and below, names the
+same place from any folder: on Windows it starts with a drive and its root (`C:\…`) or names a
+share (`\\server\share\…`), while `\x`, `/x` and `C:x` depend on the current drive or that
+drive's current folder, so they are not. JSON comments and
 trailing commas are supported, and so is one UTF-8 byte-order mark at the start of the file, as
 Windows Notepad saves one.
 
@@ -93,9 +96,10 @@ acf-opencode's standard error stream.
 For CLI invocations, root precedence is `--root`, a nonempty `ISC_ROOT`, the config's `root`,
 then `.isc` in the main Git repository's parent directory. Linked worktrees share the main
 repository's project name and computed root. Each of the first three is an explicit root and must
-be absolute: a relative `--root` or a nonempty relative `ISC_ROOT` is an error, not a request to
-fall back to the next source, and a relative config `root` fails the configuration's validation.
-An empty `ISC_ROOT` counts as unset.
+be a full path: any other `--root` or nonempty `ISC_ROOT` is an error, not a request to fall back
+to the next source, and any other config `root` fails the configuration's validation. A `--job`
+path, which names the job's folder itself, must be a full path too. An empty `ISC_ROOT` counts as
+unset.
 
 A root is for one user and that user's sessions; ISC is not a way for several accounts to share
 jobs, and groups and `--to` decide who is notified, not who can read. On Linux and other POSIX
@@ -335,15 +339,16 @@ and never starts a service:
   registered managed service, sets it to that registration on agents' shell commands, a session's
   `!` shell and its HTTP shell route; a service with no registration removes an inherited value,
   so a wake requested from its shells is not delivered. The file must name that process ID;
-  otherwise ISC refuses, for example after the service has restarted. A missing or relative
-  `OPENCODE_SERVICE_FILE`, or a malformed PID, refuses before any file is read. acf-opencode's
+  otherwise ISC refuses, for example after the service has restarted. A missing
+  `OPENCODE_SERVICE_FILE` or one that is not a full path, or a malformed PID, refuses before any
+  file is read. acf-opencode's
   persistent terminal panes bypass both hooks but can inherit either variable from the service's
   environment; with an inherited `ISC_HOST_PID` cleared, a command run in one uses the
   registration in the caller's state folder, as a terminal does.
 - **With `ISC_HOST_PID` unset or empty** (a terminal, script or console, including `--as-user` posts;
   clear an accidentally inherited `ISC_HOST_PID` first): `$XDG_STATE_HOME/opencode/service-local.json`,
   or `~/.local/state/opencode/service-local.json` when `XDG_STATE_HOME` is unset or
-  empty, the file a source-run acf-opencode service writes; a relative `XDG_STATE_HOME` refuses.
+  empty, the file a source-run acf-opencode service writes; an `XDG_STATE_HOME` that is not a full path refuses.
   `OPENCODE_SERVICE_FILE` is ignored here, so a value inherited from an agent shell cannot
   redirect the post. A caller that has itself matched a service's registration to its process ID
   may pass that file and that PID together; ISC then checks them as it does in an agent shell.

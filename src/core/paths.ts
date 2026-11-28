@@ -11,6 +11,7 @@ import { readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fail, internal } from "./errors.js";
 import { run } from "./exec.js";
+import { FULL_PATH, fullyQualified } from "./service-location.js";
 import { isValidJobId, isValidProject } from "./model.js";
 import { RESERVED_TMP } from "./plan.js";
 import { type JobState, replayFile } from "./replay.js";
@@ -82,7 +83,7 @@ export function createResolver(input: ResolverInput): Resolver {
 
   const root = async (): Promise<string> => {
     if (input.rootFlag != null) {
-      if (!isAbsolute(input.rootFlag)) throw fail("VALIDATION", "--root must be an absolute path", { root: input.rootFlag });
+      if (!fullyQualified(input.rootFlag)) throw fail("VALIDATION", `--root must be ${FULL_PATH}`, { root: input.rootFlag });
       return resolve(input.rootFlag);
     }
     const env = input.envRoot;
@@ -92,8 +93,8 @@ export function createResolver(input: ResolverInput): Resolver {
       // Silently ignoring it would be the worst outcome: the operator believes they
       // redirected ISC's storage and jobs are created somewhere else entirely. The
       // plugin always exports an absolute value, so a relative one is always hand-set.
-      if (!isAbsolute(env)) {
-        throw fail("VALIDATION", `ISC_ROOT must be an absolute path, but is '${env}'`, { root: env });
+      if (!fullyQualified(env)) {
+        throw fail("VALIDATION", `ISC_ROOT must be ${FULL_PATH}, but is '${env}'`, { root: env });
       }
       return resolve(env);
     }
@@ -105,6 +106,7 @@ export function createResolver(input: ResolverInput): Resolver {
 
   const job = async (arg: string): Promise<JobAddress> => {
     // An absolute --job bypasses root and namespace resolution entirely (§6.1).
+    if (isAbsolute(arg) && !fullyQualified(arg)) throw fail("VALIDATION", `a --job path must be ${FULL_PATH}, not '${arg}'`, { job: arg });
     if (isAbsolute(arg)) {
       const dir = resolve(arg);
       const id = basename(dir);

@@ -93,6 +93,21 @@ describe("close's recovery snapshot", () => {
   });
 });
 
+describe("roots and job paths name one place from any drive", () => {
+  test.if(process.platform === "win32")("a drive-less --root, ISC_ROOT, config root or --job path is refused before anything is written; with the drive, each works", async () => {
+    const said = "must be a full path with its drive or share";
+    expect(expectFailure(await isc(["--root", "\\fixture-root", "status"]), 5).stderr).toContain(`--root ${said}`);
+    expect(expectFailure(await isc(["status"], { ISC_ROOT: "\\fixture-root" }), 5).stderr).toContain(`ISC_ROOT ${said}`);
+    expect(expectFailure(await isc(["init", "--job", "\\fixture-root\\demo\\j", "--uuid", A, "--title", "T"]), 5).stderr).toContain(`a --job path ${said}`);
+    await mkdir(join(xdg, "opencode"), { recursive: true });
+    await writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ root: "\\fixture-root" }));
+    expect(expectFailure(await isc(["status"]), 5).stderr).toContain(`config 'root' must be a nonempty string naming a full path with its drive or share`);
+    await rm(join(xdg, "opencode", "isc.jsonc"));
+    expect((await isc(["init", "--job", join(root, "demo", "j"), "--uuid", A, "--title", "T"])).code).toBe(0);
+    expect((await isc(["status"], { ISC_ROOT: root })).code).toBe(0);
+  });
+});
+
 describe("help affordance (§6.3, AC29)", () => {
   test("bare --help lists all twenty commands and exits SUCCESS outside a Git repository", async () => {
     const r = await isc(["--help"]);

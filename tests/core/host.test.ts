@@ -9,7 +9,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createHost, generateMessageId, type HostFiles } from "../../src/core/host.js";
 import { Reach } from "../../src/core/reach.js";
-import { loopbackHost } from "../../src/core/service-location.js";
+import { FULL_PATH, loopbackHost } from "../../src/core/service-location.js";
 import { add, idleRow, json, pendingRow, register, serve, type Service, sourceHome, stopServices, tempHome as home } from "../helpers/fake-service.js";
 
 afterEach(stopServices);
@@ -61,8 +61,10 @@ test("unset and empty XDG_STATE_HOME use the host's default under the home direc
   const s = serve(), base = await home();
   await register(s, join(base, ".local", "state", "opencode", "service-local.json")); add(s, "ses_b");
   for (const env of [{}, { XDG_STATE_HOME: "" }]) expect((await createHost(env, { home: () => base }).chain("ses_b", call())).complete).toBe(true);
-  const c = counting(), r = await createHost({ XDG_STATE_HOME: "relative/state" }, { files: c.files, home: () => base }).chain("ses_b", call());
-  expect(r.reason).toBe("XDG_STATE_HOME must be an absolute path"); expect(c.reads()).toBe(0);
+  for (const bad of ["relative/state", ...(process.platform === "win32" ? ["\\fixture-state", "/fixture-state", "C:fixture-state"] : [])]) {
+    const c = counting(), r = await createHost({ XDG_STATE_HOME: bad }, { files: c.files, home: () => base }).chain("ses_b", call());
+    expect(r.reason).toBe(`XDG_STATE_HOME must be ${FULL_PATH}`); expect(c.reads()).toBe(0);
+  }
 });
 
 test("agent shell (PID and Core's file): the host-named file whose PID matches; a wrong PID or a missing or relative name refuses before any request", async () => {
@@ -72,7 +74,7 @@ test("agent shell (PID and Core's file): the host-named file whose PID matches; 
   const wrong = await createHost({ ISC_HOST_PID: "4243", OPENCODE_SERVICE_FILE: file }).chain("ses_b", call());
   expect(wrong.reason).toBe(`the service registration at ${file} is not this shell's service (PID 4243); it may have restarted`);
   for (const [named, reason] of [[undefined, "this shell's service did not say where it registers"], ["", "this shell's service did not say where it registers"],
-    ["relative/service.json", "OPENCODE_SERVICE_FILE must be an absolute path"]] as const) {
+    ["relative/service.json", `OPENCODE_SERVICE_FILE must be ${FULL_PATH}`]] as const) {
     const c = counting();
     // A Core-supplied name is the only PID route: the declared state home is never substituted.
     const r = await createHost({ ISC_HOST_PID: "4242", XDG_STATE_HOME: dirname(dirname(file)), ...(named === undefined ? {} : { OPENCODE_SERVICE_FILE: named }) }, { files: c.files }).chain("ses_b", call());

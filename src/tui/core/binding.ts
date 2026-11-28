@@ -20,7 +20,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path"
 import { stripJsonc } from "../../core/config.ts"
-import { loopbackHost } from "../../core/service-location.ts"
+import { FULL_PATH, fullyQualified, loopbackHost } from "../../core/service-location.ts"
 
 /** The reads binding needs, injectable for tests. `real` and `read` answer null when the path is missing or unreadable. */
 export type Files = {
@@ -119,12 +119,12 @@ export function candidates(env: Readonly<Record<string, string | undefined>>, ho
   const list: Candidate[] = [], problems: string[] = []
   const add = (base: string, source: CandidateSource) => { if (!list.some((c) => samePath(c.base, base))) list.push({ base: resolve(base), source }) }
   const state = env.XDG_STATE_HOME
-  if (state && !isAbsolute(state)) problems.push("XDG_STATE_HOME is not an absolute path")
+  if (state && !fullyQualified(state)) problems.push(`XDG_STATE_HOME is not ${FULL_PATH}`)
   else add(state || join(home, ".local", "state"), "state")
   const config = env.XDG_CONFIG_HOME
-  if (config && isAbsolute(config)) add(join(dirname(resolve(config)), "state"), "config")
+  if (config && fullyQualified(config)) add(join(dirname(resolve(config)), "state"), "config")
   const hint = env.OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME
-  if (hint !== undefined) { if (hint && isAbsolute(hint)) add(hint, "viewer"); else problems.push("Interlink's viewer state home is not an absolute path") }
+  if (hint !== undefined) { if (hint && fullyQualified(hint)) add(hint, "viewer"); else problems.push(`Interlink's viewer state home is not ${FULL_PATH}`) }
   return { list, problems }
 }
 
@@ -159,7 +159,7 @@ export function windowEndpoint(argv: readonly string[], env: Readonly<Record<str
   }
   if (args.includes("--standalone")) return { refused: "this window runs a private server, which no home registers" }
   const state = env.XDG_STATE_HOME
-  if (state && !isAbsolute(state)) return { refused: "XDG_STATE_HOME is not an absolute path" }
+  if (state && !fullyQualified(state)) return { refused: `XDG_STATE_HOME is not ${FULL_PATH}` }
   return { mode: "default", file: registrationFile(state || join(home, ".local", "state")) }
 }
 
@@ -248,7 +248,7 @@ export function settingsLocation(registration: Pick<Registration, "file" | "home
   if (reported !== undefined) {
     const paths = reported && typeof reported === "object" && !Array.isArray(reported) ? reported as { config?: unknown; state?: unknown } : null
     const config = paths?.config
-    if (typeof config !== "string" || !isAbsolute(config)) return { refused: "this service reports its folders, but not an absolute config folder, so where its settings are is unknown" }
+    if (typeof config !== "string" || !fullyQualified(config)) return { refused: `this service reports its folders, but its config folder is not ${FULL_PATH}, so where its settings are is unknown` }
     // ISC's command line finds its settings as <XDG_CONFIG_HOME>/opencode/isc.jsonc, so another folder name could not be given to it.
     if (!named(config, "opencode")) return { refused: `this service reports its config folder as ${config}, which is not an opencode folder, so ISC's command line could not be given it` }
     const folder = resolve(config), file = join(folder, "isc.jsonc"), configHome = dirname(folder)
@@ -264,7 +264,7 @@ export function settingsLocation(registration: Pick<Registration, "file" | "home
  * `<home>/state/opencode`), when the registration this window matched is physically in that state folder; else null.
  */
 function sharedHome(config: string, state: unknown, registration: Pick<Registration, "file">, files: Files): string | null {
-  if (typeof state !== "string" || !isAbsolute(state)) return null
+  if (typeof state !== "string" || !fullyQualified(state)) return null
   const home = dirname(dirname(config))
   const realHome = files.real(home), stateHome = files.real(dirname(dirname(resolve(state))))
   if (realHome === null || stateHome === null || !sameReal(realHome, stateHome)) return null
@@ -313,8 +313,8 @@ export function readHomeSettings(home: string, files: Files, where: SettingsLoca
   out.real = target.real; out.scope = where.scope
   const s = v as Record<string, unknown>
   if ("root" in s) {
-    if (typeof s.root === "string" && s.root && isAbsolute(s.root)) { out.root = resolve(s.root); out.rootMissing = null }
-    else out.rootMissing = `ISC's root in ${file} is not an absolute path`
+    if (typeof s.root === "string" && s.root && fullyQualified(s.root)) { out.root = resolve(s.root); out.rootMissing = null }
+    else out.rootMissing = `ISC's root in ${file} is not ${FULL_PATH}`
   }
   const c = s.console
   if (c === undefined) return out
@@ -328,8 +328,8 @@ export function readHomeSettings(home: string, files: Files, where: SettingsLoca
   const invalid: string[] = []
   let driver: string | null = null, legacy = false
   if (k.interlinkV2 !== undefined) {
-    if (typeof k.interlinkV2 === "string" && isAbsolute(k.interlinkV2)) driver = resolve(k.interlinkV2)
-    else invalid.push(`'console.interlinkV2' in ${file} is not an absolute path`)
+    if (typeof k.interlinkV2 === "string" && fullyQualified(k.interlinkV2)) driver = resolve(k.interlinkV2)
+    else invalid.push(`'console.interlinkV2' in ${file} is not ${FULL_PATH}`)
   }
   if (k.interlinkV2Legacy !== undefined) {
     if (typeof k.interlinkV2Legacy === "boolean") legacy = k.interlinkV2Legacy

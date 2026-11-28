@@ -7,8 +7,9 @@
  */
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fail } from "./errors.js";
+import { FULL_PATH, fullyQualified } from "./service-location.js";
 
 export interface NoticeConfig { enabled: boolean; maxItems: number; maxSubjectChars: number }
 export interface MessageConfig { maxBodyChars: number; maxSubjectChars: number }
@@ -39,12 +40,12 @@ export const DEFAULT_VALUES: ConfigValues = {
 };
 
 /**
- * A relative `XDG_CONFIG_HOME` would name a different file from each folder ISC is run in, so it is refused, as the
- * service lookup refuses a relative `XDG_STATE_HOME`; an empty one counts as unset.
+ * An `XDG_CONFIG_HOME` that is not a full path would name a different file from each folder (or, on Windows, drive)
+ * ISC is run in, so it is refused, as the service lookup refuses such an `XDG_STATE_HOME`; an empty one counts as unset.
  */
 export function configPath(env: NodeJS.ProcessEnv = process.env): string {
   const xdg = env.XDG_CONFIG_HOME;
-  if (xdg && !isAbsolute(xdg)) throw fail("VALIDATION", `XDG_CONFIG_HOME must be an absolute path, not '${xdg}'`, { XDG_CONFIG_HOME: xdg });
+  if (xdg && !fullyQualified(xdg)) throw fail("VALIDATION", `XDG_CONFIG_HOME must be ${FULL_PATH}, not '${xdg}'`, { XDG_CONFIG_HOME: xdg });
   return join(xdg || join(homedir(), ".config"), "opencode", "isc.jsonc");
 }
 
@@ -137,8 +138,8 @@ export function mergeConfig(parsed: unknown, warn: (m: string) => void): LoadedC
   const declared = <T>(table: Record<string, T>, name: string): T | undefined => Object.hasOwn(table, name) ? table[name] : undefined;
   if (Object.hasOwn(parsed, "root")) {
     const r = parsed.root;
-    if (typeof r !== "string" || r.length === 0 || !isAbsolute(r)) {
-      throw fail("VALIDATION", "config 'root' must be a nonempty absolute path string", { key: "root" });
+    if (typeof r !== "string" || r.length === 0 || !fullyQualified(r)) {
+      throw fail("VALIDATION", `config 'root' must be a nonempty string naming ${FULL_PATH}`, { key: "root" });
     }
     explicitRoot = resolve(r);
   }
