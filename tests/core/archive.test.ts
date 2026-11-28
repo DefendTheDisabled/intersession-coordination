@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -1414,6 +1415,41 @@ describe("initialization archive selection (§10.4)", () => {
     expect(logs[1]).toBe(`isc: archived ${join(await realpath(join(root, "proj", "_archive")), "job-b.tar.gz")}`);
     expect((await lstat(final)).isSymbolicLink()).toBe(true);
     expect(await exists(second)).toBe(false);
+  });
+
+  test("a job gone with a link at its archive's name whose target lies where nothing can be proven absent stops the batch, the next job untouched", async () => {
+    const original = archiveModule.archiveJob;
+    const LINK = process.platform === "win32" ? "junction" : "dir";
+    // stat says ENOENT for these targets too, as for a target missing under a folder that can be seen.
+    const unmapped = process.platform === "win32" ? "QRSTUVWXYZ".split("").find((d) => !existsSync(`${d}:\\`)) : undefined;
+    const targets: [string, (root: string) => Promise<string>][] = [
+      ["below a link that leads nowhere", async (root) => {
+        await symlink(join(root, "nowhere"), join(root, "deadlink"), LINK);
+        return join(root, "deadlink", "target");
+      }],
+      ...(unmapped ? [["on a drive that is not connected", async () => `${unmapped}:\\isc-archive\\target`] as [string, (root: string) => Promise<string>]] : []),
+    ];
+    for (const [, target] of targets) {
+      const root = await newRoot(), first = await makeJob(root, terminalLog(20), "job-a"), second = await makeJob(root, terminalLog(10), "job-b");
+      const final = archivePathOf(first), logs: string[] = [], to = await target(root);
+      const spy = spyOn(archiveModule, "archiveJob").mockImplementation(async (dir, ...rest) => {
+        if (dir === first) {
+          await rm(dir, { recursive: true, force: true });
+          await mkdir(join(root, "proj", "_archive"), { recursive: true });
+          await symlink(to, final, process.platform === "win32" ? "junction" : "file");
+        }
+        return original(dir, ...rest);
+      });
+      try { await initializationArchivePass({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays: 1 } }, collect(logs)); }
+      finally { spy.mockRestore(); }
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toStartWith(`isc: archive pass stopped at ${first}: `);
+      expect(logs[0]).toContain("which could not be shown to be gone");
+      expect(logs[0]).toContain("so whether another pass archived it is unknown");
+      expect((await checkLiveJob(second)).ok).toBe(true); // the next job is untouched
+      expect(await exists(archivePathOf(second))).toBe(false);
+      expect((await lstat(final)).isSymbolicLink()).toBe(true);
+    }
   });
 
   test("a job gone with a file at its archive's name that cannot be inspected stops the batch, the next job untouched: an I/O failure and a missing tar alike", async () => {

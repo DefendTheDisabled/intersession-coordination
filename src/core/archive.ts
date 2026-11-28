@@ -21,8 +21,8 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { Stats } from "node:fs";
-import { chmod, link, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { chmod, link, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { fail, internal, type IscError } from "./errors.js";
 import { run } from "./exec.js";
 import { isValidJobId, isValidProject, tsToInstant } from "./model.js";
@@ -616,7 +616,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
 /**
  * What is at a vanished job's archive name, in its project's `_archive` where that leads now: `archived` for an
  * archive of this job that the checks `view --archive` applies accept; `dangling` for a link or junction there whose
- * target is certainly gone; `unknown`, with why, for anything else there (a folder, a link that leads somewhere, a
+ * target is proven absent by the same rule as any other name (entry.ts); `unknown`, with why, for anything else there (a folder, a link that leads somewhere, a
  * file that could not be inspected, `tar` unavailable included); null when nothing is there or `_archive` cannot be found.
  */
 type Meanwhile = { kind: "archived" } | { kind: "dangling" | "unknown"; why: string } | null;
@@ -630,7 +630,17 @@ async function meanwhile(here: string, slotPath: string): Promise<Meanwhile> {
   if (found === null) return null;
   if (found.isSymbolicLink()) {
     const target = await stat(final).catch((e: NodeJS.ErrnoException) => e);
-    if (target instanceof Error && target.code === "ENOENT") return { kind: "dangling", why: `${final} is a link or junction that leads nowhere, not an archive` };
+    if (target instanceof Error && target.code === "ENOENT") {
+      // `stat` answers ENOENT both when the link's target is missing and when a folder above the target cannot be
+      // reached (a disconnected volume, a link there that leads nowhere). Only the first is a link that leads nowhere.
+      const to = await readlink(final).then((t) => resolve(dirname(final), t), () => null);
+      if (to === null) return { kind: "unknown", why: `${final} is a link or junction whose target could not be read` };
+      const gone = await lstatOrAbsent(to).then((s) => s === null, (e: Error) => e);
+      if (gone === true) return { kind: "dangling", why: `${final} is a link or junction that leads nowhere, not an archive` };
+      return { kind: "unknown", why: gone === false
+        ? `${final} is a link or junction to ${to}, which is there but could not be followed`
+        : `${final} is a link or junction to ${to}, which could not be shown to be gone (${gone.message})` };
+    }
     return { kind: "unknown", why: `${final} is a link or junction${target instanceof Error ? ` that could not be followed (${target.message})` : ""}, not an archive ISC checked` };
   }
   if (!found.isFile()) return { kind: "unknown", why: `${final} is not a file` };
