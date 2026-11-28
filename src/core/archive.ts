@@ -290,12 +290,15 @@ export async function withCollision(jobDir: string, verdict: Eligibility): Promi
   return verdict;
 }
 
-/** Best-effort discard of an unpublished temporary; §10.2 reports the path when cleanup fails. */
+/**
+ * Best-effort discard of an unpublished temporary and the private staging folder ISC made
+ * for it; §10.2 reports the path when cleanup fails.
+ */
 async function discardTemp(temp: string, warn: Warn): Promise<void> {
   try {
-    await rm(temp, { force: true });
+    await rm(dirname(temp), { recursive: true, force: true });
   } catch {
-    warn(`isc: could not remove the temporary archive ${temp}; remove it manually`);
+    warn(`isc: could not remove the temporary archive ${temp}; remove its folder ${dirname(temp)} manually`);
   }
 }
 
@@ -537,14 +540,23 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   // lock in step 4. Elapsed-time reasoning is never a substitute (§10.2).
   const capturedHighWater = (await replayFile(join(jobDir, "events.jsonl"))).highWater;
 
-  const temp = join(archiveDir, `.${id}.${process.pid}-${randomBytes(6).toString("hex")}.tar.gz.part`);
+  // tar writes into a folder of its own that only this user can open, so the job's messages are
+  // never readable by others while compressed, however open `_archive` itself is; the finished
+  // archive is then made private and moved into `_archive` in one rename on the same filesystem.
+  const staging = join(archiveDir, `.${id}.isc-tmp-archive-${process.pid}-${randomBytes(6).toString("hex")}`);
+  try {
+    await mkdir(staging, { mode: DIR_MODE });
+  } catch (err) {
+    throw internal(`creating the archive's staging folder ${staging}`, err);
+  }
+  const temp = join(staging, `${id}.tar.gz`);
   const made = await tar(["-czf", temp, "-C", tree.namespace, ...excludes(id), id]);
   if (made.missing) throw fail("INTERNAL", `the tar executable ${TAR} was not found`, { tar: TAR });
   if (made.code !== 0) {
     await discardTemp(temp, warn);
     throw fail("INTERNAL", `tar failed to compress ${jobDir} (exit ${made.code}): ${made.stderr.trim()}`, { job: jobDir });
   }
-  // tar creates the file with the umask's mode; the archive holds the job's messages, so it is private like the job.
+  // tar creates the file with the umask's mode; once published it is private like the job.
   if (POSIX) {
     try { await chmod(temp, FILE_MODE); }
     catch (err) { await discardTemp(temp, warn); throw internal(`making the temporary archive ${temp} private`, err); }
@@ -611,6 +623,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
       } catch (err) {
         throw internal(`publishing the archive to ${finalPath}`, err);
       }
+      await rmdir(staging).catch(() => warn(`isc: could not remove the archive's staging folder ${staging}; remove it by hand`));
 
       // Contents go before .lock: a late writer cannot repair/append a vanished log. A late or
       // changed entry stops removal there, so what the archive does not hold is never deleted.
@@ -637,7 +650,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
     // Any failed recheck, lock failure, or publication failure discards the temporary
     // when possible and leaves the live job untouched. After a successful rename the
     // temporary no longer exists, so a later failure never deletes the published copy.
-    if (await pathExists(temp)) await discardTemp(temp, warn);
+    if (await pathExists(staging)) await discardTemp(temp, warn);
     throw err;
   }
 }

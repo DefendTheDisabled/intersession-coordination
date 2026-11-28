@@ -575,7 +575,13 @@ has changed, gone or been added since. It then removes only those folders and fi
 temporaries, deepest first. A file that arrives or changes meanwhile stops the removal where it is
 found: the archive and what is left of the job both remain, and the error names where removal
 stopped. A batch names each job it keeps live and goes on to the next. The job's lock orders ISC's
-own writes, not other programs', so keep other programs out of a job while it is archived. ISC runs
+own writes, not other programs', so keep other programs out of a job while it is archived. `tar`
+writes the archive into a hidden staging folder of its own in `_archive`,
+`<root>/<project>/_archive/.<job>.isc-tmp-archive-*`, created so that only you can open it on Linux,
+and the finished archive, readable only by you, is then moved into place; `_archive`'s own
+permissions are left as they are. An interrupted archive can leave that folder behind. It is never
+read and blocks nothing; remove it once no `isc archive` and no automatic archiving of that job is
+running. ISC runs
 `tar` without the `TAR_OPTIONS`, `TAR_READER_OPTIONS` and `TAR_WRITER_OPTIONS` variables of your
 environment, which would otherwise change what it archives. Two limits remain: `tar`'s exclusion of
 the job's own lock also matches a user's `.lock` file in a folder named like the job, such as

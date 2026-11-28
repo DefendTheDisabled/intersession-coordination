@@ -719,7 +719,7 @@ describe("archive proves its copy before removing the job", () => {
     expect((err as IscError).message).toMatch(pattern);
     expect((await checkLiveJob(dir)).ok).toBe(true); // the job is kept live
     expect(await exists(archivePathOf(dir))).toBe(false); // and nothing was published
-    expect((await readdir(join(dir, "..", "_archive")).catch(() => [])).filter((n) => n.endsWith(".part"))).toEqual([]);
+    expect((await readdir(join(dir, "..", "_archive")).catch(() => [])).filter((n) => n.includes(".isc-tmp-archive-"))).toEqual([]);
   };
 
   test("a user's .lock in a subfolder is archived and restored; one in a nested folder named like the job is refused and the job kept", async () => {
@@ -843,7 +843,7 @@ describe("archive proves its copy before removing the job", () => {
     const root = await newRoot();
     const waitForTemp = async (dir: string) => {
       const folder = join(dir, "..", "_archive");
-      for (let i = 0; i < 400 && !(await readdir(folder).catch(() => [])).some((n) => n.endsWith(".part")); i++) await new Promise((r) => setTimeout(r, 10));
+      for (let i = 0; i < 400 && !(await readdir(folder).catch(() => [])).some((n) => n.includes(".isc-tmp-archive-")); i++) await new Promise((r) => setTimeout(r, 10));
       await new Promise((r) => setTimeout(r, 800));
     };
     const during = async (id: string, change: (dir: string) => Promise<void>) => {
@@ -932,6 +932,62 @@ describe("archive proves its copy before removing the job", () => {
     await restoreJob(dir, noop);
     expect(await readFile(join(dir, "notes.txt"), "utf8")).toBe("kept\n");
   });
+});
+
+describe("archive temporaries are private from their first byte (POSIX)", () => {
+  /** A job with an incompressible file large enough that compressing it takes a while. */
+  async function slowJob(root: string, id: string): Promise<string> {
+    const dir = await makeJob(root, terminalLog(5), id);
+    const { randomBytes } = await import("node:crypto");
+    await writeFile(join(dir, "payload.bin"), randomBytes(48 * 1024 * 1024));
+    return dir;
+  }
+  /** Every entry of `_archive` another account could read: a folder open to others, or a file readable by them. */
+  async function exposed(archiveDir: string): Promise<string[]> {
+    const found: string[] = [];
+    for (const name of await readdir(archiveDir).catch(() => [] as string[])) {
+      const s = await stat(join(archiveDir, name)).catch(() => null);
+      if (s && (s.mode & 0o077) !== 0) found.push(`${name} ${(s.mode & 0o777).toString(8)}`);
+    }
+    return found;
+  }
+
+  test.if(process.platform !== "win32")("while tar writes into an _archive folder others can open, nothing in it is readable by others; the folder keeps its mode", async () => {
+    const previous = process.umask(0o022);
+    try {
+      const root = await newRoot(), dir = await slowJob(root, "job-a"), archiveDir = join(root, "proj", "_archive");
+      await mkdir(archiveDir, { mode: 0o755 });
+      let done = false;
+      const archived = archiveJob(dir, 1, noop).finally(() => { done = true; });
+      const seen = new Set<string>(), samples: string[] = [];
+      while (!done) {
+        for (const name of await readdir(archiveDir).catch(() => [] as string[])) seen.add(name);
+        samples.push(...(await exposed(archiveDir)).filter((n) => !n.startsWith("job-a.tar.gz ")));
+        await new Promise((r) => setTimeout(r, 2));
+      }
+      const archive = await archived;
+      expect([...seen].some((n) => n.includes(".isc-tmp-archive-") || n.endsWith(".part"))).toBe(true); // calibration: the write was observed
+      expect(samples).toEqual([]);
+      expect((await stat(archiveDir)).mode & 0o777).toBe(0o755);
+      expect((await stat(archive)).mode & 0o777).toBe(0o600);
+    } finally { process.umask(previous); }
+  }, 60_000);
+
+  test.if(process.platform !== "win32")("an archive interrupted mid-write leaves only a private staging folder, and the job live", async () => {
+    const root = await newRoot(), dir = await slowJob(root, "job-a"), archiveDir = join(root, "proj", "_archive");
+    await mkdir(archiveDir, { mode: 0o755 });
+    const src = join(import.meta.dir, "..", "..", "src", "core", "archive.ts");
+    const child = spawn(process.execPath, ["-e", `process.umask(0o022); const { archiveJob } = await import(${JSON.stringify(src)}); await archiveJob(${JSON.stringify(dir)}, 1, () => {});`], { stdio: "ignore" });
+    for (let i = 0; i < 2000 && !(await readdir(archiveDir)).some((n) => n.includes(".isc-tmp-archive-") || n.endsWith(".part")); i++) await new Promise((r) => setTimeout(r, 2));
+    child.kill("SIGKILL");
+    await new Promise((r) => child.on("exit", r));
+    await new Promise((r) => setTimeout(r, 3000)); // tar, orphaned, may still finish writing
+    const left = await readdir(archiveDir);
+    expect(left.some((n) => n.includes(".isc-tmp-archive-") || n.endsWith(".part"))).toBe(true); // the write was interrupted
+    expect(await exposed(archiveDir)).toEqual([]);
+    expect((await checkLiveJob(dir)).ok).toBe(true);
+    expect(await exists(archivePathOf(dir))).toBe(false);
+  }, 60_000);
 });
 
 test.if(process.platform !== "win32")("under a 022 umask, the _archive folder ISC creates is 0700 and the archive 0600, and it still restores", async () => {
@@ -1183,7 +1239,7 @@ describe("U-9/U-10 instrumented real-filesystem schedules", () => {
     expect(f.gate.map((g: Facts) => g.outcome)).toEqual(["ok", "ENOENT"]);
     expect(f.gate[1].frames.some((s: string) => s.includes("store.ts"))).toBe(true);
     expect(f.atGate).toMatchObject({ jobA: true, finalA: false, lockA: false });
-    expect(f.atGate.archive.filter((n: string) => n.endsWith(".tar.gz.part"))).toHaveLength(2);
+    expect(f.atGate.archive.filter((n: string) => n.includes(".isc-tmp-archive-"))).toHaveLength(2);
     expect(f.afterFirst).toMatchObject({ jobA: false, jobB: false, finalA: true, finalB: true, lockA: false });
     expect(f.logs.p1).toEqual([`isc: archived ${archivePathOf(dirA)}`, `isc: archived ${archivePathOf(dirB)}`]);
     expect(f.logs.p2).toEqual(["isc: skipping proj/job-a: already archived by a concurrent pass", "isc: skipping proj/job-b: already archived by a concurrent pass"]);

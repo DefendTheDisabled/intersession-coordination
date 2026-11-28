@@ -180,9 +180,9 @@ async function vanish(): Promise<void> {
 }
 async function denied(): Promise<void> {
   const p = initializationArchivePass(cfg, warnTo(log1)); running.push(p); await parked(0, p, "pass");
-  const part = ((await entries(ARCHIVE_DIR)) ?? []).find((name) => name.endsWith(".tar.gz.part"));
-  if (!part) throw new Error("parked pass has no verified temporary");
-  await real.copyFile(join(ARCHIVE_DIR, part), FINAL_A); facts.atGate = await snapshot();
+  const staging = ((await entries(ARCHIVE_DIR)) ?? []).find((name) => name.startsWith(".job-a.isc-tmp-archive-"));
+  if (!staging) throw new Error("parked pass has no verified temporary");
+  await real.copyFile(join(ARCHIVE_DIR, staging, "job-a.tar.gz"), FINAL_A); facts.atGate = await snapshot();
   slots[0]!.fail = Object.assign(new Error(`${ERRNO}: permission denied, open '${LOCK_A}'`), { code: ERRNO, syscall: "open", path: LOCK_A });
   slots[0]!.release.resolve(); facts.status1 = await within(settle(p), PASS_MS, "denied-create batch"); facts.final = await snapshot();
 }
