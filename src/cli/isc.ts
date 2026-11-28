@@ -12,7 +12,7 @@
  */
 import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { archiveJob, enumerateArchives, evaluateEligibility, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, withCollision } from "../core/archive.js";
+import { archiveJob, enumerateArchives, evaluateEligibility, physicalJob, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, stoppedByMove, withCollision } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
@@ -838,25 +838,47 @@ async function cmdReopen(p: Parsed, resolver: Resolver, cfg: ConfigValues): Prom
   admit(reason, cfg.message.maxSubjectChars, "reason");
   const addr = await resolver.job(need(p, "--job"));
   if (addr.project === "global" && QUEUE_ID.test(addr.id)) throw fail("VALIDATION", "queue-family jobs cannot be reopened");
-  let restored: string | null = null; // the archive this invocation restored from
-  if (!(await pathExists(addr.dir))) {
+  // Where the job physically is, found once: the restore's destination, the append and the archive cleanup
+  // all use it, so a root moved meanwhile never makes this reopen append to, or clean up after, another job.
+  const target = await physicalJob(addr.dir);
+  let restored: { dest: string; archive: string } | null = null; // what this invocation restored, and from where
+  if (!(await pathExists(target ?? addr.dir))) {
     try {
-      restored = (await restoreFrom(addr.dir, warn)).archive;
+      restored = await restoreFrom(addr.dir, warn);
     } catch (err) {
-      // Only an occupied destination or disappeared archive can be a competing restore/reopen.
-      if (!(err instanceof IscError) || !["VALIDATION", "NOT_FOUND"].includes(err.code) || !(await checkLiveJob(addr.dir)).ok) throw err;
+      // Only an occupied destination or disappeared archive can be a competing restore/reopen, and only at this
+      // same physical destination; a restore that saw a folder move, or a job now found elsewhere, stops here.
+      const competing = err instanceof IscError && ["VALIDATION", "NOT_FOUND"].includes(err.code) && !stoppedByMove(err)
+        && target !== null && (await physicalJob(addr.dir)) === target && (await checkLiveJob(target)).ok;
+      if (!competing) throw err;
     }
   }
-  const { state } = await liveJob(resolver, p);
-  if (!state.closed) throw fail("VALIDATION", `job ${addr.canonical} is already open`);
-  await withJobLock(addr.dir, warn, async (job) => {
+  const here = restored?.dest ?? target;
+  if (here === null) {
+    await liveJob(resolver, p); // reports why there is no job here
+    throw fail("NOT_FOUND", `no live job at ${addr.dir}`, { job: addr.canonical });
+  }
+  const moved = async (): Promise<void> => {
+    const now = await physicalJob(addr.dir);
+    if (now !== here) {
+      throw fail("VALIDATION", `reopen of ${addr.canonical} stopped: ${addr.dir} now leads to ${now ?? "nothing"}, not to ${here}${restored ? ", where this reopen restored the job" : ""}; nothing was appended${restored ? ` and the archive ${restored.archive} is kept` : ""}`,
+        { job: addr.canonical });
+    }
+  };
+  await moved();
+  const live = await checkLiveJob(here);
+  if (!live.ok) throw fail("VALIDATION", `invalid job directory ${here}: ${live.reason}`, { job: here, reason: live.reason });
+  emitReplayWarnings(live.state);
+  if (!live.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is already open`);
+  await withJobLock(here, warn, async (job) => {
+    await moved();
     if (!job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is already open`);
     const makers: ((seq: number) => IscEvent)[] = [(seq) => ({ seq, kind: "reopen", ts: nowTs(), by, reason })];
     if (!job.state.bySession.get(sessionOf(by))?.active) makers.push((seq) => ({ seq, kind: "join", ts: nowTs(), by, groups: ["main"], start_at: seq }));
     const [res] = await job.append(...makers);
     // An existing live copy can be an incomplete archive-removal failure, not a full restore.
-    if (restored) await removeStaleArchive(restored, warn);
-    else if (await pathExists(archivePathOf(addr.dir))) warn(`isc: retained existing archive ${archivePathOf(addr.dir)}; this invocation did not establish a complete restore; archive refuses overwrite and automatic batches skip this job while the final archive remains; investigate the retained copies before cleanup`);
+    if (restored) await removeStaleArchive(restored.archive, warn);
+    else if (await pathExists(archivePathOf(here))) warn(`isc: retained existing archive ${archivePathOf(here)}; this invocation did not establish a complete restore; archive refuses overwrite and automatic batches skip this job while the final archive remains; investigate the retained copies before cleanup`);
     emit(`reopened ${addr.canonical} at seq ${res!.seq}`);
   });
 }

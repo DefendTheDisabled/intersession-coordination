@@ -624,7 +624,11 @@ folder on the job's physical path with a link while an archive runs is outside t
 ISC serves. A restore refuses an existing
 destination. `isc restore` keeps the archive. `isc reopen` restores an archived job the same way
 and records the reopen; then, only if that same invocation restored the job, it tries to remove
-the archive. If removal fails, or the job was already live beside an archive (for example after a
+the archive it restored from. It finds the job's folder once, following any link then, and the
+restore, the reopen record and that removal all use it: if the job's path leads elsewhere before
+the reopen is recorded, as when a root is moved, the reopen stops with nothing recorded and the
+archive kept. A restore that loses to a competing restore or reopen of the same job, in the same
+place, goes on with the job that one put there. If removal fails, or the job was already live beside an archive (for example after a
 competing restore), the archive stays and ISC warns; the reopen stands. While such an archive
 remains, `isc archive` refuses to overwrite it and automatic archiving skips the job, so look into
 the two copies rather than assume the archive is stale. A restore starts the system's `tar` as a

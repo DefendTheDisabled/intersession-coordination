@@ -528,6 +528,12 @@ async function bound(what: string, named: string): Promise<Bound | null> {
   }
 }
 
+/** Restores stopped because a folder moved: never a competing restore's success (see `stoppedByMove`). */
+const movedStops = new WeakSet<Error>();
+
+/** Whether `err` is a restore that stopped because a folder it used had moved. */
+export const stoppedByMove = (err: unknown): boolean => err instanceof Error && movedStops.has(err);
+
 /** How a bound folder no longer leads where it did when checked, or null when none has moved. */
 async function moved(folders: readonly Bound[]): Promise<string | null> {
   for (const f of folders) {
@@ -823,7 +829,9 @@ export async function restoreFrom(jobDir: string, warn: Warn): Promise<{ dest: s
     // in it is lost, and no partial job is visible either way.
     const away = await moved(folders);
     if (away) {
-      throw fail("VALIDATION", `restore of ${jobDir} stopped: ${away}. The archive is retained and nothing was restored.`, { archive: archivePath, job: dest });
+      const stop = fail("VALIDATION", `restore of ${jobDir} stopped: ${away}. The archive is retained and nothing was restored.`, { archive: archivePath, job: dest });
+      movedStops.add(stop);
+      throw stop;
     }
     if (await destinationPresent(dest)) throw occupied();
     try {

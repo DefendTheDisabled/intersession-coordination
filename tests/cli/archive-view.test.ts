@@ -33,8 +33,8 @@ beforeEach(async () => {
   await writeFile(join(dir, "events.jsonl"), encode()); await writeFile(join(dir, "plan.md"), PLAN);
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
-async function isc(args: string[], env: Record<string, string> = {}, cli = CLI) {
-  const c = childProcess.spawn(process.execPath, ["--no-env-file", "run", cli, "--root", root, ...args], {
+async function isc(args: string[], env: Record<string, string> = {}, cli = CLI, at = root) {
+  const c = childProcess.spawn(process.execPath, ["--no-env-file", "run", cli, "--root", at, ...args], {
     cwd: root, windowsHide: true, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
       TEMP: process.env.TEMP, TZ: process.env.TZ, XDG_CONFIG_HOME: join(root, "xdg"), ...env },
   });
@@ -232,6 +232,82 @@ await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
   expect(r.code).toBe(0); expect(r.stdout).toContain("reopened demo/j"); expect(r.stderr).toContain("could not remove stale archive");
   expect(r.stderr).toContain("archive refuses overwrite and automatic batches skip this job while the final archive remains");
   expect((await logState()).closed).toBe(false); expect((await readArchive(dir)).state.closed).toBe(true);
+});
+
+/** A folder link: a junction on Windows, which needs no privilege; a symbolic link elsewhere. */
+const LINK_TYPE = process.platform === "win32" ? "junction" : "dir";
+/**
+ * The root as a link to one volume, where the job is archived, with another closed job of the same name on a
+ * second volume, as a root moved to another volume leaves it. `swap` is source text that re-points the link
+ * to the second volume, for a wrapper to run at a chosen moment.
+ */
+async function linkedRoot() {
+  const { symlink } = await import("node:fs/promises");
+  const first = join(root, "volume-a"), second = join(root, "volume-b"), link = join(root, "linked-root");
+  await cp(join(root, "demo"), join(first, "demo"), { recursive: true });
+  await cp(join(root, "demo"), join(second, "demo"), { recursive: true });
+  await writeFile(join(second, "demo", "j", "plan.md"), "## The other job's plan\n\n");
+  await symlink(first, link, LINK_TYPE);
+  const via = (args: string[], cli = CLI) => isc(args, {}, cli, link);
+  expect((await via(["archive", "--job", "demo/j"])).code).toBe(0);
+  const job = join(first, "demo", "j"), other = join(second, "demo", "j"), stored = archivePathOf(job);
+  const swap = `{ const fs = await import('node:fs/promises'); await (process.platform === 'win32' ? fs.rmdir : fs.unlink)(${JSON.stringify(link)}); await fs.symlink(${JSON.stringify(second)}, ${JSON.stringify(link)}, ${JSON.stringify(LINK_TYPE)}); }`;
+  const otherBefore = await tree(other), archiveBefore = await readFile(stored);
+  const unlinkRoot = async () => { const fs = await import("node:fs/promises"); await (process.platform === "win32" ? fs.rmdir : fs.unlink)(link); };
+  return { job, other, stored, via, swap, otherBefore, archiveBefore, unlinkRoot };
+}
+
+test("a reopen through a linked root restores, records the reopen and removes the archive where the job is; the other volume is untouched", async () => {
+  const r = await linkedRoot();
+  const out = await r.via(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"]);
+  expect(out.code).toBe(0); expect(out.stdout).toBe("reopened demo/j at seq 9\n");
+  expect(replay(await readFile(join(r.job, "events.jsonl"))).closed).toBe(false);
+  expect(await stat(r.stored).catch(() => null)).toBeNull();
+  expect(await tree(r.other)).toEqual(r.otherBefore);
+  await r.unlinkRoot();
+});
+
+test("a root moved between the restore and the append stops the reopen: the other volume's job and the archive stay as they were", async () => {
+  const r = await linkedRoot(), wrapper = join(root, "move-before-lock.ts"), store = pathToFileURL(join(import.meta.dir, "../../src/core/store.ts")).href;
+  await writeFile(wrapper, `import * as store from ${JSON.stringify(store)}; import {spyOn} from 'bun:test';
+const original=store.withJobLock; spyOn(store,'withJobLock').mockImplementation(async (dir,warn,fn)=>{ ${r.swap} return original(dir,warn,fn); });
+await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
+  const out = await r.via(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], wrapper);
+  expect(out.code).toBe(5); expect(out.stdout).toBe("");
+  expect(out.stderr).toContain("reopen of demo/j stopped:");
+  expect(out.stderr).toContain("nothing was appended and the archive");
+  expect(await tree(r.other)).toEqual(r.otherBefore); // no reopen on the other job
+  expect(await readFile(r.stored)).toEqual(r.archiveBefore); // and the archive kept
+  expect(replay(await readFile(join(r.job, "events.jsonl"))).closed).toBe(true); // the restored job, not reopened
+  await r.unlinkRoot();
+});
+
+test("a root moved before the restore is no competing restore: nothing is appended anywhere and the archive stays; a restore that lost to a real competitor at the same place still reopens", async () => {
+  const r = await linkedRoot(), archive = pathToFileURL(join(import.meta.dir, "../../src/core/archive.ts")).href;
+  const moved = join(root, "move-before-restore.ts");
+  await writeFile(moved, `import * as archive from ${JSON.stringify(archive)}; import {spyOn} from 'bun:test';
+const original=archive.restoreFrom; spyOn(archive,'restoreFrom').mockImplementation(async (dir,warn)=>{ ${r.swap} return original(dir,warn); });
+await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
+  const out = await r.via(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], moved);
+  expect(out.code).toBe(3); expect(out.stdout).toBe("");
+  expect(await tree(r.other)).toEqual(r.otherBefore);
+  expect(await readFile(r.stored)).toEqual(r.archiveBefore);
+  expect(await stat(r.job).catch(() => null)).toBeNull();
+  await r.unlinkRoot();
+  // Calibration with the root left in place: a competing restore of the same job finishes first, so this one finds the job there and reopens it.
+  const { symlink } = await import("node:fs/promises");
+  await symlink(join(root, "volume-a"), join(root, "linked-root"), LINK_TYPE);
+  const competing = join(root, "competing-restore.ts");
+  await writeFile(competing, `import * as archive from ${JSON.stringify(archive)}; import {spyOn} from 'bun:test';
+const original=archive.restoreFrom; spyOn(archive,'restoreFrom').mockImplementation(async (dir,warn)=>{ await original(dir,warn); return original(dir,warn); });
+await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
+  const won = await r.via(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"], competing);
+  expect(won.code).toBe(0); expect(won.stdout).toBe("reopened demo/j at seq 9\n");
+  expect(won.stderr).toContain("retained existing archive");
+  expect(await readFile(r.stored)).toEqual(r.archiveBefore);
+  expect(replay(await readFile(join(r.job, "events.jsonl"))).closed).toBe(false);
+  expect(await tree(r.other)).toEqual(r.otherBefore);
+  await r.unlinkRoot();
 });
 
 test("reopen is refused on an open job and accepted on a closed job", () => {
