@@ -594,11 +594,15 @@ permissions are left as they are. An interrupted archive can leave that folder b
 read and blocks nothing; remove it once no `isc archive` and no automatic archiving of that job is
 running. ISC runs
 `tar` without the `TAR_OPTIONS`, `TAR_READER_OPTIONS` and `TAR_WRITER_OPTIONS` variables of your
-environment, which would otherwise change what it archives. Two limits remain: `tar`'s exclusion of
+environment, which would otherwise change what it archives. Three limits remain: `tar`'s exclusion of
 the job's own lock also matches a user's `.lock` file in a folder named like the job, such as
 `<job>/notes/<job>/.lock`, so such a job is kept live rather than archived without that file; and
 on Windows a root whose path the system code page cannot represent cannot be archived, because
-`tar` cannot open it. A restore refuses an existing
+`tar` cannot open it; and ISC works by path, as Bun's file functions do, so re-pointing a link or
+junction above the job, or replacing a folder on its path with one, while an archive runs is
+outside the cooperating use ISC serves. Removal would then follow the new target: there it removes a
+file only if it is the very file it walked, but it can remove an empty folder, an ISC temporary or a
+`.lock` of the same name. Do not re-point a root's, project's or job's links while ISC runs. A restore refuses an existing
 destination. `isc restore` keeps the archive. `isc reopen` restores an archived job the same way
 and records the reopen; then, only if that same invocation restored the job, it tries to remove
 the archive. If removal fails, or the job was already live beside an archive (for example after a
@@ -662,6 +666,13 @@ folder owned by another account fails Git's own ownership check, since the user'
 `safe.directory` setting is not read, and the snapshot is reported as failed. Each Git step has a
 two-minute limit; a lock file a stopped step leaves stays for the user to remove. When `close`
 cannot read the repository's HEAD, it reports the failure rather than take the snapshot as missing.
+Two limits follow from ISC serving one user and cooperating agents. The job's own `.git/config` is
+ISC's, created with Git's defaults, and the snapshot reads it: whoever edits it, or restores an
+archive whose `.git` was edited, takes responsibility for what it then makes Git run. And ISC
+checks only that `.git` itself is the job's own folder, holding none of the files with which Git
+borrows another repository's objects or references; a link made elsewhere inside `.git` is not
+checked. ISC fences neither, because only a change to ISC's own repository makes them, and checking
+every file Git reads would mean redoing Git's own repository checks.
 All writers sharing a root must use compatible ISC code; do not downgrade across newer record
 kinds without a compatibility review. An ISC build that meets a record kind it does not know
 skips that record with a warning, so it computes a different roster, unread list or queue from the
