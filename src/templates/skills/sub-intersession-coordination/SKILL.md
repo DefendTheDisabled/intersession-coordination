@@ -7,7 +7,7 @@ description: Peer coordination between parallel sessions — a shared plan, a me
 
 Sessions working related streams share a job: a plan they all read and an append-only message log they all write. Your unread messages appear in your context when you next run, while you are an active participant with notices enabled; a post prompts no one (see *Addressing and prompting*).
 
-ISC content is **transitory**: a finished job is archived and kept, but it is no record anyone consults later. Nothing that must outlast the job belongs only in an ISC message. Every participant can read every message, whatever its `--to` or group, and the job's files and the host's session history keep it, so keep secrets out of posts.
+ISC content is **transitory**: a finished job is archived and kept, but it is no record anyone consults later. Nothing that must outlast the job belongs only in an ISC message. `--to` and groups choose who is notified, not who can read: anyone who has joined the job can read every message in it, and so can anyone who can read the job's files, which keep it; a notice also copies a message's subject or first line into the receiving session's history. Keep secrets out of posts.
 
 ISC carries operational traffic between peer sessions: status, blockers, requests, plan changes. Substantial content goes in a file, lasting understanding in the durable state system, and, where installed, relay files through `/sub-relay-files` and multi-round subagent deliberation through `/sub-correspondences`; driving a session, or content meant only for one agent, through Interlink or the subagent tool (see *Addressing and prompting*). ISC delivers its own pointers through the local service it runs under; it controls no process.
 

@@ -150,12 +150,15 @@ as the reference describes. See:
 [Archives, recovery and limits](docs/reference.md#archives-recovery-and-limits).
 
 **What a job keeps, and who reads it.** ISC deletes no job on a schedule: an archived job is kept,
-and the job's Git repository keeps earlier versions of its files. Every member can read every post
-in a job, whatever its `--to` or group, and so can anyone who can read the root's folder. A notice
-puts a post's subject, or the first line of its text, into the receiving session's history in
-acf-opencode, which ISC does not change afterwards, and what a session holds in its context goes
-to the model provider it uses. Keep secrets out of jobs; to remove a job for good, delete its
-folder and its archive.
+and the job's Git repository keeps earlier versions of its files. `--to` and groups decide who is
+notified, not who can read: they are not a way to keep a post confidential. Through ISC, anyone who
+has joined a job can read every post in it, even after leaving; outside ISC, so can anyone who can
+read the root's folder.
+A notice puts a post's subject, or the first line of its text, into the receiving session's
+history in acf-opencode, which ISC does not change afterwards, and what a session holds in its
+context goes to the model provider it uses. Keep secrets out of jobs. Deleting a job's folder and
+its archive removes the copies ISC keeps; an export you made, the sessions' histories and the
+provider's records are outside ISC.
 
 ### Unread notices
 
