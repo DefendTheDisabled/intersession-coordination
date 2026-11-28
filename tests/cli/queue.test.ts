@@ -520,7 +520,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).toContain("**before you end your turn waiting on a reply, make sure each agent you are waiting on was prompted**");
   // The skill defines what can prompt an agent and how a subagent is reached; it routes no reader by role or tool.
   expect(text).toContain("Each of these can prompt an addressee; which to use is your choice:");
-  expect(text).toContain("- **An Interlink message.** Where the native `interlink` tool is enabled, it carries messages and tasks between top-level sessions on one service, as its description defines. `/sub-instance-interlink` reaches the sessions its description names.");
+  expect(text).toContain("- **An Interlink message.** Where the native `interlink` tool is enabled, it carries messages and tasks between top-level sessions on one service, as its description defines. Where installed, `/sub-instance-interlink` reaches the sessions its description names.");
   expect(text).toContain("- **The subagent tool.** Through it a parent resumes its own subagent or adds to its open Task; the subagent answers by its return. A subagent is reached through its parent, so from outside its tree, through the top-level session it runs under.");
   expect(text).toContain("through Interlink or the subagent tool (see *Addressing and prompting*).");
   expect(text).not.toContain("**An Interlink message** (`/sub-instance-interlink`)");
@@ -531,7 +531,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).not.toContain("--as-user"); expect(text).not.toContain("needs no repeat");
   expect(/^description: (.*)$/m.exec(text)![1]).toContain("whole-machine work (GPU, timing, load-sensitive tests or memory-heavy runs)");
   // The description, always in the skills list, single-homes the isc shorthand that pointers and notices use.
-  expect(/^description: (.*)$/m.exec(text)![1]).toContain("(`isc` is `bun run` with the path in the `ISC_CLI` environment variable)");
+  expect(/^description: (.*)$/m.exec(text)![1]).toContain("(`isc` is `bun --no-env-file` with the path in the `ISC_CLI` environment variable)");
   expect(text).toContain("When your part of a job is done, `leave` it, so that no one addresses or wakes you for it.");
   expect(text).toContain('A director that wants a subagent not to wake others says "no ISC wakes".');
   expect(text).not.toMatch(/D8 decides|D8[^\n]*pending/);

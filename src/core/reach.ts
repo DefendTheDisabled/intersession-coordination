@@ -162,7 +162,7 @@ export function renderPointer(routes: Route[], p: Pointer): string {
 }
 
 function activity(s: ReachSession, senderChain?: Chain, consoleUser = false): string {
-  const attention = consoleUser ? "" : "; for earlier attention address the Principal if joined, or tell the user (--tag USER)";
+  const attention = consoleUser ? "" : "; for earlier attention address the top-level session above it if joined, or tell the user (--tag USER)";
   if (classification(s) === "yielded") return `waiting on its subagents (idle since ${time(s.idleSince)}): reads it when one of them returns${attention}`;
   let out = s.activity?.tools.map((t) => `running ${normalizeLine(t.name)} since ${time(t.sinceMs)}`).join("; ")
     || "running, no tool call in progress";

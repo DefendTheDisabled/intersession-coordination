@@ -16,7 +16,7 @@
     "test": "bun test",
     "typecheck": "bun run --bun tsc --noEmit && bun run --bun tsc -p tsconfig.tui.json",
     "typecheck:host": "bun scripts/host-tsconfig.ts && bun run --bun tsc -p tsconfig.tui-host.json",
-    "isc": "bun run src/cli/isc.ts"
+    "isc": "bun --no-env-file src/cli/isc.ts"
   },
   "devDependencies": {
     "@types/bun": "1.3.14",

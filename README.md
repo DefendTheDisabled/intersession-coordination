@@ -147,6 +147,14 @@ a job. An interrupted restore can leave a hidden staging folder beside the job's
 as the reference describes. See:
 [Archives, recovery and limits](docs/reference.md#archives-recovery-and-limits).
 
+**What a job keeps, and who reads it.** ISC deletes no job on a schedule: an archived job is kept,
+and the job's Git repository keeps earlier versions of its files. Every member can read every post
+in a job, whatever its `--to` or group, and so can anyone who can read the root's folder. A notice
+puts a post's subject, or the first line of its text, into the receiving session's history in
+acf-opencode, which ISC does not change afterwards, and what a session holds in its context goes
+to the model provider it uses. Keep secrets out of jobs; to remove a job for good, delete its
+folder and its archive.
+
 ### Unread notices
 
 From the logs, the plugin works out each session's unread posts and any update about its claim in
@@ -256,8 +264,11 @@ stands; or `admission unknown (message <id>): do not resend`, when ISC had prepa
 not confirm admission, so it may have arrived and neither ISC nor the sender sends it again.
 
 Waking exists because posts to idle sessions waited: an ordinary post starts no turn, so an idle
-session sees it only when something else makes it run ([Evidence](#evidence)). Waking is still a
-choice, not a rule. A wake that resumes an idle top-level session starts a model turn there, which
+session sees it only when something else makes it run ([Evidence](#evidence)). The skill sets one
+rule: before an agent ends its turn waiting on a reply, it makes sure that each agent it waits on,
+and each addressee that must act, was prompted, by a wake or another way; a post no one must act on
+now needs no prompt. Which way, and whether a post needs one, is the agent's choice. A wake that
+resumes an idle top-level session starts a model turn there, which
 costs model use and takes that session's attention from its own work, and a session can be idle on
 purpose: finished, or waiting for the user. Many posts need no answer before the addressee next
 runs. Sean P. Smith, who designs ISC, wrote in his design notes after asking the agents that use
@@ -570,7 +581,8 @@ the service starts. Make those edits with the service stopped, as step 4 describ
 
    Every session that should share jobs must use that root; a home built from a copy of another
    home's data, or one that must not join another home's jobs, needs a root of its own (step 5).
-   A root is for one user: put it where other accounts cannot read it
+   A root is for one user, and for one system's processes: put it where other accounts cannot
+   read it, and do not write to one root from both Windows and WSL
    ([access](docs/reference.md#configuration)).
    If `isc.jsonc` is missing and Git
    discovery succeeds, the plugin creates it with a `.isc` directory as its default root, placed
@@ -674,10 +686,11 @@ once no claims are open and no leftover-load warning is pending
 ## Using ISC
 
 In an agent's shell inside acf-opencode, where the plugin has set `ISC_CLI`, run
-`bun run "$ISC_CLI" --help` (in PowerShell, `bun run "$env:ISC_CLI" --help`).
-Elsewhere, use `bun run /absolute/path/intersession-coordination/src/cli/isc.ts --help`.
-The skill and examples use **`isc` as shorthand for this invocation**; installation
-does not create a global binary.
+`bun --no-env-file "$ISC_CLI" --help` (in PowerShell, `bun --no-env-file "$env:ISC_CLI" --help`).
+Elsewhere, use `bun --no-env-file /absolute/path/intersession-coordination/src/cli/isc.ts --help`.
+`--no-env-file` keeps Bun from loading the current folder's `.env` files, whose values could
+otherwise change ISC's root, configuration or identity. The skill and examples use **`isc` as
+shorthand for this invocation**; installation does not create a global binary.
 
 | Work | Commands |
 |---|---|

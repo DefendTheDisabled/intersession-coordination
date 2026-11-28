@@ -19,7 +19,8 @@ statement.
 ## Configuration
 
 ISC reads `$XDG_CONFIG_HOME/opencode/isc.jsonc`, or
-`~/.config/opencode/isc.jsonc` when `XDG_CONFIG_HOME` is unset or empty. JSON comments and
+`~/.config/opencode/isc.jsonc` when `XDG_CONFIG_HOME` is unset or empty; a relative
+`XDG_CONFIG_HOME` is refused. JSON comments and
 trailing commas are supported, and so is one UTF-8 byte-order mark at the start of the file, as
 Windows Notepad saves one.
 
@@ -105,6 +106,12 @@ existing folder, such as a root made beforehand, keeps its own mode, and a job m
 release keeps its folder's. On Windows these modes do not apply: a job can be read by whoever can
 read its root's folder, so keep the root in a folder only the user can open, as the user's own
 profile is by default.
+
+A root that is written to must also belong to **one process-ID namespace**: one Windows system, or
+one Linux system or WSL distribution, not several sharing the folder. ISC treats a lock's or a
+claim's owner as gone when no process with its recorded ID runs where the check is made, so a
+writer on another system sharing the root could have its live lock broken or its running claim
+released.
 
 ## Shell variables
 
@@ -234,7 +241,7 @@ copy's service would be routed among the copy's sessions, not the original's.
   POSIX shell runs the CLI by its path, quoted, for example:
 
   ```sh
-  nohup bun run '/absolute/path/intersession-coordination/src/cli/isc.ts' watch --job 'my-app/auth-refactor' --keep-running > watch.log 2>&1 &
+  nohup bun --no-env-file '/absolute/path/intersession-coordination/src/cli/isc.ts' watch --job 'my-app/auth-refactor' --keep-running > watch.log 2>&1 &
   ```
 
   Substitute the installed path and a live job in the ISC root you use.
@@ -590,11 +597,9 @@ ISC never reads it, it never blocks a later restore, and each restore of that jo
 project folder names it in a warning as either still in use or left by an interrupted restore, since
 its presence shows neither. ISC does not delete it, because nothing ISC can check shows that the restore that made it,
 and the extractor that restore started, have stopped: the number in the folder's name is the
-process ID of the restoring command, not of its extractor, in the PID namespace of the system that
-ran it, perhaps another one sharing the root. Remove the folder by hand only with positive evidence,
-on every system that uses the shared root (each Windows and WSL or Linux environment), that no
-`isc restore` or `isc reopen` of that job and no `tar` extracting into that folder is still
-running. If you cannot establish that, leave the folder: it costs only disk space. The single-step
+process ID of the restoring command, not of its extractor. Remove the folder by hand only with
+positive evidence that no `isc restore` or `isc reopen` of that job and no `tar` extracting into
+that folder is still running. If you cannot establish that, leave the folder: it costs only disk space. The single-step
 rename is about what readers can see, not durability against power loss. On Linux a rename can
 also replace an empty directory created at the job's path in the same instant. That race is
 accepted because the directory replaced was empty, so nothing in it is lost, and the actor that
