@@ -136,7 +136,7 @@ const ABSENT_EXECUTABLE = "isc: git executable not found; skipping the job-local
 
 /** `INTERNAL` naming the failed Git operation (§10.5). Only ever called for a PRESENT executable. */
 const gitFailed = (op: string, r: RunResult) => r.timedOut
-  ? fail("INTERNAL", `git ${op} did not finish within ${GIT_TIMEOUT_MS / 1000} s and was stopped`, { op })
+  ? fail("INTERNAL", `git ${op} did not finish within ${GIT_TIMEOUT_MS / 1000} s and was stopped; a lock file it left in the job's .git folder stays until the user removes it`, { op })
   : fail("INTERNAL", `git ${op} failed with exit ${r.code}: ${(r.stderr || r.stdout).trim()}`, { op, exit: r.code });
 
 export async function gitAvailable(): Promise<boolean> {
@@ -209,17 +209,32 @@ export async function commitBoundary(
  * the job's own repository is absent.
  *
  * "present" means HEAD's committed log accepts a `job_close` at exactly `closeSeq`.
- * HEAD absent, or the file absent at HEAD, is "absent" — both mean the close snapshot
- * still has to be created. Replay is used rather than a text search because §6.3.11 asks
- * whether HEAD CONTAINS THAT ACCEPTED CLOSE, and a `job_close` line can be present in
- * the bytes yet rejected by replay (duplicate close, unopened log, inactive author).
+ * No commit yet, or no log at HEAD, is "absent" — both mean the close snapshot still has
+ * to be created. Any other Git failure, a timeout included, throws: an unknown HEAD is not
+ * an absent one, and no further Git command runs on it. Replay is used rather than a text
+ * search because §6.3.11 asks whether HEAD CONTAINS THAT ACCEPTED CLOSE, and a
+ * `job_close` line can be present in the bytes yet rejected by replay (duplicate close,
+ * unopened log, inactive author).
  */
 export async function headHasCloseSeq(jobDir: string, closeSeq: number, warn: Warn): Promise<"present" | "absent" | "unavailable"> {
   const repo = await jobRepo(jobDir, warn);
   if (!repo) return "unavailable";
-  const r = await snapshot(inRepo(repo, ["show", "HEAD:events.jsonl"]), repo.dir);
-  if (r.missing) { warn(ABSENT_EXECUTABLE); return "unavailable"; }
-  if (r.code !== 0) return "absent";
-  const head = replay(r.stdout);
-  return head.closed && head.closeSeq === closeSeq ? "present" : "absent";
+  const step = async (op: string, args: string[], ok: (r: RunResult) => boolean): Promise<RunResult | null> => {
+    const r = await snapshot(inRepo(repo, args), repo.dir);
+    if (r.missing) { warn(ABSENT_EXECUTABLE); return null; }
+    if (!ok(r)) throw gitFailed(op, r);
+    return r;
+  };
+  // `--verify --quiet` exits 1, silently, when HEAD names no commit yet; anything else is a failure.
+  const head = await step("rev-parse HEAD", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    (r) => r.code === 0 || (r.code === 1 && !r.timedOut && r.stderr.trim() === ""));
+  if (!head) return "unavailable";
+  if (head.code === 1) return "absent";
+  const listed = await step("ls-tree HEAD", ["ls-tree", "--name-only", "HEAD", "--", "events.jsonl"], (r) => r.code === 0);
+  if (!listed) return "unavailable";
+  if (listed.stdout.trim() !== "events.jsonl") return "absent";
+  const log = await step("cat-file HEAD:events.jsonl", ["cat-file", "blob", "HEAD:events.jsonl"], (r) => r.code === 0);
+  if (!log) return "unavailable";
+  const committed = replay(log.stdout);
+  return committed.closed && committed.closeSeq === closeSeq ? "present" : "absent";
 }

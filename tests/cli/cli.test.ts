@@ -65,6 +65,34 @@ const R = (...args: string[]): string[] => ["--root", root, ...args];
 const init = () => isc(R("init", "--job", "demo/j", "--uuid", A, "--title", "T"));
 const joinB = (...extra: string[]) => isc(R("join", "--job", "demo/j", "--uuid", B, ...extra));
 
+describe("close's recovery snapshot", () => {
+  const dir = () => join(root, "demo", "j");
+  const git = (...args: string[]) => spawnSync("git", [`--git-dir=${join(dir(), ".git")}`, ...args], { encoding: "utf8", windowsHide: true });
+
+  test("a Git failure reading HEAD is reported, no commit is tried, the log is kept, and a later close completes", async () => {
+    expect((await init()).code).toBe(0);
+    const closed = await isc(R("close", "--job", "demo/j", "--uuid", A));
+    expect(closed.code).toBe(0); expect(closed.stdout).toContain("git: committed");
+    const log = await readFile(join(dir(), "events.jsonl"), "utf8");
+    const head = join(dir(), ".git", "HEAD"), good = await readFile(head, "utf8");
+    await writeFile(head, "not a reference\n", "utf8");
+    const failed = expectFailure(await isc(R("close", "--job", "demo/j", "--uuid", A)), 1);
+    expect(failed.stderr).toContain("git rev-parse HEAD failed");
+    expect(await readFile(join(dir(), "events.jsonl"), "utf8")).toBe(log);
+    await writeFile(head, good, "utf8");
+    const again = await isc(R("close", "--job", "demo/j", "--uuid", A));
+    expect(again.code).toBe(0); expect(again.stdout).toMatch(/already closed at seq \d+; git already-committed/);
+  });
+
+  test("with the close snapshot missing, a later close makes it", async () => {
+    expect((await init()).code).toBe(0);
+    expect((await isc(R("close", "--job", "demo/j", "--uuid", A))).code).toBe(0);
+    expect(git("update-ref", "-d", "HEAD").status).toBe(0); // no commit at HEAD now
+    const again = await isc(R("close", "--job", "demo/j", "--uuid", A));
+    expect(again.code).toBe(0); expect(again.stdout).toMatch(/already closed at seq \d+; git committed-recovery/);
+  });
+});
+
 describe("help affordance (§6.3, AC29)", () => {
   test("bare --help lists all twenty commands and exits SUCCESS outside a Git repository", async () => {
     const r = await isc(["--help"]);

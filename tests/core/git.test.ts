@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IscError } from "../../src/core/errors.js";
@@ -358,6 +358,7 @@ describe("the snapshot runs only Git, in the job's own repository", () => {
     const quick = await run(process.execPath, ["-e", "0"], undefined, { timeoutMs: 20_000 });
     expect(quick.timedOut).toBe(false); expect(quick.code).toBe(0);
   });
+
 });
 
 describe("graceful absence of the executable (§10.5, AC36)", () => {
@@ -547,6 +548,20 @@ describe("HEAD close-sequence inspection (§6.3.11, AC12)", () => {
     expect(await headHasCloseSeq(dir, 3, noop)).toBe("absent"); // still uncommitted
 
     expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+    expect(await headHasCloseSeq(dir, 3, noop)).toBe("present");
+  });
+
+  test("a HEAD Git cannot read is a failure, not an absent snapshot, and no commit is tried on it", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop);
+    const head = join(dir, ".git", "HEAD"), good = await readFile(head, "utf8");
+    await writeFile(head, "not a reference\n", "utf8");
+    const err = await headHasCloseSeq(dir, 3, noop).catch((e) => e);
+    expect(err).toBeInstanceOf(IscError);
+    expect((err as IscError).code).toBe("INTERNAL");
+    expect((err as IscError).message).toMatch(/git rev-parse HEAD failed/);
+    await writeFile(head, good, "utf8");
     expect(await headHasCloseSeq(dir, 3, noop)).toBe("present");
   });
 
