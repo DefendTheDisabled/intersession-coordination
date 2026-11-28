@@ -89,8 +89,8 @@ export interface PlainTree { physical: string; namespace: string; entries: Entry
 /**
  * The job's tree, if archiving can preserve it as it is, or the reason it cannot.
  *
- * The job must be a real folder in its namespace (links on the way to the namespace are
- * fine), holding only real folders and regular files with one name each: tar would store a
+ * `physical` is the job's folder as `physicalJob` found it. The job must be a real folder
+ * there, holding only real folders and regular files with one name each: tar would store a
  * link, a junction's contents, a second name of a file or a special file as something restore
  * does not give back. Windows tar stores a file name through the system's code page, which
  * changes some names (`Ω` becomes `O`) and garbles others, so there names must be ASCII.
@@ -98,11 +98,8 @@ export interface PlainTree { physical: string; namespace: string; entries: Entry
  * examined with `lstat` and never followed. The job's own lock and ISC's own temporaries are
  * not part of the tree.
  */
-export async function plainTree(jobDir: string, id: string): Promise<PlainTree | { refused: string }> {
-  let namespace: string;
-  try { namespace = await realpath(dirname(jobDir)); }
-  catch (err) { return { refused: `its project folder could not be located (${(err as Error).message})` }; }
-  const physical = join(namespace, id);
+export async function plainTree(physical: string, id: string): Promise<PlainTree | { refused: string }> {
+  const namespace = dirname(physical);
   const top = await lstat(physical).catch(() => null);
   if (!top || top.isSymbolicLink() || !top.isDirectory()) {
     return { refused: "the job folder is a link to a folder elsewhere, which removing it would not remove" };
@@ -498,7 +495,23 @@ export async function enumerateArchives(root: string, warn: Warn): Promise<{ dir
 }
 
 /**
- * The full §10.2 ordered transition. Returns the absolute final archive path.
+ * Where a job physically is, resolved once: the real path of its project folder, wherever
+ * links above it lead, with the job's own name there; null when that folder does not exist.
+ * An archive works only there from then on, so a link above the job that is re-pointed
+ * while it runs (a root moved to another volume, say) leads later commands elsewhere, never
+ * this archive's lock, rechecks, publication or removal.
+ */
+export async function physicalJob(jobDir: string): Promise<string | null> {
+  try { return join(await realpath(dirname(jobDir)), basename(jobDir)); }
+  catch (err) {
+    if (["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return null;
+    throw internal(`locating the project folder of ${jobDir}`, err);
+  }
+}
+
+/**
+ * The full §10.2 ordered transition. Returns the absolute final archive path, in the
+ * job's physical project folder.
  *
  * Every numbered step below is a real gate, and the order is normative: verify before
  * serializing so a corrupt archive never reaches the lock; serialize before publishing
@@ -507,13 +520,16 @@ export async function enumerateArchives(root: string, warn: Warn): Promise<{ dir
  */
 export async function archiveJob(jobDir: string, minDormantDays: number, warn: Warn): Promise<string> {
   // --- 1. Select ------------------------------------------------------------
-  const live = await checkLiveJob(jobDir);
+  // Everything below works on the one physical location found now, never on `jobDir` again.
+  const here = await physicalJob(jobDir);
+  if (!here) throw fail("NOT_FOUND", `no live job at ${jobDir}`, { job: jobDir });
+  const live = await checkLiveJob(here);
   if (!live.ok) {
     // A concurrent archiver that already completed leaves no directory at all. §6.5 maps
     // an absent live job to NOT_FOUND and a present-but-invalid one to VALIDATION;
     // §10.2's "successful skip" for an already-completed transition is the BATCH
     // caller's decision, since this function's contract is to perform a transition.
-    if (!(await pathExists(jobDir))) throw fail("NOT_FOUND", `no live job at ${jobDir}`, { job: jobDir });
+    if (!(await pathExists(here))) throw fail("NOT_FOUND", `no live job at ${jobDir}`, { job: jobDir });
     throw fail("VALIDATION", `invalid job directory ${jobDir}: ${live.reason}`, { job: jobDir });
   }
   const eligible = evaluateEligibility(live.state, minDormantDays);
@@ -521,24 +537,24 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
     throw fail("VALIDATION", `${jobDir} is not eligible for archival: ${eligible.reason}`, { job: jobDir });
   }
 
-  const finalPath = archivePathOf(jobDir);
+  const finalPath = archivePathOf(here);
   if (await pathExists(finalPath)) {
     throw fail("VALIDATION", `an archive already exists at ${finalPath}; ISC never overwrites it`, { archive: finalPath });
   }
   // A job archived beyond these sizes could be restored but no longer read with `isc view --archive`.
   // An early answer: the archive's own declared sizes are checked again below.
   for (const [name, limit] of [["events.jsonl", LOG_BYTES], ["plan.md", PLAN_BYTES]] as const) {
-    const size = (await stat(join(jobDir, name)).catch(() => null))?.size ?? 0;
+    const size = (await stat(join(here, name)).catch(() => null))?.size ?? 0;
     if (size > limit) {
       throw keptLive(jobDir, `its ${name} is ${size} bytes, more than the ${limit} an archived job can be read back with`);
     }
   }
   const id = basename(jobDir);
-  const tree = await plainTree(jobDir, id);
+  const tree = await plainTree(here, id);
   if ("refused" in tree) throw keptLive(jobDir, tree.refused);
 
   // --- 2. Compress and capture ---------------------------------------------
-  const archiveDir = archiveDirOf(jobDir);
+  const archiveDir = archiveDirOf(here);
   try {
     await mkdir(archiveDir, { recursive: true, mode: DIR_MODE });
   } catch (err) {
@@ -547,7 +563,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
 
   // Captured immediately BEFORE compression and compared for EXACT equality under the
   // lock in step 4. Elapsed-time reasoning is never a substitute (§10.2).
-  const capturedHighWater = (await replayFile(join(jobDir, "events.jsonl"))).highWater;
+  const capturedHighWater = (await replayFile(join(here, "events.jsonl"))).highWater;
 
   // tar writes into a folder of its own that only this user can open, so the job's messages are
   // never readable by others while compressed, however open `_archive` itself is; the finished
@@ -597,13 +613,13 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
 
   // Detect a completed concurrent archive before acquisition and discard its temporary;
   // acquisition also reports NOT_FOUND if the directory disappears after this check.
-  if (!(await pathExists(jobDir))) {
+  if (!(await pathExists(here))) {
     await discardTemp(temp, warn);
     throw fail("NOT_FOUND", `no live job at ${jobDir}`, { job: jobDir });
   }
 
   try {
-    return await withJobLock(jobDir, warn, async (job) => {
+    return await withJobLock(here, warn, async (job) => {
       // --- 4. Serialize and recheck ---------------------------------------
       const abort = (reason: string): never => {
         throw fail("VALIDATION", `archival of ${jobDir} aborted: ${reason}`, { job: jobDir });
@@ -614,11 +630,11 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
       }
       const still = evaluateEligibility(job.state, minDormantDays);
       if (!still.eligible) abort(still.reason);
-      if (!(await pathExists(jobDir))) abort("the live job directory disappeared");
+      if (!(await pathExists(here))) abort("the live job directory disappeared");
       if (await pathExists(finalPath)) abort(`another archiver published ${finalPath} first`);
       if (!(await stillMine(job.lockPath))) abort(`${job.lockPath} no longer names this process`);
       // Removal deletes exactly the entries archived, so none may have arrived, changed or gone since.
-      const now = await plainTree(jobDir, id);
+      const now = await plainTree(here, id);
       if ("refused" in now) throw keptLive(jobDir, now.refused);
       const changed = treeChanged(tree.entries, now.entries);
       if (changed) throw keptLive(jobDir, changed);
@@ -641,16 +657,16 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
       } catch (err) {
         throw fail(
           "INTERNAL",
-          `the archive was published to ${finalPath} but the live source ${jobDir} could not be removed (${(err as Error).message}). The archive and what is left of the job both remain; ISC does not delete what the archive does not hold.`,
-          { archive: finalPath, job: jobDir },
+          `the archive was published to ${finalPath} but the live source ${here} could not be removed (${(err as Error).message}). The archive and what is left of the job both remain; ISC does not delete what the archive does not hold.`,
+          { archive: finalPath, job: here },
         );
       }
 
-      if (!(await pathExists(finalPath)) || (await pathExists(jobDir))) {
+      if (!(await pathExists(finalPath)) || (await pathExists(here))) {
         throw fail(
           "INTERNAL",
-          `the archive transition did not complete: expected ${finalPath} to exist and ${jobDir} to be absent`,
-          { archive: finalPath, job: jobDir },
+          `the archive transition did not complete: expected ${finalPath} to exist and ${here} to be absent`,
+          { archive: finalPath, job: here },
         );
       }
       return finalPath;

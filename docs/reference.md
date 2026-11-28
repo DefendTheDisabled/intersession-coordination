@@ -603,15 +603,19 @@ permissions are left as they are. An interrupted archive can leave that folder b
 read and blocks nothing; remove it once no `isc archive` and no automatic archiving of that job is
 running. ISC runs
 `tar` without the `TAR_OPTIONS`, `TAR_READER_OPTIONS` and `TAR_WRITER_OPTIONS` variables of your
-environment, which would otherwise change what it archives. Three limits remain: `tar`'s exclusion of
-the job's own lock also matches a user's `.lock` file in a folder named like the job, such as
-`<job>/notes/<job>/.lock`, so such a job is kept live rather than archived without that file; and
-on Windows a root whose path the system code page cannot represent cannot be archived, because
-`tar` cannot open it; and ISC works by path, as Bun's file functions do, so re-pointing a link or
-junction above the job, or replacing a folder on its path with one, while an archive runs is
-outside the cooperating use ISC serves. Removal would then follow the new target: there it removes a
-file only if it is the very file it walked, but it can remove an empty folder, an ISC temporary or a
-`.lock` of the same name. Do not re-point a root's, project's or job's links while ISC runs. A restore refuses an existing
+environment, which would otherwise change what it archives. An archive finds the job's physical
+folder once, when it starts, following any link or junction above the job then, and from then on its
+compression, lock, checks, publication and removal all use that folder; the archive it reports is in
+that folder's project. A link re-pointed while an archive runs, as when a root is moved to another
+volume, therefore leads only later commands to the new place: that archive finishes, or keeps the
+job, where it began, and touches nothing at the new target. Move a root, or re-point its link, only
+while no acf-opencode service and no ISC command uses it, so that no command is still working in the
+old place while new ones use the new one. Two limits remain: `tar`'s exclusion of the job's own lock
+also matches a user's `.lock` file in a folder named like the job, such as `<job>/notes/<job>/.lock`,
+so such a job is kept live rather than archived without that file; and on Windows a root whose path
+the system code page cannot represent cannot be archived, because `tar` cannot open it. Replacing a
+folder on the job's physical path with a link while an archive runs is outside the cooperating use
+ISC serves. A restore refuses an existing
 destination. `isc restore` keeps the archive. `isc reopen` restores an archived job the same way
 and records the reopen; then, only if that same invocation restored the job, it tries to remove
 the archive. If removal fails, or the job was already live beside an archive (for example after a
