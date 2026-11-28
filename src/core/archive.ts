@@ -624,6 +624,7 @@ async function transition(jobDir: string, here: string, slot: { path: string }, 
     // §10.2's "successful skip" for an already-completed transition is the BATCH
     // caller's decision, since this function's contract is to perform a transition.
     if (!(await pathExists(here))) throw fail("NOT_FOUND", `no live job at ${jobDir}`, { job: jobDir });
+    if (live.unknown) throw fail("INTERNAL", `the job at ${jobDir} could not be read: ${live.reason}; it is kept live`, { job: jobDir });
     throw fail("VALIDATION", `invalid job directory ${jobDir}: ${live.reason}`, { job: jobDir });
   }
   const eligible = evaluateEligibility(live.state, minDormantDays);

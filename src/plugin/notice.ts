@@ -92,7 +92,9 @@ export async function scanRoot(root: string, sessionID: string, log: (m: string)
       const { check, prefix } = await checkNoticeJob(ref.dir, s, hit?.prefix);
       if (!check.ok) {
         log(`isc: skipping invalid job directory ${ref.dir}: ${check.reason}`);
-        cache.set(ref.dir, { stamp: s, live: false });
+        // A job that could not be read this time is looked at again next time, not remembered as invalid.
+        if (check.unknown) cache.delete(ref.dir);
+        else cache.set(ref.dir, { stamp: s, live: false });
         continue;
       }
       entry = { stamp: s, live: true, state: check.state, terminal: isTerminal(check.state), prefix };

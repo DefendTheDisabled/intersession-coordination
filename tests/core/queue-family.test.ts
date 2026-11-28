@@ -1,6 +1,6 @@
 /** Derived family discovery, successor convergence and bound waits. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fail } from "../../src/core/errors.js";
@@ -34,6 +34,31 @@ beforeEach(async () => {
   await writeFile(join(scratch, "owner.json"), JSON.stringify({ owner: "fixture-owner-a", kind: "queue-family-unit" }));
 });
 afterEach(async () => { await rm(scratch, { recursive: true, force: true }); });
+
+test("archived ordinals count only while their folder can be read: a link to a disconnected archive folder stops the scan", async () => {
+  await job(1);
+  const store = join(scratch, "archive-volume");
+  await mkdir(store);
+  await writeFile(join(store, "host-queue-5.tar.gz"), "archived queue");
+  await symlink(store, join(root, "global", "_archive"), process.platform === "win32" ? "junction" : "dir");
+  expect((await queueFamily(root)).max).toBe(5); // reachable: the archived ordinal is reserved
+  await rm(store, { recursive: true, force: true }); // the volume is disconnected; the link stays
+  await expect(queueFamily(root)).rejects.toMatchObject({ code: "INTERNAL" });
+  await expect(queueFamily(root)).rejects.toThrow(/machine queue's folder .*_archive could not be listed/);
+});
+
+test.if(process.platform !== "win32" && process.getuid?.() !== 0)("a queue that cannot be read is no incomplete successor: the scan stops, where one that is merely incomplete leaves the open queue current", async () => {
+  await job(1);
+  await mkdir(dir(2), { recursive: true }); // an incomplete successor: no log yet
+  expect((await queueFamily(root)).current?.id).toBe("host-queue-1");
+  await job(3);
+  await chmod(join(dir(3), "events.jsonl"), 0o000);
+  try {
+    await expect(queueFamily(root)).rejects.toThrow(/machine queue global\/host-queue-3 could not be read/);
+  } finally {
+    await chmod(join(dir(3), "events.jsonl"), 0o600);
+  }
+});
 
 test("a family never opens itself for the first time, even if the first directory is incomplete", async () => {
   let calls = 0;

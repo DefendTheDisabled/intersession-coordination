@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { BigIntStats } from "node:fs";
-import { appendFile, mkdir, mkdtemp, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostExitReason } from "../../src/core/model.js";
@@ -267,4 +267,15 @@ test("terminal verdict, unread ordering, member keys and rendering match a cold 
   expect(warm).toEqual(cold);
   expect([...noticeSet(warm)]).toEqual([...noticeSet(cold)]);
   expect(renderNotice(warm, cfg)).toBe(renderNotice(cold, cfg));
+});
+
+test.if(process.platform !== "win32" && process.getuid?.() !== 0)("a log that could not be read once is read again on the next scan, not remembered as an invalid job", async () => {
+  const f = await fixture(opened + message(4));
+  const logs: string[] = [];
+  await chmod(f.events, 0o000);
+  expect(await f.scan((t) => logs.push(t))).toEqual([]);
+  expect(logs.some((l) => l.includes("events.jsonl could not be read"))).toBe(true);
+  await chmod(f.events, 0o600); // readable again, with no append: size and time are unchanged
+  const unread = await f.scan();
+  expect(unread).toHaveLength(1);
 });

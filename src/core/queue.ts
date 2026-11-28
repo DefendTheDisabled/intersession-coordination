@@ -35,8 +35,11 @@ const SYSTEM: QueueRuntime = {
 export const QUEUE_ID = /^host-queue-([1-9][0-9]*)$/;
 /** Names reserve ordinals even before validity; only valid open jobs can be current. */
 export async function queueFamily(root: string) {
-  const entries = (dir: string) => readdir(dir, { withFileTypes: true }).catch((e) => {
-    if (e.code === "ENOENT") return []; throw e;
+  // A folder that is not there holds no queue; one that is there but cannot be listed, such as a link to a disconnected
+  // archive volume, would hide ordinals already used, so it stops the command.
+  const entries = (dir: string) => readdir(dir, { withFileTypes: true }).catch(async (e) => {
+    if (e.code === "ENOENT" && !(await entryAt(dir))) return [];
+    throw fail("INTERNAL", `the machine queue's folder ${dir} could not be listed (${(e as Error).message}); nothing was changed`, { dir });
   });
   let max = 0, completed = 0, existed = false;
   let pending: { id: string; dir: string; n: number } | undefined;
@@ -50,6 +53,9 @@ export async function queueFamily(root: string) {
       max = Math.max(max, n);
       if (archived) { existed = true; completed = Math.max(completed, n); continue; }
       const dir = join(folder, entry.name), live = await checkLiveJob(dir);
+      if (!live.ok && live.unknown) {
+        throw fail("INTERNAL", `machine queue global/${entry.name} could not be read (${live.reason}), so which queue is current is unknown; nothing was changed`, { job: dir });
+      }
       if (live.ok) { existed = true; completed = Math.max(completed, n); if (!live.state.closed) open.push({ id: entry.name, dir, state: live.state }); }
       else if (!pending || n > pending.n) pending = { id: entry.name, dir, n };
     }

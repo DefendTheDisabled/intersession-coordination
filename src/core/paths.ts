@@ -7,7 +7,7 @@
  * Each surface renders a failure differently, so the predicate returns a reason
  * rather than choosing an exit symbol.
  */
-import { readdir, stat } from "node:fs/promises";
+import { open as openFile, readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fail, internal } from "./errors.js";
 import { run } from "./exec.js";
@@ -133,13 +133,19 @@ export function createResolver(input: ResolverInput): Resolver {
   return { root, callerProject, job };
 }
 
-export type LiveJobResult = { ok: true; state: JobState } | { ok: false; reason: string };
+/**
+ * `unknown` marks a job that could not be examined (a failed read, not a missing or invalid file): it is not live,
+ * and nothing may be inferred from it either, such as which machine queue is current.
+ */
+export type LiveJobResult = { ok: true; state: JobState } | { ok: false; reason: string; unknown?: true };
 
-async function isReadableFile(path: string): Promise<boolean> {
+/** null for a regular file, else why not: `missing` when nothing is there, `unknown` when it could not be examined. */
+async function regularFile(path: string, name: string): Promise<{ reason: string; unknown?: true } | null> {
   try {
-    return (await stat(path)).isFile();
-  } catch {
-    return false;
+    return (await stat(path)).isFile() ? null : { reason: `${name} is not a regular file` };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { reason: `${name} is missing` };
+    return { reason: `${name} could not be examined: ${(err as Error).message}`, unknown: true };
   }
 }
 
@@ -159,13 +165,27 @@ export async function checkLiveJob(dir: string, loadState = replayFile): Promise
   if (!isValidJobId(basename(dir))) return { ok: false, reason: "directory name is not a valid job ID" };
   try {
     if (!(await stat(dir)).isDirectory()) return { ok: false, reason: "path is not a directory" };
-  } catch {
-    return { ok: false, reason: "job directory does not exist" };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ok: false, reason: "job directory does not exist" };
+    return { ok: false, reason: `the job directory could not be examined: ${(err as Error).message}`, unknown: true };
   }
-  if (!(await isReadableFile(join(dir, "events.jsonl")))) return { ok: false, reason: "events.jsonl is missing or not a readable regular file" };
-  if (!(await isReadableFile(join(dir, "plan.md")))) return { ok: false, reason: "plan.md is missing or not a readable regular file" };
+  for (const name of ["events.jsonl", "plan.md"]) {
+    const bad = await regularFile(join(dir, name), name);
+    if (bad) return { ok: false, ...bad };
+  }
+  // "Readable" is shown by reading: a regular plan the user cannot open would be published, or archived, unreadable.
+  try {
+    await (await openFile(join(dir, "plan.md"), "r")).close();
+  } catch (err) {
+    return { ok: false, reason: `plan.md could not be opened for reading: ${(err as Error).message}`, unknown: true };
+  }
 
-  const state = await loadState(join(dir, "events.jsonl"));
+  let state: JobState;
+  try {
+    state = await loadState(join(dir, "events.jsonl"));
+  } catch (err) {
+    return { ok: false, reason: `events.jsonl could not be read: ${(err as Error).message}`, unknown: true };
+  }
   const open = state.openRecord;
   if (!open) return { ok: false, reason: "log contains no accepted job_open record" };
   const founding = state.events.find(

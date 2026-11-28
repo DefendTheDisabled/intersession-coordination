@@ -253,6 +253,7 @@ async function liveJob(resolver: Resolver, p: Parsed): Promise<{ addr: JobAddres
         { job: addr.canonical, archived },
       );
     }
+    if (check.unknown) throw fail("INTERNAL", `the job at ${addr.dir} could not be read: ${check.reason}`, { job: addr.dir, reason: check.reason });
     throw fail("VALIDATION", `invalid job directory ${addr.dir}: ${check.reason}`, { job: addr.dir, reason: check.reason });
   }
   emitReplayWarnings(check.state);

@@ -7,6 +7,7 @@
  * here consults configuration (AC30).
  */
 import { readFile } from "node:fs/promises";
+import { fail } from "./errors.js";
 import {
   type IscEvent,
   hostExitReason,
@@ -374,7 +375,8 @@ function apply(st: JobState, e: IscEvent): void {
 /**
  * Read and replay a log file. A missing file replays as empty rather than throwing,
  * so callers distinguish "absent" through their own existence checks and a reader
- * never aborts solely because of an interrupted final append (§7.3).
+ * never aborts solely because of an interrupted final append (§7.3). A log that is
+ * there but could not be read is an error, never an empty log.
  */
 export async function replayFile(path: string): Promise<JobState> {
   let raw: Buffer;
@@ -382,8 +384,9 @@ export async function replayFile(path: string): Promise<JobState> {
     // Read BYTES so the fatal UTF-8 decode in splitComplete applies; a replacement
     // decode here would silently launder invalid bytes into accepted records.
     raw = await readFile(path);
-  } catch {
-    return replay("");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return replay("");
+    throw fail("INTERNAL", `could not read ${path}: ${(err as Error).message}`, { path });
   }
   return replay(raw);
 }

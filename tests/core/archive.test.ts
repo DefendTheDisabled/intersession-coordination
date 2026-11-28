@@ -422,6 +422,32 @@ describe("restore safety (§10.3, AC16)", () => {
 // no failure, interruption or concurrent reader ever meets a partly restored job
 // ===========================================================================
 
+describe("restore requires a plan the user can read", () => {
+  test.if(process.platform === "linux" && process.getuid?.() !== 0)("an archive whose plan.md would restore unreadable is refused and kept; the same archive with a readable plan restores", async () => {
+    for (const mode of ["a-rwx", "u=rw,go="]) {
+      const root = await newRoot();
+      await makeJob(root, terminalLog(5), "job-a", "src");
+      const plain = join(root, "x.tar"), store = join(root, "proj", "_archive"), archive = join(store, "job-a.tar.gz");
+      await mkdir(store, { recursive: true });
+      // GNU tar: the job without its plan, then the plan appended with the mode under test.
+      expect((await tar(["-cf", plain, "-C", join(root, "src"), "--exclude=job-a/plan.md", "job-a"])).code).toBe(0);
+      expect((await tar(["-rf", plain, "-C", join(root, "src"), `--mode=${mode}`, "job-a/plan.md"])).code).toBe(0);
+      await writeFile(archive, gzipSync(await readFile(plain)));
+      const dest = join(root, "proj", "job-a"), before = await readFile(archive);
+      const r = await restoreJob(dest, noop).catch((e) => e);
+      if (mode === "a-rwx") {
+        expect((r as IscError).code).toBe("VALIDATION");
+        expect((r as IscError).message).toMatch(/does not restore to a valid job: plan\.md could not be opened for reading/);
+        expect(await exists(dest)).toBe(false);
+        expect(await readFile(archive)).toEqual(before);
+      } else {
+        expect(r).toBe(dest);
+        expect((await checkLiveJob(dest)).ok).toBe(true);
+      }
+    }
+  });
+});
+
 describe("restore staging (CP-int-015 Part R)", () => {
   const job = () => [
     { name: "job-a/", dir: true as const },
