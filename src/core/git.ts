@@ -225,15 +225,23 @@ export async function headHasCloseSeq(jobDir: string, closeSeq: number, warn: Wa
     if (!ok(r)) throw gitFailed(op, r);
     return r;
   };
-  // `--verify --quiet` exits 1, silently, when HEAD names no commit yet; anything else is a failure.
-  const head = await step("rev-parse HEAD", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+  // `--verify --quiet` exits 1, silently, only when HEAD names nothing yet (no commit was ever made): that is absent.
+  // Anything else is a failure, and so is a HEAD that names an object which is not a commit here (a missing or
+  // corrupt commit): whether a snapshot holds the close is then unknown, so nothing is committed on it.
+  const head = await step("rev-parse HEAD", ["rev-parse", "--verify", "--quiet", "HEAD"],
     (r) => r.code === 0 || (r.code === 1 && !r.timedOut && r.stderr.trim() === ""));
   if (!head) return "unavailable";
   if (head.code === 1) return "absent";
-  const listed = await step("ls-tree HEAD", ["ls-tree", "--name-only", "HEAD", "--", "events.jsonl"], (r) => r.code === 0);
+  const sha = head.stdout.trim();
+  const commit = await step("rev-parse HEAD^{commit}", ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`], (r) => r.code === 0 || (r.code === 1 && !r.timedOut));
+  if (!commit) return "unavailable";
+  if (commit.code === 1) {
+    throw fail("INTERNAL", `the job's Git HEAD names ${sha}, which is not a commit in its repository, so whether a snapshot holds the close is unknown; nothing was committed. Repair or remove the job's .git, then close again`, { job: jobDir });
+  }
+  const listed = await step("ls-tree HEAD", ["ls-tree", "--name-only", sha, "--", "events.jsonl"], (r) => r.code === 0);
   if (!listed) return "unavailable";
   if (listed.stdout.trim() !== "events.jsonl") return "absent";
-  const log = await step("cat-file HEAD:events.jsonl", ["cat-file", "blob", "HEAD:events.jsonl"], (r) => r.code === 0);
+  const log = await step("cat-file HEAD:events.jsonl", ["cat-file", "blob", `${sha}:events.jsonl`], (r) => r.code === 0);
   if (!log) return "unavailable";
   const committed = replay(log.stdout);
   return committed.closed && committed.closeSeq === closeSeq ? "present" : "absent";

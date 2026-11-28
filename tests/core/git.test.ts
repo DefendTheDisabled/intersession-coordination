@@ -565,6 +565,24 @@ describe("HEAD close-sequence inspection (§6.3.11, AC12)", () => {
     expect(await headHasCloseSeq(dir, 3, noop)).toBe("present");
   });
 
+  test("a HEAD that names a commit the repository does not hold is unknown, not absent: nothing is committed; a HEAD that names nothing yet is absent", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    // A repository with no commit yet: absent, so a recovery commit may follow.
+    expect(await headHasCloseSeq(dir, 3, noop)).toBe("absent");
+    await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop);
+    const branch = (await readFile(join(dir, ".git", "HEAD"), "utf8")).trim().replace(/^ref: /, "");
+    const ref = join(dir, ".git", ...branch.split("/")), good = await readFile(ref, "utf8");
+    await writeFile(ref, "1".repeat(40) + "\n", "utf8"); // names an object the repository does not hold
+    const err = await headHasCloseSeq(dir, 3, noop).catch((e) => e);
+    expect(err).toBeInstanceOf(IscError);
+    expect((err as IscError).code).toBe("INTERNAL");
+    expect((err as IscError).message).toContain(`names ${"1".repeat(40)}, which is not a commit in its repository`);
+    expect(await readFile(ref, "utf8")).toBe("1".repeat(40) + "\n"); // nothing committed on it
+    await writeFile(ref, good, "utf8");
+    expect(await headHasCloseSeq(dir, 3, noop)).toBe("present");
+  });
+
   test("the check uses tolerant replay, so a committed but replay-REJECTED job_close is absent", async () => {
     // seq 4 is a duplicate close: present in the bytes at HEAD, rejected by replay.
     const dir = await newJob(CLOSED_LOG + L({ seq: 4, kind: "job_close", ts: ts(3), by: A }));
