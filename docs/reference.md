@@ -26,11 +26,14 @@ ISC reads `$XDG_CONFIG_HOME/opencode/isc.jsonc`, or
   (`\\server\share\…`). `\x`, `/x`, `C:x` and `C:` depend on the current drive or its current
   folder, and `\\server` names no share, so they are refused;
 - on Linux, a path from `/`;
-- with no `.` or `..` part anywhere, since resolving one can leave the drive, share or folder the
-  path spells (`\\server\share\..\other` is another share).
+- with no `.` or `..` part anywhere, so that the path ISC uses is the one it spells: ISC does not
+  resolve dots itself, and systems resolve them differently (in a device-namespace path,
+  `\\?\UNC\server\share\..\other`, `..` can even leave the share).
 
-Windows device-namespace paths (`\\?\…`, `\\.\…`) are refused too: ISC can't confirm that one names
-a single fixed folder, so give the same folder as `C:\…` or `\\server\share\…`. A home folder that
+Windows device-namespace paths (`\\?\…`, `\\.\…`) are refused too: ISC does not handle them, since
+their prefixes skip Windows' own path handling, so give the same folder as `C:\…` or
+`\\server\share\…`. A volume with neither a drive letter nor a share needs a drive letter or a
+folder it is mounted on first. A home folder that
 stands in for `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is checked as it is, before anything is joined
 to it. Each refusal says which rule the value broke.
 
@@ -675,7 +678,8 @@ does not create one later. An actual Git failure can be reported after the relea
 or close event is already recorded.
 The snapshot runs Git only in the job's own repository and reads none of the user's Git
 configuration: no global or system settings, hooks, templates, attribute filters, ignore files,
-signing or automatic maintenance, so no setting of the user's changes what is stored. A
+signing or automatic maintenance, so no global or system setting changes what is stored; the job's
+own `.git/config` can (see the limits below). A
 `.gitattributes` file inside the job is still read, as in any repository, and can change the bytes
 Git stores (`* text` normalizes line endings, for example). ISC skips the snapshot, warns and touches
 nothing there when the job's `.git` is a link or junction, is a `gitdir:` file, holds a `commondir`
@@ -684,11 +688,13 @@ forms with which Git works in another repository. A job
 folder owned by another account fails Git's own ownership check, since the user's
 `safe.directory` setting is not read, and the snapshot is reported as failed. Each Git step has a
 two-minute limit; a lock file a stopped step leaves stays for the user to remove. ISC reads HEAD
-before staging anything. A HEAD Git cannot read, one naming a commit the repository does not hold,
-or one naming a branch Git cannot read although a reference file or a `packed-refs` entry for it
-exists (an empty or damaged reference file, say) is reported as a failure with nothing staged or
-committed: only a branch with no reference anywhere counts as having no snapshot yet, which
-`close` then makes. Two limits follow from ISC serving one
+before staging anything, and stages only on a branch: HEAD must be exactly `ref: refs/heads/<name>`
+with a name Git accepts for a branch (`git check-ref-format --branch`). A detached HEAD, a tag or
+other reference, a malformed name, a HEAD naming a commit the repository does not hold, or a branch
+Git cannot read although a reference file or a `packed-refs` entry for it exists (an empty or damaged
+reference file, say) is reported as a failure with nothing staged or committed. Only a branch with
+no reference anywhere counts as having no snapshot yet, which `close` then makes, and only in a
+repository that keeps its references as files: one configured for another store is a failure too. Two limits follow from ISC serving one
 user and cooperating agents. The job's own `.git/config` is ISC's, created with Git's defaults, and
 the snapshot reads it: whoever edits it, or restores an archive whose `.git` was edited, takes
 responsibility for what it then makes Git run. And ISC checks only the forms of redirection named

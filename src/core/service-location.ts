@@ -17,17 +17,18 @@ import { join } from "node:path";
  * - On POSIX that is a path from `/`. On Windows it is a path from a drive's root (`C:\x`) or from a share with a
  *   real server and share name (`\\server\share\x`). Node's `isAbsolute` also accepts `\x` and `/x`, which name a
  *   folder on whichever drive is current, and `C:x`, which is relative to that drive's current folder.
- * - The Windows device namespace (`\\?\`, `\\.\`) is refused as a whole: its prefixes skip Windows' own path
- *   handling and can name a pipe, a volume or, bare, the current drive's root, so ISC cannot confirm that such a
- *   path names one folder. The same folder can always be given as `C:\…` or `\\server\share\…`.
- * - A `.` or `..` part is refused on every system: resolving it can leave the drive, share or folder the path
- *   spells (`\\server\share\..\other` is another share).
+ * - The Windows device namespace (`\\?\`, `\\.\`) is refused as a whole: ISC does not handle it, since its
+ *   prefixes skip Windows' own path handling and can name a pipe, a volume or, bare, the current drive's root.
+ *   The same folder can be given as `C:\…` or `\\server\share\…`; a volume with neither needs a drive letter or
+ *   a mount folder first.
+ * - A `.` or `..` part is refused on every system, so the path used is the one spelled: ISC resolves no dots, and
+ *   systems resolve them differently (in the device spelling `\\?\UNC\server\share\..\other` it leaves the share).
  */
 export function fullPathProblem(path: string, platform: NodeJS.Platform = process.platform): string | null {
   const win = platform === "win32";
   if (path.length === 0) return "it is empty";
   if (win && /^[\\/]{2}[?.](?:[\\/]|$)/.test(path)) {
-    return "ISC can't confirm that a device-namespace path names one fixed folder; give it as C:\\… or \\\\server\\share\\…";
+    return "ISC does not handle device-namespace paths; give the folder as C:\\… or \\\\server\\share\\…";
   }
   if (win ? !/^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(path) : !path.startsWith("/")) {
     return win
@@ -35,7 +36,7 @@ export function fullPathProblem(path: string, platform: NodeJS.Platform = proces
       : "it does not start at /, so it names another folder from another current folder";
   }
   if (path.split(win ? /[\\/]/ : "/").some((part) => part === "." || part === "..")) {
-    return "a . or .. part makes it name another folder than the one it spells; give that folder's own path";
+    return "it has a . or .. part, which ISC does not resolve; give the folder's path without it";
   }
   return null;
 }

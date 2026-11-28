@@ -41,8 +41,9 @@ const NO_FILE = "/dev/null";
  * The snapshot runs only Git itself, in the job's own repository, whatever the user's Git
  * setup is. It reads none of the user's or the system's Git configuration (see
  * `snapshotEnv`), so nothing named there — hooks, filter programs, signing, a monitor,
- * credential helpers, maintenance — can run here, and only the job's own repository
- * settings apply. Settings on the command line then outrank even those:
+ * credential helpers, maintenance — can run here, and no global or system setting changes
+ * what is stored; the job's own repository settings still apply. Settings on the command
+ * line then outrank even those:
  * - no hooks: `core.hooksPath` is the platform's null device, below which no folder can exist;
  * - no user-wide attributes or ignore rules, which would change or leave out bytes the snapshot keeps;
  * - no signing: `commit.gpgsign=true` would ask for a key or a passphrase under the lock;

@@ -127,9 +127,9 @@ describe("roots and job paths name one place from any drive", () => {
     const plain = join(root, "Coördination root 状態");
     const device = `\\\\?\\${plain}`, dots = `${plain}\\x\\..\\..\\${basename(plain)}`;
     const d = expectFailure(await isc(["--root", device, "init", "--job", "demo/j", "--uuid", A, "--title", "T"]), 5).stderr;
-    expect(d).toContain("ISC can't confirm that a device-namespace path names one fixed folder; give it as C:\\… or \\\\server\\share\\…");
+    expect(d).toContain("ISC does not handle device-namespace paths; give the folder as C:\\… or \\\\server\\share\\…");
     const o = expectFailure(await isc(["--root", dots, "init", "--job", "demo/j", "--uuid", A, "--title", "T"]), 5).stderr;
-    expect(o).toContain("a . or .. part makes it name another folder than the one it spells");
+    expect(o).toContain("it has a . or .. part, which ISC does not resolve");
     expect(existsSync(plain)).toBe(false);
     expect((await isc(["--root", plain, "init", "--job", "demo/j", "--uuid", A, "--title", "T"])).code).toBe(0);
     expect(existsSync(join(plain, "demo", "j", "events.jsonl"))).toBe(true);

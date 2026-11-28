@@ -205,8 +205,8 @@ describe("where isc.jsonc is", () => {
 
 describe("a full path names one place from any folder and drive", () => {
   const { win32 } = require("node:path") as typeof import("node:path");
-  const DEVICE = "ISC can't confirm that a device-namespace path names one fixed folder; give it as C:\\… or \\\\server\\share\\…";
-  const DOTS = "a . or .. part makes it name another folder than the one it spells; give that folder's own path";
+  const DEVICE = "ISC does not handle device-namespace paths; give the folder as C:\\… or \\\\server\\share\\…";
+  const DOTS = "it has a . or .. part, which ISC does not resolve; give the folder's path without it";
 
   test("Windows: a drive's root or a share with its server and share name, spaces and any letters included", () => {
     // Two current folders on two drives: a path that names one place resolves the same from both.
