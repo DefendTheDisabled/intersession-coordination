@@ -245,6 +245,30 @@ describe("a claim saved by a Windows editor still holds a job open", () => {
     expect(after.toString("utf8").endsWith("---\r\n# Plan\r\n")).toBe(true);
     expect((await isc(R("close", "--job", "demo/j", "--uuid", A))).code).toBe(0);
   });
+
+  test("the same claim saved as UTF-16 refuses close and the plan commands as an unsupported encoding; saved back as UTF-8 it is the claim again", async () => {
+    expect((await init()).code).toBe(0);
+    const plan = join(root, "demo", "j", "plan.md"), log = join(root, "demo", "j", "events.jsonl");
+    const block = `---\r\nisc-status: editing\r\nisc-editor: "${A}"\r\nisc-reason: "editing in Notepad"\r\nisc-since: "2026-07-28T09:00:00.000-06:00"\r\nisc-updated: "2026-07-28T09:00:00.000-06:00"\r\n---\r\n# Plan\r\n`;
+    const utf16le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(block, "utf16le")]);
+    const utf16be = Buffer.from(utf16le); utf16be.swap16();
+    for (const bytes of [utf16le, utf16be, Buffer.from(`# Plan\n\u0000\n`)]) {
+      await writeFile(plan, bytes);
+      for (const args of [R("close", "--job", "demo/j", "--uuid", A), R("edit", "--job", "demo/j", "--uuid", A, "--file", "plan.md", "--reason", "x"), R("edit-done", "--job", "demo/j", "--uuid", A, "--file", "plan.md")]) {
+        const r = expectFailure(await isc(args), 5);
+        expect(r.stderr).toContain("unsupported encoding: save plan.md as UTF-8");
+      }
+      expect(await readFile(plan)).toEqual(bytes); // untouched
+      expect((await readFile(log, "utf8")).includes("job_close")).toBe(false);
+    }
+    // Saved back as UTF-8, with or without a byte-order mark, the claim stops close as a claim.
+    for (const lead of [Buffer.alloc(0), Buffer.from([0xef, 0xbb, 0xbf])]) {
+      await writeFile(plan, Buffer.concat([lead, Buffer.from(block, "utf8")]));
+      expect(expectFailure(await isc(R("close", "--job", "demo/j", "--uuid", A)), 4).stderr).toContain("1 outstanding edit claim(s) in demo/j");
+    }
+    expect((await isc(R("edit-done", "--job", "demo/j", "--uuid", A, "--file", "plan.md"))).code).toBe(0);
+    expect((await isc(R("close", "--job", "demo/j", "--uuid", A))).code).toBe(0);
+  });
 });
 
 describe("init writes only into the folder it created", () => {

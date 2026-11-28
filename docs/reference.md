@@ -212,7 +212,9 @@ addressed to it fails, and a machine queue that cannot be read stops the queue c
 let them pick another queue. A plan's claim block may follow a UTF-8 byte-order mark and use CRLF
 line endings throughout, as a Windows editor saves it; ISC keeps both when it rewrites the block. A
 block with ISC's keys whose line endings are mixed, or whose bytes are not UTF-8, is malformed, so
-`close` and `edit` refuse it rather than take the plan as unclaimed.
+`close` and `edit` refuse it rather than take the plan as unclaimed. A plan or other protocol file
+saved as UTF-16, as some Windows editors offer, or holding NUL bytes, is an unsupported encoding:
+`close`, `edit` and `edit-done` refuse it and ask for it to be saved as UTF-8.
 
 Use `--job <id>` for a job in the current repository's project namespace,
 `--job <project>/<id>` for another namespace, or an absolute job-directory path. The current

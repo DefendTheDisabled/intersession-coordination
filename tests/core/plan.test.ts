@@ -83,6 +83,18 @@ describe("parsing (§5.3)", () => {
   });
 });
 
+describe("a file ISC cannot read as UTF-8", () => {
+  test("UTF-16 in either byte order, or NUL bytes, is an unsupported encoding, not 'no claim'; UTF-8 with or without a BOM parses", () => {
+    const editing = renderEditing(UUID, "why", TS, TS2) + "body\n";
+    const le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(editing, "utf16le")]);
+    const be = Buffer.from(le); be.swap16();
+    for (const buf of [le, be, Buffer.from("plain text\n\u0000more\n")]) expect(parseBlock(buf).kind).toBe("encoding");
+    expect(parseBlock(Buffer.from(editing)).kind).toBe("editing");
+    expect(parseBlock(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(editing)])).kind).toBe("editing");
+    expect(parseBlock(Buffer.from("# Just markdown\n")).kind).toBe("absent");
+  });
+});
+
 describe("a claim saved by a Windows editor is the same claim", () => {
   const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
   const crlf = (s: string) => s.replaceAll("\n", "\r\n");

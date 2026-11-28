@@ -39,6 +39,8 @@ export type BlockParse =
   | { kind: "foreign" }
   /** A leading fence carrying ISC keys but not conforming to either exact form. */
   | { kind: "malformed" }
+  /** A file ISC cannot read as UTF-8 at all (UTF-16, or NUL bytes), so whether it holds a claim cannot be told. */
+  | { kind: "encoding" }
   | ({ kind: "available"; updated: string } & Span)
   | ({ kind: "editing"; editor: string; reason: string; since: string; updated: string } & Span);
 
@@ -47,6 +49,10 @@ export type BlockParse =
  * closing fence's line ending. `eol` is the block's own line ending: a plan saved by a Windows editor has CRLF.
  */
 export interface Span { spanStart: number; spanEnd: number; eol: "\n" | "\r\n" }
+
+/** The refusal for a protocol file ISC cannot read as UTF-8. */
+export const unsupportedEncoding = (rel: string) =>
+  fail("VALIDATION", `unsupported encoding: save ${rel} as UTF-8 (it is UTF-16 or holds NUL bytes, so whether it is claimed cannot be told)`, { file: rel });
 
 /** Every quoted placeholder is exactly `JSON.stringify(value)`, which is also a YAML double-quoted scalar. */
 const q = (v: string): string => JSON.stringify(v);
@@ -82,9 +88,13 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
  * The block may follow a UTF-8 BOM and may use CRLF throughout, as a plan saved by a
  * Windows editor does; either is the same block, so a claim saved that way still counts.
  * Mixed line endings, or header bytes that are not UTF-8, make a block with ISC keys
- * malformed rather than absent.
+ * malformed rather than absent. A file saved as UTF-16 (byte-order mark FF FE or FE FF,
+ * as some Windows editors offer) or holding NUL bytes is not read at all: its claim, if
+ * it has one, would not be seen, so it is an unsupported encoding.
  */
 export function parseBlock(buf: Buffer): BlockParse {
+  const utf16 = buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff));
+  if (utf16 || buf.includes(0)) return { kind: "encoding" };
   const spanStart = buf.subarray(0, 3).equals(BOM) ? 3 : 0;
   const eol = buf.subarray(spanStart, spanStart + 5).toString("latin1") === "---\r\n" ? "\r\n"
     : buf.subarray(spanStart, spanStart + 4).toString("latin1") === "---\n" ? "\n" : null;

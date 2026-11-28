@@ -25,7 +25,7 @@ import {
   archivePathOf, checkLiveJob, createResolver, type JobAddress, type Resolver,
 } from "../core/paths.js";
 import { DIR_MODE, FILE_MODE } from "../core/modes.js";
-import { isEligibleName, parseBlock, renderAvailable, renderEditing, replaceSpan, resolveProtocolFile } from "../core/plan.js";
+import { isEligibleName, parseBlock, renderAvailable, renderEditing, replaceSpan, resolveProtocolFile, unsupportedEncoding } from "../core/plan.js";
 import { type JobState, ownClaim, replay, unreadFor } from "../core/replay.js";
 import { appendQueue, joinQueue, nextQueue, observeQueue, queueActor, queueCanRoll, queueFamily, QueueReach, QUEUE_ID, queueView, waitForTurn } from "../core/queue.js";
 import { Reach, routePointers } from "../core/reach.js";
@@ -834,6 +834,7 @@ async function scanClaims(jobDir: string): Promise<{ rel: string; editor: string
     if (!s.isFile()) continue;
     const block = parseBlock(await readFile(abs));
     if (block.kind === "editing") claims.push({ rel: parts.join("/"), editor: block.editor });
+    else if (block.kind === "encoding") throw unsupportedEncoding(parts.join("/"));
     else if (block.kind === "malformed") {
       throw fail("VALIDATION", `malformed ISC front matter in ${parts.join("/")}`, { file: parts.join("/") });
     }
@@ -1038,6 +1039,7 @@ async function cmdEdit(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promis
     }
     const prior = await readFile(target.abs);
     const block = parseBlock(prior);
+    if (block.kind === "encoding") throw unsupportedEncoding(target.rel);
 
     if (block.kind === "editing") {
       if (sessionOf(block.editor) === me.sessionId) {
@@ -1091,6 +1093,7 @@ async function cmdEditDone(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pr
     }
     const prior = await readFile(target.abs);
     const block = parseBlock(prior);
+    if (block.kind === "encoding") throw unsupportedEncoding(target.rel);
     if (block.kind !== "editing") {
       throw fail("VALIDATION", `${target.rel} is not currently claimed`, { file: target.rel, state: block.kind });
     }
