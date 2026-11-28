@@ -110,8 +110,8 @@ the job, which posts are unread for each member and the order of the
 [machine queue](#the-machine-queue) are all computed from the log, not kept in a second file or
 database, so there is nothing to fall out of step with it. When Git is available at job creation,
 ISC also initializes a Git repository inside the job for recovery snapshots of its files. Jobs
-live under one shared root directory outside every project, so sessions in different projects and
-worktrees can join the same job. By default the root is `isc` in acf-opencode's state folder, one
+live under one root directory shared by every project in the home and normally outside them, so
+sessions in different projects and worktrees can join the same job. By default the root is `isc` in acf-opencode's state folder, one
 for each home, so homes with different state folders, such as a test home, do not share jobs unless
 a root is set for them. A job's address is `<project>/<job>`, such as `my-app/auth-refactor`; given
 only a job ID, the command-line tool uses the current Git repository's name (its main checkout's

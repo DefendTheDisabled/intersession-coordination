@@ -51,7 +51,9 @@ export function defaultRoot(env: NodeJS.ProcessEnv = process.env, home: () => st
 export async function mainRepositoryRoot(cwd: string): Promise<string> {
   const r = await run("git", ["rev-parse", "--git-common-dir"], cwd);
   if (r.missing || r.code !== 0 || r.stdout.trim().length === 0) {
-    throw fail("NOT_FOUND", "a bare job ID takes its project from the Git repository the command runs in, and this folder is in none; give the job's full address, <project>/<job>", { cwd });
+    // Any failure, not only a folder outside every repository: Git may be missing, or may refuse the folder.
+    const why = r.missing ? "Git could not be run here" : "no Git project could be found here";
+    throw fail("NOT_FOUND", `a bare job ID takes its project from the Git repository the command runs in, and ${why}; give the job's full address, <project>/<job>`, { cwd });
   }
   // The output may legally be relative (commonly ".git"); resolve against invocation cwd.
   return dirname(resolve(cwd, r.stdout.trim()));

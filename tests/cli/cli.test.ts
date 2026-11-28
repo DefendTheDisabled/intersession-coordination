@@ -13,7 +13,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const BUN = process.execPath; // subprocesses use the runtime selected for this suite
@@ -489,7 +489,10 @@ describe("exit-code mapping sweep (§6.5)", () => {
     expect((await isc(["init", "--job", "demo/j", "--uuid", A, "--title", "T"])).code).toBe(0);
     expect((await stat(join(isc_root, "demo", "j", "events.jsonl"))).isFile()).toBe(true);
     const bare = expectFailure(await isc(["init", "--job", "j2", "--uuid", A, "--title", "T"]), 3);
-    expect(bare.stderr).toContain("give the job's full address, <project>/<job>");
+    expect(bare.stderr).toContain("no Git project could be found here; give the job's full address, <project>/<job>");
+    // Without Git on PATH the reason is that Git could not be run, not that the folder is outside a repository.
+    const noGit = expectFailure(await isc(["init", "--job", "j2", "--uuid", A, "--title", "T"], { PATH: dirname(BUN) }), 3);
+    expect(noGit.stderr).toContain("Git could not be run here; give the job's full address, <project>/<job>");
     // Nothing was written beside the command's own folder.
     expect(await readdir(cwd)).toEqual([]);
   });
