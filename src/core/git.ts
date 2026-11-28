@@ -153,13 +153,17 @@ const headUnknown = (repo: JobRepo, why: string) => fail("INTERNAL",
   { job: repo.dir });
 
 /**
- * The job's HEAD, or null when the executable is absent, having warned. Git's own answer
- * cannot tell a branch with no commit yet from one whose reference file is empty or
- * damaged (`rev-parse --verify --quiet` exits 1 silently for both), and treating a
- * damaged one as new would stage and commit on it. So a branch counts as having no commit
- * only on positive evidence: HEAD names a branch, that branch has no reference file (looked
- * up without following links), `packed-refs` does not list it, and the repository keeps
- * its references in no other store. Anything else, a timeout included, throws.
+ * The job's HEAD, or null when the executable is absent, having warned. ISC makes its
+ * snapshots on a branch, so HEAD must name one, exactly `ref: refs/heads/<name>` with a name
+ * Git itself accepts for a branch (`check-ref-format --branch`); a detached HEAD, a tag or
+ * another namespace, or a malformed name is unknown. Git's own answer cannot tell a branch
+ * with no commit yet from one whose reference is empty or damaged (`rev-parse --verify
+ * --quiet` exits 1 silently for both), and treating a damaged one as new would stage and
+ * commit on it. So the branch counts as having no commit only on positive evidence that the
+ * repository keeps its references as files (its configuration names no other store, and no
+ * `reftable` folder is there) and that none of them names the branch: no reference file,
+ * looked up without following links, and no `packed-refs` line. Anything else, a timeout
+ * included, throws before anything is staged.
  */
 async function headOf(repo: JobRepo, warn: Warn): Promise<Head | null> {
   const step = async (op: string, args: string[], ok: (r: RunResult) => boolean): Promise<RunResult | null> => {
@@ -168,9 +172,31 @@ async function headOf(repo: JobRepo, warn: Warn): Promise<Head | null> {
     if (!ok(r)) throw gitFailed(op, r);
     return r;
   };
-  const silentMiss = (r: RunResult) => r.code === 0 || (r.code === 1 && !r.timedOut && r.stderr.trim() === "");
-  const head = await step("rev-parse HEAD", ["rev-parse", "--verify", "--quiet", "HEAD"], silentMiss);
+  const quiet = (r: RunResult) => r.code === 0 || (r.code === 1 && !r.timedOut && r.stderr.trim() === "");
+  // Git reads the repository first: a folder that is no repository fails here, naming the operation.
+  const head = await step("rev-parse HEAD", ["rev-parse", "--verify", "--quiet", "HEAD"], quiet);
   if (!head) return null;
+  // Which branch HEAD names, from the HEAD file itself: Git's own symbolic-ref also fails on a damaged branch file.
+  let text: string;
+  try {
+    const file = join(repo.gitDir, "HEAD");
+    if (!(await lstat(file)).isFile()) throw headUnknown(repo, "file is not a regular file");
+    text = await readFile(file, "utf8");
+  } catch (err) {
+    if (err instanceof IscError) throw err;
+    throw headUnknown(repo, `file could not be read (${(err as Error).message})`);
+  }
+  const name = /^ref: refs\/heads\/([^\n]+)\n?$/.exec(text)?.[1];
+  if (name === undefined) {
+    const named = /^ref: (\S+)\s*$/.exec(text)?.[1];
+    throw headUnknown(repo, head.code === 0 && !named
+      ? `is detached at ${head.stdout.trim()}, not on a branch, where ISC makes its snapshots`
+      : named ? `names ${named}, which is not a branch` : "names no branch");
+  }
+  const ref = `refs/heads/${name}`;
+  const format = await step("check-ref-format", ["check-ref-format", "--branch", name], (r) => !r.timedOut && (r.code === 0 || r.code === 128 || r.code === 1));
+  if (!format) return null;
+  if (format.code !== 0 || format.stdout.trim() !== name) throw headUnknown(repo, `names ${ref}, which is not a valid branch name`);
   if (head.code === 0) {
     const sha = head.stdout.trim();
     const commit = await step("rev-parse HEAD^{commit}", ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`], (r) => r.code === 0 || (r.code === 1 && !r.timedOut));
@@ -178,29 +204,25 @@ async function headOf(repo: JobRepo, warn: Warn): Promise<Head | null> {
     if (commit.code === 1) throw headUnknown(repo, `names ${sha}, which is not a commit in its repository`);
     return { kind: "commit", sha };
   }
-  // Which branch HEAD names, from the HEAD file itself: Git's own symbolic-ref also fails on a damaged branch file.
-  let ref = "";
-  try {
-    const file = join(repo.gitDir, "HEAD");
-    if (!(await lstat(file)).isFile()) throw headUnknown(repo, "file is not a regular file");
-    ref = /^ref: (\S+)\s*$/.exec(await readFile(file, "utf8"))?.[1] ?? "";
-  } catch (err) {
-    if (err instanceof IscError) throw err;
-    throw headUnknown(repo, `file could not be read (${(err as Error).message})`);
+  // The repository must keep its references as files, where their absence can be seen.
+  const store = await step("config extensions.refStorage", ["config", "--local", "--get", "extensions.refStorage"], (r) => !r.timedOut && (r.code === 0 || r.code === 1));
+  if (!store) return null;
+  if (store.code === 0 && store.stdout.trim() !== "files") {
+    throw headUnknown(repo, `names the branch ${ref} in a ${store.stdout.trim()} reference store, which ISC does not read`);
   }
-  if (!/^refs\/[^\0]+$/.test(ref) || ref.split("/").some((part) => part === "" || part === "." || part === "..")) {
-    throw headUnknown(repo, "names nothing Git can read, and no branch either");
-  }
-  try {
-    await lstat(join(repo.gitDir, ...ref.split("/")));
-    throw headUnknown(repo, `names the branch ${ref}, whose reference file Git could not read`);
-  } catch (err) {
-    if (err instanceof IscError) throw err;
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw headUnknown(repo, `names the branch ${ref}, whose reference file could not be examined (${(err as Error).message})`);
-  }
-  if (await lstat(join(repo.gitDir, "reftable")).then(() => true, () => false)) {
-    throw headUnknown(repo, `names the branch ${ref} in a reference store ISC does not read`);
-  }
+  const absent = async (rel: string[], what: string): Promise<void> => {
+    try {
+      await lstat(join(repo.gitDir, ...rel));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw headUnknown(repo, `names the branch ${ref}, and its ${what} could not be examined (${(err as Error).message})`);
+    }
+    throw headUnknown(repo, what === "reference file"
+      ? `names the branch ${ref}, whose reference file Git could not read`
+      : `names the branch ${ref} in a repository with a ${what}, which ISC does not read`);
+  };
+  await absent(ref.split("/"), "reference file");
+  await absent(["reftable"], "reftable folder");
   let packed = "";
   try {
     if ((await lstat(join(repo.gitDir, "packed-refs"))).isSymbolicLink()) throw headUnknown(repo, `names the branch ${ref}, and its packed-refs file is a link`);

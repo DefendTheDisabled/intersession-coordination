@@ -648,6 +648,57 @@ describe("HEAD close-sequence inspection (§6.3.11, AC12)", () => {
     expect((detached as IscError).code).toBe("INTERNAL");
   });
 
+  test("HEAD must name a branch Git accepts: a new nested branch recovers; a malformed name, a tag, a detached HEAD or another reference store stages nothing", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    const gitDir = join(dir, ".git"), head = join(gitDir, "HEAD"), index = join(gitDir, "index");
+    // A valid new branch below a folder that does not exist yet: no reference anywhere, so recovery commits on it.
+    await writeFile(head, "ref: refs/heads/feature/nested\n", "utf8");
+    expect(await headHasCloseSeq(dir, 3, noop)).toBe("absent");
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+    expect(await headHasCloseSeq(dir, 3, noop)).toBe("present");
+    const sha = (await readFile(join(gitDir, "refs", "heads", "feature", "nested"), "utf8")).trim();
+    await writeFile(join(dir, "plan.md"), "# a change a snapshot would stage\n", "utf8");
+    const staged = await readFile(index), refs = async () => (await git([`--git-dir=${gitDir}`, "for-each-ref", "--format=%(refname)"])).stdout;
+    const before = await refs();
+    const unknown = async (headText: string, why: string): Promise<void> => {
+      await writeFile(head, headText, "utf8");
+      for (const act of [() => headHasCloseSeq(dir, 3, noop), () => commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)]) {
+        const err = await act().catch((e) => e);
+        expect(err).toBeInstanceOf(IscError);
+        expect((err as IscError).code).toBe("INTERNAL");
+        expect((err as IscError).message).toContain(why);
+        expect((err as IscError).message).toContain("nothing was staged or committed");
+      }
+      expect(await readFile(index)).toEqual(staged); // nothing staged
+      expect(await refs()).toBe(before); // no reference made
+      expect(await readFile(head, "utf8")).toBe(headText);
+    };
+    // Calibration: Git itself accepts the tag and the malformed name as "no commit yet", which once let a snapshot go ahead.
+    await writeFile(head, "ref: refs/heads/review~invalid\n", "utf8");
+    expect((await git([`--git-dir=${gitDir}`, "rev-parse", "--verify", "--quiet", "HEAD"])).code).toBe(1);
+    await writeFile(head, "ref: refs/tags/review\n", "utf8");
+    expect((await git([`--git-dir=${gitDir}`, "rev-parse", "--verify", "--quiet", "HEAD"])).code).toBe(1);
+    await unknown("ref: refs/heads/review~invalid\n", "names refs/heads/review~invalid, which is not a valid branch name");
+    await unknown("ref: refs/tags/review\n", "names refs/tags/review, which is not a branch");
+    await unknown(`${sha}\n`, `is detached at ${sha}, not on a branch`);
+    // A store Git is told to keep references in, other than files, where a missing branch file proves nothing.
+    await writeFile(head, "ref: refs/heads/other\n", "utf8");
+    const config = join(gitDir, "config"), plain = await readFile(config, "utf8");
+    await writeFile(config, plain.replace(/repositoryformatversion = 0/, "repositoryformatversion = 1") + "[extensions]\n\trefStorage = reftable\n", "utf8");
+    for (const act of [() => headHasCloseSeq(dir, 3, noop), () => commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)]) {
+      const err = await act().catch((e) => e);
+      expect(err).toBeInstanceOf(IscError);
+      expect((err as IscError).code).toBe("INTERNAL");
+    }
+    expect(await readFile(index)).toEqual(staged);
+    await writeFile(config, plain, "utf8");
+    expect(await refs()).toBe(before);
+    // The same new branch with the repository as Git made it: recovery commits.
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+    expect((await git([`--git-dir=${gitDir}`, "for-each-ref", "--format=%(refname)"])).stdout).toContain("refs/heads/other");
+  });
+
   test("the check uses tolerant replay, so a committed but replay-REJECTED job_close is absent", async () => {
     // seq 4 is a duplicate close: present in the bytes at HEAD, rejected by replay.
     const dir = await newJob(CLOSED_LOG + L({ seq: 4, kind: "job_close", ts: ts(3), by: A }));
