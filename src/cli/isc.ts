@@ -873,11 +873,9 @@ async function cmdClose(p: Parsed, resolver: Resolver, cfg: ConfigValues, held?:
 
     if (job.state.closed) {
       const closeSeq = job.state.closeSeq;
-      const head = await headHasCloseSeq(addr.dir, closeSeq);
+      // headHasCloseSeq gives §10.5's one stderr warning for this invocation when Git is unavailable.
+      const head = await headHasCloseSeq(addr.dir, closeSeq, warn);
       if (head === "unavailable") {
-        // §10.5 requires one stderr warning per AFFECTED INVOCATION. headHasCloseSeq
-        // has no warn channel, so the obligation is discharged here.
-        warn(`isc: job-local Git is unavailable for ${addr.canonical}; skipping the close recovery snapshot`);
         say(`already closed at seq ${closeSeq}; git unavailable`);
         return;
       }

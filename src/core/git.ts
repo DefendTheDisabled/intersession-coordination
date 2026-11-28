@@ -10,7 +10,7 @@
  * A commit snapshots DIRECTORY STATE, not authorship: `git add -A` deliberately collects
  * other participants' concurrent work, and the UUID names only the actor who triggered it.
  */
-import { stat } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { fail } from "./errors.js";
 import { type RunResult, run } from "./exec.js";
@@ -73,6 +73,49 @@ export function snapshotEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proces
 
 const snapshot = (args: string[], cwd?: string) => run("git", args, cwd, { env: snapshotEnv(), timeoutMs: GIT_TIMEOUT_MS });
 
+/** A job's own repository, at its physical location. */
+interface JobRepo { dir: string; gitDir: string }
+
+/**
+ * The job's own repository, or null when there is none to snapshot into, having warned.
+ *
+ * `<job>/.git` must be a real folder at the job's physical location, not a link, a
+ * junction or a `gitdir:` file, and must not take its objects or its shared folder from
+ * another repository: Git would otherwise read and write that other repository. Links on
+ * the way to the job (an aliased root, say) are fine; the job's own `.git` is checked where
+ * they lead, and Git is then run on that checked location. This keeps a cooperating user's
+ * snapshot in its own job; it is not a fence against someone changing the repository
+ * between this check and Git's run.
+ */
+async function jobRepo(jobDir: string, warn: Warn): Promise<JobRepo | null> {
+  const declared = join(jobDir, ".git");
+  const skip = (why: string): null => {
+    warn(`isc: ${declared} ${why}; skipping the job-local recovery snapshot for this invocation`);
+    return null;
+  };
+  let dir: string;
+  try { dir = await realpath(jobDir); }
+  catch (err) { return skip(`could not be located: ${(err as Error).message}`); }
+  const gitDir = join(dir, ".git");
+  let kind;
+  try { kind = await lstat(gitDir); }
+  catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return skip("is absent");
+    return skip(`could not be examined: ${(err as Error).message}`);
+  }
+  const foreign = (why: string) => skip(`is not this job's own repository (${why})`);
+  if (kind.isSymbolicLink()) return foreign("it is a link");
+  if (!kind.isDirectory()) return foreign("it is a file, which points Git at a repository elsewhere");
+  for (const [rel, why] of [["commondir", "its commondir file shares another repository's folder"],
+    [join("objects", "info", "alternates"), "it borrows objects from another repository"]] as const) {
+    if (await lstat(join(gitDir, rel)).then(() => true, () => false)) return foreign(why);
+  }
+  for (const rel of ["objects", "refs"]) {
+    if ((await lstat(join(gitDir, rel)).catch(() => null))?.isSymbolicLink()) return foreign(`its ${rel} folder is a link`);
+  }
+  return { dir, gitDir };
+}
+
 /**
  * Pin an existing-repository operation to the job's OWN repository.
  *
@@ -82,10 +125,10 @@ const snapshot = (args: string[], cwd?: string) => run("git", args, cwd, { env: 
  * repository. The `<job>/.git` precheck already prevents it; this pin removes the
  * possibility structurally, including under a TOCTOU race on that check.
  */
-const inRepo = (jobDir: string, args: string[]): string[] => [
-  ...policy(join(jobDir, ".git")),
-  `--git-dir=${join(jobDir, ".git")}`,
-  `--work-tree=${jobDir}`,
+const inRepo = (repo: JobRepo, args: string[]): string[] => [
+  ...policy(repo.gitDir),
+  `--git-dir=${repo.gitDir}`,
+  `--work-tree=${repo.dir}`,
   ...args,
 ];
 
@@ -98,19 +141,6 @@ const gitFailed = (op: string, r: RunResult) => r.timedOut
 
 export async function gitAvailable(): Promise<boolean> {
   return !(await snapshot(["--version"])).missing;
-}
-
-/**
- * A job initialized while Git was absent has no repository and stays LOCALLY DEGRADED
- * forever: §10.5 forbids lazy initialization, so a later-appearing executable does not
- * change this answer.
- */
-async function hasJobRepo(jobDir: string): Promise<boolean> {
-  try {
-    return (await stat(join(jobDir, ".git"))).isDirectory();
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -133,9 +163,13 @@ export async function initJobRepo(jobDir: string, warn: Warn): Promise<boolean> 
 }
 
 /**
- * A boundary commit. Returns "unavailable" iff the executable or `<jobDir>/.git` is
- * absent, having warned exactly once; any other Git failure throws `INTERNAL` naming
+ * A boundary commit. Returns "unavailable" iff the executable or the job's own repository
+ * is absent, having warned exactly once; any other Git failure throws `INTERNAL` naming
  * the failed operation.
+ *
+ * A job initialized while Git was absent has no repository and stays LOCALLY DEGRADED
+ * forever: §10.5 forbids lazy initialization, so a later-appearing executable does not
+ * change this answer.
  *
  * The caller supplies `subject` and `trailers` so the byte-exact §10.5 forms live at the
  * command sites that know their fields; this function only assembles and records them.
@@ -146,12 +180,10 @@ export async function commitBoundary(
   trailers: string[],
   warn: Warn,
 ): Promise<"committed" | "unavailable"> {
-  if (!(await hasJobRepo(jobDir))) {
-    warn(`isc: ${join(jobDir, ".git")} is absent; skipping the job-local recovery snapshot for this invocation`);
-    return "unavailable";
-  }
+  const repo = await jobRepo(jobDir, warn);
+  if (!repo) return "unavailable";
 
-  const add = await snapshot(inRepo(jobDir, ["add", "-A"]), jobDir);
+  const add = await snapshot(inRepo(repo, ["add", "-A"]), repo.dir);
   if (add.missing) {
     warn(ABSENT_EXECUTABLE);
     return "unavailable";
@@ -162,7 +194,7 @@ export async function commitBoundary(
   // `--cleanup=verbatim` keeps an agent-supplied reason byte-exact; the default mode for
   // `-m` is `whitespace`, which strips trailing whitespace and collapses blank lines.
   const message = trailers.length > 0 ? ["-m", subject, "-m", trailers.join("\n")] : ["-m", subject];
-  const commit = await snapshot([...IDENTITY, ...inRepo(jobDir, ["commit", "--no-verify", "--cleanup=verbatim", ...message])], jobDir);
+  const commit = await snapshot([...IDENTITY, ...inRepo(repo, ["commit", "--no-verify", "--cleanup=verbatim", ...message])], repo.dir);
   if (commit.missing) {
     warn(ABSENT_EXECUTABLE);
     return "unavailable";
@@ -173,7 +205,8 @@ export async function commitBoundary(
 
 /**
  * Inspect `HEAD:events.jsonl` with the ordinary tolerant replay rules for the `close`
- * recovery check (§6.3.11).
+ * recovery check (§6.3.11). Warns once and returns "unavailable" when the executable or
+ * the job's own repository is absent.
  *
  * "present" means HEAD's committed log accepts a `job_close` at exactly `closeSeq`.
  * HEAD absent, or the file absent at HEAD, is "absent" — both mean the close snapshot
@@ -181,10 +214,11 @@ export async function commitBoundary(
  * whether HEAD CONTAINS THAT ACCEPTED CLOSE, and a `job_close` line can be present in
  * the bytes yet rejected by replay (duplicate close, unopened log, inactive author).
  */
-export async function headHasCloseSeq(jobDir: string, closeSeq: number): Promise<"present" | "absent" | "unavailable"> {
-  if (!(await hasJobRepo(jobDir))) return "unavailable";
-  const r = await snapshot(inRepo(jobDir, ["show", "HEAD:events.jsonl"]), jobDir);
-  if (r.missing) return "unavailable";
+export async function headHasCloseSeq(jobDir: string, closeSeq: number, warn: Warn): Promise<"present" | "absent" | "unavailable"> {
+  const repo = await jobRepo(jobDir, warn);
+  if (!repo) return "unavailable";
+  const r = await snapshot(inRepo(repo, ["show", "HEAD:events.jsonl"]), repo.dir);
+  if (r.missing) { warn(ABSENT_EXECUTABLE); return "unavailable"; }
   if (r.code !== 0) return "absent";
   const head = replay(r.stdout);
   return head.closed && head.closeSeq === closeSeq ? "present" : "absent";
