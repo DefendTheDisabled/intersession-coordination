@@ -895,7 +895,13 @@ async function cmdReopen(p: Parsed, resolver: Resolver, cfg: ConfigValues): Prom
     const [res] = await job.append(...makers);
     // An existing live copy can be an incomplete archive-removal failure, not a full restore.
     if (restored) await removeStaleArchive(restored.archive, warn);
-    else if (await pathExists(archivePathOf(here))) warn(`isc: retained existing archive ${archivePathOf(here)}; this invocation did not establish a complete restore; archive refuses overwrite and automatic batches skip this job while the final archive remains; investigate the retained copies before cleanup`);
+    else {
+      // The reopen is recorded by now; whether an archive remains only adds a warning, so a check that cannot be made
+      // says so rather than fail a command that has already done its work.
+      const remains = await pathExists(archivePathOf(here)).catch((err: Error) => err);
+      if (remains instanceof Error) warn(`isc: could not check whether an archive remains at ${archivePathOf(here)} (${remains.message}); the reopen is recorded`);
+      else if (remains) warn(`isc: retained existing archive ${archivePathOf(here)}; this invocation did not establish a complete restore; archive refuses overwrite and automatic batches skip this job while the final archive remains; investigate the retained copies before cleanup`);
+    }
     emit(`reopened ${addr.canonical} at seq ${res!.seq}`);
   });
 }

@@ -312,6 +312,17 @@ await import(${JSON.stringify(pathToFileURL(CLI).href)});`);
   await r.unlinkRoot();
 });
 
+test("an already-live reopen whose archive check cannot be made warns and reports the recorded reopen; a retained archive is still named", async () => {
+  // demo/j is live and closed here. With `_archive` a regular file, whether an archive remains in it cannot be told.
+  const archiveDir = join(root, "demo", "_archive");
+  await writeFile(archiveDir, "not a folder\n");
+  const out = await isc(["reopen", "--job", "demo/j", "--uuid", C, "--reason", "resume"]);
+  expect(out.code).toBe(0); expect(out.stdout).toBe("reopened demo/j at seq 9\n");
+  expect(out.stderr).toContain(`isc: could not check whether an archive remains at ${archivePathOf(dir)}`);
+  expect(out.stderr).toContain("the reopen is recorded");
+  expect(replay(await readFile(join(dir, "events.jsonl"))).closed).toBe(false);
+});
+
 test("a root whose link leads nowhere when a reopen starts stops it: no restore looks again for where the job may lead, and a root reconnected meanwhile is untouched", async () => {
   const r = await linkedRoot(), archive = pathToFileURL(join(import.meta.dir, "../../src/core/archive.ts")).href;
   const { symlink } = await import("node:fs/promises");
