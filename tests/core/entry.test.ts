@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { entryAt, lstatOrAbsent, realpathOrAbsent } from "../../src/core/entry.js";
+import { absentSync, entryAt, lstatOrAbsent, realpathOrAbsent } from "../../src/core/entry.js";
 
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "isc-entry-")); });
@@ -92,4 +92,17 @@ describe("whether anything is at a path", () => {
     expect(await oldAnswer(join(dir, "closed", "job"))).toBe(false); // calibration: it is there, and the old check said free
     await expect(entryAt(join(dir, "closed", "job"))).rejects.toThrow(/could not tell whether anything is at/);
   });
+});
+
+test("the synchronous answer agrees: absent only where the asynchronous one finds nothing", async () => {
+  await writeFile(join(dir, "file"), "x");
+  await symlink(join(dir, "gone"), join(dir, "dangling"), LINK);
+  for (const [path, absent] of [
+    [join(dir, "free"), true], [join(dir, "a", "b"), true], [join(dir, "file"), false], [join(dir, "dangling"), false],
+    [join(dir, "dangling", "x"), false], [join(dir, "file", "x"), false],
+    ...(UNMAPPED ? [[join(UNMAPPED, "opencode", "isc.jsonc"), false] as const] : []),
+  ] as const) {
+    expect(absentSync(path)).toBe(absent);
+    expect(await entryAt(path).then((there) => !there, () => false)).toBe(absent);
+  }
 });

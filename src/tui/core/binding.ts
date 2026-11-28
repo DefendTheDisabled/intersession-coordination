@@ -23,6 +23,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path"
 import { stripJsonc } from "../../core/config.ts"
+import { absentSync } from "../../core/entry.ts"
 import { FULL_PATH, fullPathRefusal, fullyQualified, loopbackHost } from "../../core/service-location.ts"
 
 /** The reads binding needs, injectable for tests. `real` and `read` answer null when the path is missing or unreadable. */
@@ -47,7 +48,7 @@ const missing = (e: unknown) => { const code = (e as { code?: unknown } | null)?
 export const realFiles: Files = {
   kind: (path) => { try { const s = lstatSync(path); return s.isFile() && !s.isSymbolicLink() ? "file" : "other" } catch (e) { return missing(e) ? null : "unreadable" } },
   link: (path) => { try { return lstatSync(path).isSymbolicLink() } catch (e) { return missing(e) ? null : "unreadable" } },
-  absent: (path) => { try { lstatSync(path); return false } catch (e) { return (e as { code?: unknown } | null)?.code === "ENOENT" } },
+  absent: (path) => absentSync(path),
   real: (path) => { try { return realpathSync.native(path) } catch { return null } },
   // Strict UTF-8, as ISC's command line reads its settings: bytes that are not UTF-8 are unreadable, not U+FFFD.
   read: (path) => { try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(path)) } catch { return null } },

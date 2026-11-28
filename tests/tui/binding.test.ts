@@ -289,7 +289,7 @@ describe("the home's ISC settings", () => {
     expect(settingsForChild({ file: F, absent: true }, fake({}, { other: [F] }))).toEqual({ refused: appeared })
     expect(settingsForChild({ file: join(H, "config", "other", "isc.jsonc"), absent: true }, fake({}))).toEqual({ refused: `ISC's command line cannot be given ${join(H, "config", "other", "isc.jsonc")}` })
   })
-  test("no settings file is read as ISC's command line reads it: a missing file in a folder is none, and a path under a file is none only where the command line also takes it so", async () => {
+  test("no settings file is read as ISC's command line reads it: a missing file in a folder is none, and a path under a file is unknown to both", async () => {
     const d = realpathSync.native(mkdtempSync(join(tmpdir(), "isc-not-folder-")))
     try {
       writeFileSync(join(d, "cfgfile"), "x")
@@ -301,18 +301,13 @@ describe("the home's ISC settings", () => {
       expect(await cli(none)).toBe("none")
       expect(readHomeSettings(d, realFiles, where(none))).toMatchObject({ absent: true, root: join(d, "state", "isc") })
       expect(settingsForChild({ file: none, absent: true }, realFiles)).toEqual({ configHome: join(d, "cfg") })
-      // Under a file: Linux reports that a part of the path is not a folder (ENOTDIR), which the command line refuses,
-      // so the window shows no jobs and runs no command; Windows reports nothing there, which both take as none.
+      // Under a file, a part of the path is not a folder: Linux says so (ENOTDIR), Windows reports nothing there
+      // (ENOENT), and both the command line and the window take it as unknown, not as no settings: the command line
+      // refuses, and the window shows no jobs and runs no command.
       const window = readHomeSettings(d, realFiles, where(under)), child = settingsForChild({ file: under, absent: true }, realFiles)
-      if (await cli(under) === "refused") {
-        expect(process.platform).not.toBe("win32")
-        expect(window).toMatchObject({ root: null, absent: undefined }); expect(window.unread).toContain("a part of that path is not a folder")
-        expect("refused" in child).toBe(true)
-      } else {
-        expect(await cli(under)).toBe("none")
-        expect(window).toMatchObject({ absent: true }); expect(child).toEqual({ configHome: join(d, "cfgfile") })
-      }
-      if (process.platform === "linux") expect(await cli(under)).toBe("refused")
+      expect(await cli(under)).toBe("refused")
+      expect(window.root).toBeNull(); expect(window.absent).toBeUndefined(); expect(window.unread).toContain("a part of that path is not a folder")
+      expect("refused" in child).toBe(true)
     } finally { rmSync(d, { recursive: true, force: true }) }
   })
   test("identity and containment compare real paths exactly: names differing only in case are two folders; a path given in another spelling resolves to the one on disk and is inside", () => {

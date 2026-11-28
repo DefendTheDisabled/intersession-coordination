@@ -8,7 +8,7 @@
  * dangling one, occupies the name. Any other failure to look is an error, never "nothing
  * there", so a check that could not be made never permits creating, replacing or deleting.
  */
-import type { Stats } from "node:fs";
+import { lstatSync, statSync, type Stats } from "node:fs";
 import { lstat, realpath, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fail } from "./errors.js";
@@ -59,4 +59,19 @@ export async function realpathOrAbsent(path: string): Promise<string | null> {
 /** True when anything, including a dangling link, is at the path; false only on positive absence. */
 export async function entryAt(path: string): Promise<boolean> {
   return (await lstatOrAbsent(path)) !== null;
+}
+
+/** The same answer, synchronously, for a caller that cannot wait: true only on positive absence, false otherwise. */
+export function absentSync(path: string): boolean {
+  try { lstatSync(path); return false; }
+  catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") return false; }
+  for (let up = dirname(path), below = path; up !== below; below = up, up = dirname(up)) {
+    let s: Stats;
+    try { s = lstatSync(up); }
+    catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") continue; return false; }
+    if (s.isDirectory()) return true;
+    if (!s.isSymbolicLink()) return false;
+    try { return statSync(up).isDirectory(); } catch { return false; }
+  }
+  return false; // no folder above it could be found, as on a volume that is not connected
 }
