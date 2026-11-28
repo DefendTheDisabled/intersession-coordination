@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import * as archiveModule from "../../src/core/archive.js";
+import * as execModule from "../../src/core/exec.js";
 import { archiveJob, evaluateEligibility, plainTree, publishExclusive, readArchive, removeVerifiedTree, restoreJob, withCollision } from "../../src/core/archive.js";
 import { DEFAULT_VALUES } from "../../src/core/config.js";
 import { IscError } from "../../src/core/errors.js";
@@ -1408,11 +1409,43 @@ describe("initialization archive selection (§10.4)", () => {
     finally { spy.mockRestore(); }
     expect(logs).toHaveLength(2);
     expect(logs[0]).toStartWith("isc: skipping proj/job-a: ");
-    expect(logs[0]).toContain("is a link or junction, not an archive ISC can read, so it is not counted as archived");
+    expect(logs[0]).toContain("is a link or junction that leads nowhere, not an archive, so it is not counted as archived");
     expect(logs[0]).not.toContain("already archived");
     expect(logs[1]).toBe(`isc: archived ${join(await realpath(join(root, "proj", "_archive")), "job-b.tar.gz")}`);
     expect((await lstat(final)).isSymbolicLink()).toBe(true);
     expect(await exists(second)).toBe(false);
+  });
+
+  test("a job gone with a file at its archive's name that cannot be inspected stops the batch, the next job untouched: an I/O failure and a missing tar alike", async () => {
+    const originalArchive = archiveModule.archiveJob, originalRun = execModule.run;
+    for (const failure of [
+      { code: 2, stdout: "", stderr: "tar: Error reading archive: Input/output error", missing: false },
+      { code: -1, stdout: "", stderr: "", missing: true },
+    ]) {
+      const root = await newRoot(), first = await makeJob(root, terminalLog(20), "job-a"), second = await makeJob(root, terminalLog(10), "job-b");
+      const final = archivePathOf(first), logs: string[] = [];
+      await mkdir(join(root, "proj", "_archive"), { recursive: true });
+      const physical = join(await realpath(join(root, "proj", "_archive")), "job-a.tar.gz");
+      const archiveSpy = spyOn(archiveModule, "archiveJob").mockImplementation(async (dir, ...rest) => {
+        if (dir === first) {
+          // The job vanishes, leaving a file at its archive's name that tar then cannot read.
+          await rm(dir, { recursive: true, force: true });
+          await writeFile(final, "an archive tar cannot read here");
+        }
+        return originalArchive(dir, ...rest);
+      });
+      // tar fails only for that file; every other job's tar runs as usual.
+      const runSpy = spyOn(execModule, "run").mockImplementation(async (file, args, ...rest) =>
+        args.some((x) => x === final || x === physical) ? failure : originalRun(file, args, ...rest));
+      try { await initializationArchivePass({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays: 1 } }, collect(logs)); }
+      finally { archiveSpy.mockRestore(); runSpy.mockRestore(); }
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toStartWith(`isc: archive pass stopped at ${first}: `);
+      expect(logs[0]).toContain("so whether another pass archived it is unknown");
+      expect((await checkLiveJob(second)).ok).toBe(true); // the next job is untouched
+      expect(await exists(archivePathOf(second))).toBe(false);
+      expect(await readFile(final, "utf8")).toBe("an archive tar cannot read here");
+    }
   });
 
   test("startup skips a retained final archive and archives a later eligible job", async () => {
