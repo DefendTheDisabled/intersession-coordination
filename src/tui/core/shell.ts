@@ -2,8 +2,9 @@
  * Open a file in its default app: the console's one effect outside ISC and Interlink besides copying, which uses
  * OpenTUI's clipboard (core/clipboard.ts). On Windows it copies `open` 10.1.2's PowerShell `Start` (sindresorhus/open
  * index.js; see THIRD_PARTY_NOTICES), from a
- * hidden child: the path is a PowerShell single-quoted literal inside an encoded command, so spaces, `'`, `&` and `%`
- * are inert. On Linux it runs `xdg-open <path>` as a plain argument list, in a desktop-scoped environment. Other
+ * hidden child: the command is fixed and the path reaches it as data, in an environment variable, so no character of
+ * a legal file name is ever PowerShell syntax. On Linux it runs `xdg-open <path>` as a plain argument list, in a
+ * desktop-scoped environment. Other
  * platforms answer `unsupported: <platform>`. Nothing is ever killed: an open request may still act after the
  * display deadline.
  */
@@ -14,7 +15,13 @@ export type ShellResult = { ok: true } | { ok: false; reason: string }
 type Options = { spawner?: Spawner; env?: Record<string, string | undefined>; platform?: string; waitMs?: number; which?: (name: string) => string | null }
 
 const POWERSHELL = () => `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
-export const psLiteral = (s: string) => `'${s.replace(/'/g, "''")}'`
+/**
+ * The variable that carries the path to PowerShell. Quoting inside the command text cannot keep every name intact:
+ * PowerShell also takes `‘`, `’`, `‚` and `‛` for quote marks. Escaping its wildcard characters makes
+ * Start-Process take `[` and `]` literally.
+ */
+export const OPEN_PATH = "ISC_CONSOLE_OPEN_PATH"
+export const OPEN_SCRIPT = `try { Start-Process -FilePath ([WildcardPattern]::Escape($env:${OPEN_PATH})) -ErrorAction Stop } catch { $_.Exception.Message; exit 1 }`
 
 /** What `xdg-open` may need to reach the user's desktop, and nothing of OpenCode's or the service's. */
 export const DESKTOP = ["HOME", "PATH", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS"] as const
@@ -43,10 +50,9 @@ function child(program: string, args: string[], env: Record<string, string>, o: 
 export function openInDefaultApp(path: string, o: Options = {}): Promise<ShellResult> {
   const platform = o.platform ?? process.platform, env = o.env ?? process.env
   if (platform === "win32") {
-    const script = `try { Start-Process -FilePath ${psLiteral(path)} -ErrorAction Stop } catch { $_.Exception.Message; exit 1 }`
-    const encoded = Buffer.from(`$ProgressPreference = 'SilentlyContinue'; ${script}`, "utf16le").toString("base64")
+    const encoded = Buffer.from(`$ProgressPreference = 'SilentlyContinue'; ${OPEN_SCRIPT}`, "utf16le").toString("base64")
     // No -ExecutionPolicy: the policy governs script files, and an encoded command runs under the user's own policy.
-    return child(POWERSHELL(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], cleanEnvironment(env), o, (code, out) => out || `exit ${code}`)
+    return child(POWERSHELL(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], { ...cleanEnvironment(env), [OPEN_PATH]: path }, o, (code, out) => out || `exit ${code}`)
   }
   if (platform === "linux") {
     const desktop = desktopEnvironment(env)

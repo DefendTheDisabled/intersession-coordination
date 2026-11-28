@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
-import { DESKTOP, openInDefaultApp } from "../../src/tui/core/shell.ts"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DESKTOP, OPEN_PATH, OPEN_SCRIPT, openInDefaultApp } from "../../src/tui/core/shell.ts"
 
 // Open a plan in its default app: what the console's own wrapper asks of the system, and what it reports. The child
 // is a stand-in, so these show the request and the reading of its answer; that a desktop actually opens the file is a
@@ -42,14 +45,16 @@ describe("Linux: xdg-open with the path as its one argument, in a desktop-scoped
   })
 })
 
-describe("Windows: PowerShell's Start-Process from a hidden child, the path a single-quoted literal", () => {
-  test("the program, the fixed arguments and the encoded command; no identity variables; PowerShell's own refusal reported", async () => {
-    const s = spawner({ code: 0 })
-    expect(await openInDefaultApp("C:\\plans\\a b\\it's & %y%\\plan.md", { platform: "win32", env: { ...ENV, SystemRoot: "C:\\Windows" }, spawner: s.spawn, waitMs: 30 })).toEqual({ ok: true })
+describe("Windows: PowerShell's Start-Process from a hidden child, the path passed as data", () => {
+  test("the program, the fixed arguments and a command that holds no part of the path; the path in its variable; no identity variables; PowerShell's own refusal reported", async () => {
+    const s = spawner({ code: 0 }), path = "C:\\plans\\a b\\it's & %y%\\plan.md"
+    expect(await openInDefaultApp(path, { platform: "win32", env: { ...ENV, SystemRoot: "C:\\Windows" }, spawner: s.spawn, waitMs: 30 })).toEqual({ ok: true })
     const [c] = s.seen
     expect(c!.program).toMatch(/\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/)
     expect(c!.args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-EncodedCommand"]); expect(c!.args).toHaveLength(4) // the user's execution policy is not set aside
-    expect(Buffer.from(c!.args[3]!, "base64").toString("utf16le")).toContain("Start-Process -FilePath 'C:\\plans\\a b\\it''s & %y%\\plan.md' -ErrorAction Stop")
+    const command = Buffer.from(c!.args[3]!, "base64").toString("utf16le")
+    expect(command).toContain(OPEN_SCRIPT); expect(command).not.toContain("plan.md")
+    expect(c!.options.env[OPEN_PATH]).toBe(path)
     expect(c!.options).toMatchObject({ shell: false, windowsHide: true })
     for (const name of IDENTITY) expect(c!.options.env[name]).toBeUndefined()
     const refused = spawner({ code: 1 }); expect(await openInDefaultApp("C:\\x", { platform: "win32", env: ENV, spawner: refused.spawn, waitMs: 30 })).toEqual({ ok: false, reason: "it said no" })
@@ -62,6 +67,26 @@ describe("Windows: PowerShell's Start-Process from a hidden child, the path a si
       expect({ policy, code: r.exitCode, out: r.stdout.toString().trim() }).toEqual({ policy, code: 0, out: "Microsoft.PowerShell.Management" })
     }
   })
+  test.if(process.platform === "win32")("real Windows PowerShell receives the exact path, straight and curly quotes, spaces, & and brackets included; quoting it in the command text breaks on curly quotes (opens nothing)", () => {
+    // Start-Process is shadowed by a function that resolves -FilePath as the cmdlet does and prints it.
+    const shadow = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); function Start-Process { param($FilePath, $ErrorAction) [Console]::Out.Write(($ExecutionContext.SessionState.Path.GetResolvedProviderPathFromPSPath($FilePath, [ref]$null)) -join '|') }; "
+    const ps = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+    const base = mkdtempSync(join(tmpdir(), "isc-open-"))
+    try {
+      for (const name of ["it's.md", "writer\u2019s notes.md", "\u2018q\u2019 \u201cd\u201d \u201aq\u201b.md", "a & b %y% $(x).md", "plan [1].md", "\u65e5\u672c.md"]) {
+        const path = join(base, name); writeFileSync(path, "x")
+        const run = (script: string, env: Record<string, string>) => Bun.spawnSync([ps, "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(shadow + script, "utf16le").toString("base64")],
+          { env: { ...process.env, ...env }, windowsHide: true, stdout: "pipe", stderr: "pipe" })
+        const r = run(OPEN_SCRIPT, { [OPEN_PATH]: path })
+        expect({ name, code: r.exitCode, out: r.stdout.toString() }).toEqual({ name, code: 0, out: path })
+        if (name.includes("\u2018")) {
+          // Calibration: the same path quoted as a single-quoted literal inside the command does not survive the parser.
+          const quoted = run(`Start-Process -FilePath '${path.replace(/'/g, "''")}' -ErrorAction Stop`, {})
+          expect(quoted.stdout.toString() === path && quoted.exitCode === 0).toBe(false)
+        }
+      }
+    } finally { rmSync(base, { recursive: true, force: true }) }
+  }, 60_000)
   test("another system: unsupported, nothing started", async () => {
     const s = spawner({ code: 0 }); expect(await openInDefaultApp(PATH, { platform: "darwin", env: ENV, spawner: s.spawn })).toEqual({ ok: false, reason: "unsupported: darwin" }); expect(s.seen).toHaveLength(0)
   })
