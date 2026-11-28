@@ -769,7 +769,60 @@ describe("archive proves its copy before removing the job", () => {
 
     const absolute = await makeJob(root, terminalLog(5), "job-b");
     await symlink("/etc/hostname", join(absolute, "abs-link"));
-    await refusedLive(absolute, /isc restore would refuse its archive \(link member 'job-b\/abs-link' targets an absolute path/);
+    await refusedLive(absolute, /does not pass the checks restore and view --archive apply \(link member 'job-b\/abs-link' targets an absolute path/);
+  });
+
+  test.if(process.platform === "win32")("a plan stored as a hard link is refused and the job kept, since view --archive could not read it back; plain copies archive", async () => {
+    const { link } = await import("node:fs/promises");
+    const root = await newRoot();
+    const copied = await makeJob(root, terminalLog(5), "job-a");
+    await writeFile(join(copied, "notes-copy.md"), "# plan\n");
+    expect(await archiveJob(copied, 1, noop)).toBe(archivePathOf(copied));
+    // Windows tar walks names in order, so the plan, after notes-copy.md, is the one stored as a link.
+    const linked = await makeJob(root, terminalLog(5), "job-b");
+    await link(join(linked, "plan.md"), join(linked, "notes-copy.md"));
+    await refusedLive(linked, /plan\.md must be a regular file \(type h\)/);
+  });
+
+  /** A `tar` first on PATH that passes everything to the real one but fails the type listing. */
+  async function withTypeListingFailing<T>(root: string, fn: () => Promise<T>): Promise<T> {
+    const real = (await new Promise<string>((res) => execFile("sh", ["-c", "command -v tar"], (_e, out) => res(String(out).trim()))));
+    const bin = join(root, "fake-bin");
+    await mkdir(bin);
+    await writeFile(join(bin, "tar"), `#!/bin/sh\ncase "$1" in -tvzf) echo "type listing refused" >&2; exit 2;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    try { return await fn(); } finally { process.env.PATH = path; }
+  }
+
+  test.if(process.platform !== "win32")("an archive whose member types cannot be listed is refused, never taken as safe: the job stays live, and restore refuses it", async () => {
+    const root = await newRoot(), dir = await makeJob(root, terminalLog(5), "job-a");
+    await withTypeListingFailing(root, () => refusedLive(dir, /tar could not list the member types \(exit 2\)/));
+    // Archived without the fault, then restored with it: restore refuses rather than extract unchecked links.
+    expect(await archiveJob(dir, 1, noop)).toBe(archivePathOf(dir));
+    const err = await withTypeListingFailing(root, () => restoreJob(dir, noop).catch((e) => e));
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((err as IscError).message).toMatch(/tar could not list the member types/);
+    expect(await exists(dir)).toBe(false);
+  });
+
+  test.if(process.platform !== "win32")("tar options in the user's environment do not change what ISC archives; they do change an ordinary tar run", async () => {
+    const root = await newRoot(), dir = await makeJob(root, terminalLog(5), "job-a");
+    await writeFile(join(dir, "notes.txt"), "kept\n");
+    const saved = process.env.TAR_OPTIONS;
+    process.env.TAR_OPTIONS = "--exclude=notes.txt";
+    try {
+      // Calibration: the same environment leaves notes.txt out of an ordinary archive.
+      const plain = join(root, "plain.tar.gz");
+      await new Promise((res) => execFile("tar", ["-czf", plain, "-C", join(root, "proj"), "job-a"], { env: process.env }, res));
+      expect(await archiveJob(dir, 1, noop)).toBe(archivePathOf(dir));
+    } finally {
+      if (saved === undefined) delete process.env.TAR_OPTIONS; else process.env.TAR_OPTIONS = saved;
+    }
+    expect(await listMembers(join(root, "plain.tar.gz"))).not.toContain("job-a/notes.txt");
+    expect(await listMembers(archivePathOf(dir))).toContain("job-a/notes.txt");
+    await restoreJob(dir, noop);
+    expect(await readFile(join(dir, "notes.txt"), "utf8")).toBe("kept\n");
   });
 });
 

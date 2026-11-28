@@ -9,8 +9,8 @@
  * Both transitions are ordered so that FAILURE IS CONSERVATIVE. Archive verifies before
  * it serializes, serializes before it publishes, and publishes before it removes; if a
  * step fails, at least one known-good copy remains. Before it publishes, it shows that
- * restore's own gate accepts the archive and that the archive holds every path removal
- * would delete. Restore validates the whole member tree
+ * restore's own gate and `isc view --archive`'s checks accept the archive it just wrote,
+ * and that the archive holds every path removal would delete. Restore validates the whole member tree
  * before it extracts a single byte, stages and verifies the job out of sight, then moves it
  * into place in one rename; it never overwrites or merges a live job, though on POSIX the
  * rename can replace an empty directory created at the destination after its check.
@@ -38,6 +38,16 @@ const TAR =
   process.platform === "win32"
     ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
     : "tar";
+
+/**
+ * The caller's environment without tar's own option variables. GNU tar adds `TAR_OPTIONS`
+ * to every command line, so an inherited `--exclude` would leave files out of the archive
+ * and `--remove-files` would delete the job while it is still being archived; bsdtar reads
+ * `TAR_READER_OPTIONS` and `TAR_WRITER_OPTIONS`. The user's own environment is unchanged.
+ */
+const tarEnv = (): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^TAR_(OPTIONS|READER_OPTIONS|WRITER_OPTIONS)$/i.test(k)));
+const tar = (args: string[]) => run(TAR, args, undefined, { env: tarEnv() });
 
 /**
  * §10.1: leave out the job's own lock, `<id>/.lock`, and any basename matching ISC's
@@ -184,7 +194,7 @@ type Listing = { ok: true; members: string[] } | { ok: false; reason: string; to
  * that, every member name would carry a trailing carriage return into path validation.
  */
 async function listArchive(archivePath: string): Promise<Listing> {
-  const r = await run(TAR, ["-tzf", archivePath]);
+  const r = await tar(["-tzf", archivePath]);
   if (r.missing) return { ok: false, reason: `the tar executable ${TAR} was not found`, toolFailure: true };
   if (r.code !== 0) return { ok: false, reason: `tar -tzf exited ${r.code}: ${r.stderr.trim()}`, toolFailure: false };
   const members = r.stdout.split("\n").map((l) => l.replace(/\r$/, "")).filter((l) => l.length > 0);
@@ -212,11 +222,13 @@ async function listArchive(archivePath: string): Promise<Listing> {
  *
  * In-tree links are preserved rather than rejected outright: a job may legitimately
  * contain one, and refusing them would make such a job archivable but never
- * restorable.
+ * restorable. A type listing that cannot be read is a refusal, never a clean result:
+ * without it, no link target has been checked.
  */
 async function unsafeLinks(archivePath: string, id: string, verbose?: string): Promise<string | null> {
-  const r = verbose === undefined ? await run(TAR, ["-tvzf", archivePath]) : { code: 0, missing: false, stdout: verbose };
-  if (r.missing || r.code !== 0) return null; // listArchive already gated tool and archive validity
+  const r = verbose === undefined ? await tar(["-tvzf", archivePath]) : { code: 0, missing: false, stdout: verbose };
+  if (r.missing) return `the tar executable ${TAR} was not found to list member types`;
+  if (r.code !== 0) return `tar could not list the member types (exit ${r.code}), so no link target was checked`;
   for (const raw of r.stdout.split("\n")) {
     const line = raw.replace(/\r$/, "");
     if (line.length === 0) continue;
@@ -256,7 +268,7 @@ function unsafeMember(member: string, id: string): string | null {
 /** Buffer mode preserves invalid UTF-8; maxBuffer bounds bytes as the child is drained. */
 function readMember(archive: string, member: string, limit: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    execFile(TAR, ["-xzOf", archive, member], { encoding: "buffer", windowsHide: true, maxBuffer: limit }, (err, stdout) => {
+    execFile(TAR, ["-xzOf", archive, member], { encoding: "buffer", env: tarEnv(), windowsHide: true, maxBuffer: limit }, (err, stdout) => {
       if (err) {
         const code = (err as NodeJS.ErrnoException).code;
         reject(fail(code === "ENOENT" ? "INTERNAL" : "VALIDATION",
@@ -271,6 +283,15 @@ export async function readArchive(jobDir: string): Promise<{ archive: string; st
   const archive = archivePathOf(jobDir), id = basename(jobDir);
   if (!isValidJobId(id)) throw fail("VALIDATION", `invalid archive job ID '${id}'`, { archive });
   if (!(await pathExists(archive))) throw fail("NOT_FOUND", `no archive at ${archive}`, { archive });
+  return { archive, ...(await inspectArchive(archive, id)) };
+}
+
+/**
+ * Everything `isc view --archive` checks: one safe `<id>/` member tree, safe links, exactly one regular
+ * `events.jsonl` and `plan.md` within their byte limits, both readable, and a log that opens, has its founding
+ * join and is closed. Archiving applies it to the archive it has just written, before that archive replaces the job.
+ */
+async function inspectArchive(archive: string, id: string): Promise<{ state: JobState; plan: string; planFileTime: string | null }> {
   const invalid = (reason: string) => fail("VALIDATION", `${archive}: ${reason}`, { archive });
   const listed = await listArchive(archive);
   if (!listed.ok) throw fail(listed.toolFailure ? "INTERNAL" : "VALIDATION", `${archive}: ${listed.reason}`, { archive });
@@ -278,7 +299,7 @@ export async function readArchive(jobDir: string): Promise<{ archive: string; st
     const bad = unsafeMember(member, id);
     if (bad) throw invalid(bad);
   }
-  const verbose = await run(TAR, ["-tvzf", archive]);
+  const verbose = await tar(["-tvzf", archive]);
   if (verbose.missing) throw fail("INTERNAL", `the tar executable ${TAR} was not found`, { archive });
   if (verbose.code !== 0) throw invalid("tar type listing failed");
   const badLink = await unsafeLinks(archive, id, verbose.stdout);
@@ -308,7 +329,7 @@ export async function readArchive(jobDir: string): Promise<{ archive: string; st
     throw invalid("log contains no accepted founding join by the job creator with start_at 1");
   }
   if (!state.closed) throw invalid("archived job is not closed");
-  return { archive, state, plan, planFileTime };
+  return { state, plan, planFileTime };
 }
 
 /** Reopen only: call under the append lock, after the live reopen has been fsynced. */
@@ -395,7 +416,7 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
 
   const id = basename(jobDir);
   const temp = join(archiveDir, `.${id}.${process.pid}-${randomBytes(6).toString("hex")}.tar.gz.part`);
-  const made = await run(TAR, ["-czf", temp, "-C", dirname(jobDir), ...excludes(id), id]);
+  const made = await tar(["-czf", temp, "-C", dirname(jobDir), ...excludes(id), id]);
   if (made.missing) throw fail("INTERNAL", `the tar executable ${TAR} was not found`, { tar: TAR });
   if (made.code !== 0) {
     await discardTemp(temp, warn);
@@ -415,11 +436,15 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
     // than VALIDATION (§6.5) — the fault is ours, not the operator's.
     throw fail("INTERNAL", `verification of the temporary archive ${temp} failed: ${listed.reason}`, { archive: temp });
   }
-  // The same gate `isc restore` applies: an archive it would refuse is never published in the job's place.
-  const unrestorable = listed.members.map((m) => unsafeMember(m, id)).find((r) => r !== null) ?? (await unsafeLinks(temp, id));
-  if (unrestorable) {
+  // The gates `isc restore` and `isc view --archive` apply: an archive either would refuse never replaces the job.
+  try {
+    await inspectArchive(temp, id);
+  } catch (err) {
     await discardTemp(temp, warn);
-    throw keptLive(jobDir, `isc restore would refuse its archive (${unrestorable})`);
+    if (err instanceof Error && (err as IscError).code === "VALIDATION") {
+      throw keptLive(jobDir, `the archive it wrote does not pass the checks restore and view --archive apply (${err.message.replace(`${temp}: `, "")})`);
+    }
+    throw err;
   }
   const held = new Set(listed.members.map((m) => m.replaceAll("\\", "/").replace(/\/+$/, "")));
 
@@ -552,7 +577,7 @@ export async function restoreJob(jobDir: string, warn: Warn): Promise<string> {
   }
   const staged = join(temp, id);
   try {
-    const out = await run(TAR, ["-xzf", archivePath, "-C", temp]);
+    const out = await tar(["-xzf", archivePath, "-C", temp]);
     if (out.missing) {
       throw fail("INTERNAL", `the tar executable ${TAR} was not found; ${archivePath} is retained and nothing was restored`, { archive: archivePath });
     }
