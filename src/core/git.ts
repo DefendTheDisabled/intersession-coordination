@@ -34,30 +34,41 @@ const IDENTITY = ["-c", "user.name=ISC", "-c", "user.email=isc@local.invalid"];
 /** A snapshot Git command that has not finished in this long is stopped: it holds the job's append lock. */
 export const GIT_TIMEOUT_MS = 120_000;
 
+/** Git's name for "no file" on every platform; Git for Windows reads it as the null device too. */
+const NO_FILE = "/dev/null";
+
 /**
- * The snapshot runs only Git itself, in the job's own repository, whatever the caller's
- * Git setup is. Settings on the command line outrank every configuration file:
- * - no hooks: `core.hooksPath` names a folder inside the job's repository that ISC never
- *   creates, so a user-wide or system-wide hooks folder runs nothing here;
+ * The snapshot runs only Git itself, in the job's own repository, whatever the user's Git
+ * setup is. It reads none of the user's or the system's Git configuration (see
+ * `snapshotEnv`), so nothing named there — hooks, filter programs, signing, a monitor,
+ * credential helpers, maintenance — can run here, and only the job's own repository
+ * settings apply. Settings on the command line then outrank even those:
+ * - no hooks: `core.hooksPath` names a folder inside the job's repository that ISC never creates;
+ * - no user-wide attributes or ignore rules, which would change or leave out bytes the snapshot keeps;
  * - no signing: `commit.gpgsign=true` would ask for a key or a passphrase under the lock;
- * - no file-system monitor, which Git would start as a background process.
+ * - no file-system monitor and no automatic maintenance, either of which Git would start as a
+ *   process that outlives the command.
  */
-const policy = (jobDir: string): string[] => [
-  "-c", `core.hooksPath=${join(jobDir, ".git", "isc-no-hooks")}`,
+const policy = (gitDir: string): string[] => [
+  "-c", `core.hooksPath=${join(gitDir, "isc-no-hooks")}`,
+  "-c", `core.attributesFile=${NO_FILE}`,
+  "-c", `core.excludesFile=${NO_FILE}`,
   "-c", "commit.gpgsign=false",
   "-c", "core.fsmonitor=false",
+  "-c", "maintenance.auto=false",
+  "-c", "gc.auto=0",
 ];
 
 /**
- * The caller's environment without Git's own variables. A hook or script that runs ISC
- * can carry `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like, which would point
- * `init` or `add` at another repository, plus injected settings, identity and an exec
- * path. Only the choice of configuration files stays the user's (`GIT_CONFIG_GLOBAL`,
- * `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`); the policy above applies over them.
+ * The caller's environment without Git's own variables, reading no user or system Git
+ * configuration. A hook or script that runs ISC can carry `GIT_DIR`, `GIT_WORK_TREE`,
+ * `GIT_INDEX_FILE` and the like, which would point `init` or `add` at another repository,
+ * plus injected settings, identity and an exec path; all of them go. The user's global and
+ * the system configuration files, and the system attributes file, are replaced by none.
  */
 export function snapshotEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const kept = /^GIT_CONFIG_(GLOBAL|SYSTEM|NOSYSTEM)$/i;
-  return Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_/i.test(k) || kept.test(k)));
+  const own = Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_/i.test(k)));
+  return { ...own, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: NO_FILE, GIT_ATTR_NOSYSTEM: "1" };
 }
 
 const snapshot = (args: string[], cwd?: string) => run("git", args, cwd, { env: snapshotEnv(), timeoutMs: GIT_TIMEOUT_MS });
@@ -72,7 +83,7 @@ const snapshot = (args: string[], cwd?: string) => run("git", args, cwd, { env: 
  * possibility structurally, including under a TOCTOU race on that check.
  */
 const inRepo = (jobDir: string, args: string[]): string[] => [
-  ...policy(jobDir),
+  ...policy(join(jobDir, ".git")),
   `--git-dir=${join(jobDir, ".git")}`,
   `--work-tree=${jobDir}`,
   ...args,
@@ -111,7 +122,7 @@ async function hasJobRepo(jobDir: string): Promise<boolean> {
  */
 export async function initJobRepo(jobDir: string, warn: Warn): Promise<boolean> {
   // An empty template: the user's template folder, and any hooks in it, is not copied in.
-  const r = await snapshot(["init", "-q", "--template=", jobDir]);
+  const r = await snapshot([...policy(join(jobDir, ".git")), "init", "-q", "--template=", jobDir]);
   if (r.missing) {
     warn("isc: git executable not found; the job is created without a local recovery repository");
     return false;

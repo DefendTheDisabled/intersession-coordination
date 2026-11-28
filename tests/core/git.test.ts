@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -255,11 +256,100 @@ describe("the snapshot runs only Git, in the job's own repository", () => {
     expect((await git([`--git-dir=${join(dir, ".git")}`, "log", "-1", "--format=%G?"])).stdout.trim()).toBe("N");
   });
 
-  test("snapshotEnv keeps the user's choice of configuration files and drops every other Git variable, in any letter case", () => {
+  test("snapshotEnv drops every Git variable, in any letter case, and reads no user or system configuration", () => {
     const env = { PATH: "p", GIT_DIR: "d", git_work_tree: "w", GIT_INDEX_FILE: "i", GIT_CONFIG_PARAMETERS: "'core.hookspath=/x'",
       GIT_CONFIG_COUNT: "1", GIT_EXEC_PATH: "e", GIT_AUTHOR_NAME: "a", GIT_TEMPLATE_DIR: "t",
-      GIT_CONFIG_GLOBAL: "g", GIT_CONFIG_SYSTEM: "s", GIT_CONFIG_NOSYSTEM: "1", GITHUB_TOKEN: "kept: not Git's own" };
-    expect(snapshotEnv(env)).toEqual({ PATH: "p", GIT_CONFIG_GLOBAL: "g", GIT_CONFIG_SYSTEM: "s", GIT_CONFIG_NOSYSTEM: "1", GITHUB_TOKEN: "kept: not Git's own" });
+      GIT_CONFIG_GLOBAL: "g", git_config_system: "s", GIT_CONFIG_NOSYSTEM: "0", GITHUB_TOKEN: "kept: not Git's own" };
+    expect(snapshotEnv(env)).toEqual({ PATH: "p", GITHUB_TOKEN: "kept: not Git's own",
+      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1" });
+  });
+
+  test("a reference-transaction hook in the user's hooks folder runs for an ordinary init and commit, never for the snapshot's", async () => {
+    const dir = await newJob(), base = join(dir, "..", "..");
+    const hooks = join(base, "ref-hooks"), marks = join(base, "ref-marks");
+    await mkdir(hooks); await mkdir(marks);
+    await writeFile(join(hooks, "reference-transaction"), `#!/bin/sh\necho "$1" >> "${join(marks, "ref").replaceAll("\\", "/")}"\n`, { mode: 0o755 });
+    const config = join(base, "ref.gitconfig");
+    await writeFile(config, `[core]\n\thooksPath = ${hooks.replaceAll("\\", "/")}\n[user]\n\tname = U\n\temail = u@u.invalid\n`);
+    await withEnv({ GIT_CONFIG_GLOBAL: config }, async () => {
+      expect(await initJobRepo(dir, noop)).toBe(true);
+      expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+      expect(await readdir(marks)).toEqual([]);
+      // Calibration: the same configuration runs the hook for an ordinary repository's init and commit.
+      const plain = join(base, "plain");
+      await git(["init", "-q", plain]); await writeFile(join(plain, "f.txt"), "x\n");
+      await git(["add", "f.txt"], plain); await git(["commit", "-q", "-m", "c"], plain);
+      expect(await readdir(marks)).toEqual(["ref"]);
+    });
+  });
+
+  test("a required filter in the user's configuration is never started, so a job naming it still commits its bytes; an ordinary add fails on it", async () => {
+    const dir = await newJob(), base = join(dir, "..", "..");
+    const config = join(base, "filter.gitconfig");
+    await writeFile(config, `[filter "probe"]\n\tclean = ${join(base, "no-such-filter").replaceAll("\\", "/")}\n\trequired = true\n[user]\n\tname = U\n\temail = u@u.invalid\n`);
+    await writeFile(join(dir, ".gitattributes"), "*.md filter=probe\n", "utf8");
+    await withEnv({ GIT_CONFIG_GLOBAL: config }, async () => {
+      await initJobRepo(dir, noop);
+      expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+      // Calibration: in an ordinary repository the same configuration does start the filter, and it fails.
+      const plain = join(base, "plain");
+      await git(["init", "-q", plain]); await writeFile(join(plain, ".gitattributes"), "*.md filter=probe\n"); await writeFile(join(plain, "p.md"), "x\n");
+      expect((await git(["add", "-A"], plain)).code).not.toBe(0);
+    });
+    expect((await git([`--git-dir=${join(dir, ".git")}`, "show", "HEAD:plan.md"])).stdout).toBe("# plan\n");
+  });
+
+  test("a job's own harmless attributes still apply and commit", async () => {
+    const dir = await newJob();
+    await writeFile(join(dir, ".gitattributes"), "* -text\n*.md diff=markdown\n", "utf8");
+    await writeFile(join(dir, "notes.txt"), "line one\r\nline two\r\n", "utf8");
+    await initJobRepo(dir, noop);
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+    const kept = await git([`--git-dir=${join(dir, ".git")}`, "cat-file", "blob", "HEAD:notes.txt"]);
+    expect(kept.stdout).toBe("line one\r\nline two\r\n");
+  });
+
+  test("the user's default ignore file leaves nothing out of the snapshot; it does for ordinary Git", async () => {
+    const dir = await newJob(), base = join(dir, "..", "..");
+    const xdg = join(base, "xdg"), empty = join(base, "empty.gitconfig");
+    await mkdir(join(xdg, "git"), { recursive: true });
+    await writeFile(join(xdg, "git", "ignore"), "plan.md\n", "utf8");
+    await writeFile(empty, "", "utf8");
+    await withEnv({ XDG_CONFIG_HOME: xdg, GIT_CONFIG_GLOBAL: empty }, async () => {
+      await initJobRepo(dir, noop);
+      expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+      // Calibration: ordinary Git with the same environment ignores the plan.
+      const check = await git([`--git-dir=${join(dir, ".git")}`, `--work-tree=${dir}`, "check-ignore", "-q", "--no-index", "plan.md"], dir);
+      expect(check.code).toBe(0);
+    });
+    const tracked = (await git([`--git-dir=${join(dir, ".git")}`, "ls-tree", "--name-only", "HEAD"])).stdout.trim().split("\n");
+    expect(tracked).toContain("plan.md");
+  });
+
+  test("automatic maintenance the job's own settings ask for never runs in the snapshot; an ordinary commit runs it", async () => {
+    // Two loose objects in the sampled folder `objects/17` exceed gc.auto=1, so Git packs on commit.
+    const blob = (body: string) => createHash("sha1").update(`blob ${Buffer.byteLength(body)}\0${body}`).digest("hex");
+    const seventeen: string[] = [];
+    for (let i = 0; seventeen.length < 3; i++) if (blob(`filler ${i}\n`).startsWith("17")) seventeen.push(`filler ${i}\n`);
+    const settle = async (repo: string, gitDir: string) => {
+      await git([`--git-dir=${gitDir}`, "config", "gc.auto", "1"]);
+      await git([`--git-dir=${gitDir}`, "config", "gc.autoDetach", "false"]);
+      await git([`--git-dir=${gitDir}`, "config", "maintenance.autoDetach", "false"]);
+      for (const [i, body] of seventeen.entries()) await writeFile(join(repo, `filler-${i}.txt`), body, "utf8");
+      await git([`--git-dir=${gitDir}`, `--work-tree=${repo}`, "add", "-A"], repo);
+    };
+    const packs = async (gitDir: string) => (await readdir(join(gitDir, "objects", "pack")).catch(() => [])).filter((n) => n.endsWith(".pack"));
+    const dir = await newJob(), base = join(dir, "..", "..");
+    await initJobRepo(dir, noop);
+    await settle(dir, join(dir, ".git"));
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
+    expect(await packs(join(dir, ".git"))).toEqual([]);
+    // Calibration: the same settings make an ordinary commit pack the repository.
+    const plain = join(base, "plain");
+    await git(["init", "-q", plain]);
+    await settle(plain, join(plain, ".git"));
+    await git(["-c", "user.name=U", "-c", "user.email=u@u.invalid", "commit", "-q", "-m", "c"], plain);
+    expect((await packs(join(plain, ".git"))).length).toBeGreaterThan(0);
   });
 
   test("a child that outlives its time limit is stopped and reported as timed out; one that finishes is not", async () => {
