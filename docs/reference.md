@@ -652,6 +652,15 @@ authority or an attribution of every included byte to the triggering session.
 ISC warns and skips the snapshot if Git or the job-local repository is missing; it
 does not create one later. An actual Git failure can be reported after the release
 or close event is already recorded.
+The snapshot runs Git only in the job's own repository and reads none of the user's Git
+configuration: no global or system settings, hooks, templates, attribute filters, ignore files,
+signing or automatic maintenance, so the job's files are stored byte for byte. A `.git` that is a
+link, a junction or a `gitdir:` file, or that shares objects or references with another
+repository, is not the job's own: ISC warns, skips the snapshot and touches nothing there. A job
+folder owned by another account fails Git's own ownership check, since the user's
+`safe.directory` setting is not read, and the snapshot is reported as failed. Each Git step has a
+two-minute limit; a lock file a stopped step leaves stays for the user to remove. When `close`
+cannot read the repository's HEAD, it reports the failure rather than take the snapshot as missing.
 All writers sharing a root must use compatible ISC code; do not downgrade across newer record
 kinds without a compatibility review. An ISC build that meets a record kind it does not know
 skips that record with a warning, so it computes a different roster, unread list or queue from the
