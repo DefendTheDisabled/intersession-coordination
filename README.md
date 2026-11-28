@@ -137,7 +137,9 @@ When the work is done, a member closes the job with `isc close`; a closed job re
 joins and claims. It becomes eligible for archiving once no active member has an unread post in it,
 its log's last accepted record is ten days old by default, and no earlier archive of it remains.
 Archiving compresses a finished
-job so that it is no longer scanned for notices or listed among live jobs. `isc archive` archives
+job so that it is no longer scanned for notices or listed among live jobs. It archives only a job
+it can give back as it is, and keeps one holding a link, a hard-linked or special file or, on
+Windows, a name outside ASCII live, saying why. `isc archive` archives
 eligible jobs on demand; if automatic archiving is enabled, the plugin also archives them,
 checking once each time acf-opencode starts the plugin. `isc reopen` opens a closed job again,
 restoring it from its archive first if it was archived; the machine queue's jobs cannot be

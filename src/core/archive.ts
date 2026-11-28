@@ -8,16 +8,19 @@
  *
  * Both transitions are ordered so that FAILURE IS CONSERVATIVE. Archive verifies before
  * it serializes, serializes before it publishes, and publishes before it removes; if a
- * step fails, at least one known-good copy remains. Before it publishes, it shows that
- * restore's own gate and `isc view --archive`'s checks accept the archive it just wrote,
- * and that the archive holds every path removal would delete. Restore validates the whole member tree
+ * step fails, at least one known-good copy remains. It archives only a plain job: a real
+ * folder holding only folders and singly linked regular files. Before it publishes, it shows
+ * that restore's own gate and `isc view --archive`'s checks accept the archive it just
+ * wrote, that the archive holds every entry of the job as the folder or file it is, and,
+ * under the lock, that none has changed since. It then removes only those entries, so a
+ * file that arrives later stays, and the job with it. Restore validates the whole member tree
  * before it extracts a single byte, stages and verifies the job out of sight, then moves it
  * into place in one rename; it never overwrites or merges a live job, though on POSIX the
  * rename can replace an empty directory created at the destination after its check.
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fail, internal, type IscError } from "./errors.js";
 import { run } from "./exec.js";
@@ -57,12 +60,14 @@ const tar = (args: string[]) => run(TAR, args, undefined, { env: tarEnv() });
  * Checked with bsdtar 3.8.9 (Windows) and GNU tar (Linux): a slash-free pattern matches a
  * member's basename at every depth, and a pattern containing a slash matches at the start
  * of the stored path OR after any `/` in it. `<id>/.lock` therefore also matches a nested
- * folder of the same name, `<id>/sub/<id>/.lock`; neither tar anchors it further. The
- * completeness check under the lock (`membersToKeep`) refuses that case rather than let
- * removal delete a file the archive left out.
+ * folder of the same name, `<id>/sub/<id>/.lock`, and the two tars spell an anchored pattern
+ * differently. The completeness check below refuses that case, keeping the job live, rather
+ * than let removal delete a file the archive left out.
  */
 const excludes = (id: string): string[] => ["--exclude", `${id}/.lock`, "--exclude", ".*.isc-tmp-*"];
-const RESERVED_TEMP = /^\..*\.isc-tmp-/;
+
+/** The basenames §10.1 reserves for ISC's own temporaries (a file being replaced, a lock-break claim): never archived. */
+const ISC_TEMP = /^\..*\.isc-tmp-/;
 
 /**
  * Refusals for a job whose tree cannot be preserved as it is. The job stays live and nothing is published; a batch
@@ -75,25 +80,139 @@ const keptLive = (job: string, reason: string): IscError => { const e = fail("VA
 /** The largest log and plan an archived job may hold and still be read back with `isc view --archive`. */
 const LOG_BYTES = 64 * 1024 * 1024, PLAN_BYTES = 1024 * 1024;
 
+/** One entry of a job's tree, named as tar names members (`<id>/…`), with what shows it unchanged later. */
+interface Entry { member: string; path: string; dir: boolean; ino: number; size: number; mtimeMs: number }
+
+/** A plain job tree: the entries archiving must preserve and may then remove, and ISC's own temporaries. */
+export interface PlainTree { physical: string; namespace: string; entries: Entry[]; temps: string[] }
+
 /**
- * Every path below the job that removing it deletes and the archive must therefore hold,
- * as tar names members (`<id>/…`, `/`-separated): all but the job's own lock and ISC's
- * reserved temporaries. Links are listed, never followed; `links` names them, because
- * Windows tar stores the contents of a folder junction as if they were the job's own.
+ * The job's tree, if archiving can preserve it as it is, or the reason it cannot.
+ *
+ * The job must be a real folder in its namespace (links on the way to the namespace are
+ * fine), holding only real folders and regular files with one name each: tar would store a
+ * link, a junction's contents, a second name of a file or a special file as something restore
+ * does not give back. Windows tar stores a file name through the system's code page, which
+ * changes some names (`Ω` becomes `O`) and garbles others, so there names must be ASCII.
+ * A name holding a control character cannot be listed exactly on any platform. Entries are
+ * examined with `lstat` and never followed. The job's own lock and ISC's own temporaries are
+ * not part of the tree.
  */
-async function membersToKeep(jobDir: string, id: string): Promise<{ keep: string[]; links: string[] }> {
-  const keep: string[] = [], links: string[] = [];
-  const walk = async (dir: string, rel: string): Promise<void> => {
-    for (const e of await readdir(dir, { withFileTypes: true })) {
-      const member = `${rel}/${e.name}`;
-      if (member === `${id}/.lock` || RESERVED_TEMP.test(e.name)) continue;
-      keep.push(member);
-      if (e.isSymbolicLink()) links.push(member);
-      else if (e.isDirectory()) await walk(join(dir, e.name), member);
+export async function plainTree(jobDir: string, id: string): Promise<PlainTree | { refused: string }> {
+  let namespace: string;
+  try { namespace = await realpath(dirname(jobDir)); }
+  catch (err) { return { refused: `its project folder could not be located (${(err as Error).message})` }; }
+  const physical = join(namespace, id);
+  const top = await lstat(physical).catch(() => null);
+  if (!top || top.isSymbolicLink() || !top.isDirectory()) {
+    return { refused: "the job folder is a link to a folder elsewhere, which removing it would not remove" };
+  }
+  const entries: Entry[] = [], temps: string[] = [];
+  const walk = async (dir: string, rel: string): Promise<string | null> => {
+    for (const name of (await readdir(dir)).sort()) {
+      const member = `${rel}/${name}`, path = join(dir, name);
+      if (member === `${id}/.lock`) continue;
+      const s = await lstat(path);
+      if (ISC_TEMP.test(name) && s.isFile()) { temps.push(path); continue; }
+      if (/[\u0000-\u001f\u007f]/.test(name)) return `${member} has a control character in its name, which tar cannot list exactly`;
+      if (process.platform === "win32" && /[^\u0020-\u007e]/.test(name)) {
+        return `${member} has a name outside ASCII; Windows tar stores names through the system's code page, which changes or garbles such a name`;
+      }
+      if (s.isSymbolicLink()) return `${member} is a link or junction`;
+      if (s.isDirectory()) {
+        entries.push({ member, path, dir: true, ino: s.ino, size: 0, mtimeMs: 0 });
+        const inner = await walk(path, member);
+        if (inner) return inner;
+      } else if (s.isFile()) {
+        if (s.nlink !== 1) return `${member} is a file with ${s.nlink} names (hard links)`;
+        entries.push({ member, path, dir: false, ino: s.ino, size: s.size, mtimeMs: s.mtimeMs });
+      } else return `${member} is a special file, not a folder or a regular file`;
     }
+    return null;
   };
-  await walk(jobDir, id);
-  return { keep, links };
+  const why = await walk(physical, id);
+  return why ? { refused: `${why}, which restore could not give back as it is` } : { physical, namespace, entries, temps };
+}
+
+/** Undo tar's escaping of a listed POSIX name (`\\`, `\n`, `\303\251` and the like); Windows names here are ASCII. */
+function listedName(raw: string): string {
+  const name = raw.replace(/\r$/, "");
+  if (process.platform === "win32") return name.replaceAll("\\", "/");
+  if (!name.includes("\\")) return name;
+  const named: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, "\"": 34, "?": 63 };
+  return Buffer.concat(name.split(/(\\[0-7]{3}|\\[abfnrtv\\"?])/).map((part) =>
+    /^\\[0-7]{3}$/.test(part) ? Buffer.from([parseInt(part.slice(1), 8)])
+      : /^\\.$/.test(part) ? Buffer.from([named[part[1]!]!]) : Buffer.from(part, "utf8"))).toString("utf8");
+}
+
+/** Whether the archive holds exactly the tree's entries, each as the folder or file it is; a reason when not. */
+async function archiveDiffers(archive: string, id: string, tree: PlainTree): Promise<string | null> {
+  const names = await tar(["-tzf", archive]), rows = await tar(["-tvzf", archive]);
+  if (names.code !== 0 || rows.code !== 0) return "tar could not list the archive it wrote";
+  const nameLines = names.stdout.split("\n").filter((l) => l.replace(/\r$/, "").length > 0);
+  const rowLines = rows.stdout.split("\n").filter((l) => l.replace(/\r$/, "").length > 0);
+  if (nameLines.length !== rowLines.length) return "tar's two listings of the archive it wrote disagree";
+  const listed = new Map<string, string>();
+  nameLines.forEach((line, i) => {
+    const member = listedName(line).replace(/\/+$/, "");
+    if (member !== id) listed.set(member, listed.has(member) ? "twice" : rowLines[i]![0]!);
+  });
+  const missing = tree.entries.filter((e) => !listed.has(e.member)).map((e) => e.member);
+  if (missing.length) {
+    return `the archive leaves out ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? ` and ${missing.length - 3} more` : ""}, which removing the live job would delete`;
+  }
+  const ours = new Set(tree.entries.map((e) => e.member));
+  for (const e of tree.entries) {
+    const type = listed.get(e.member);
+    if (type !== (e.dir ? "d" : "-")) return `the archive holds ${e.member} as ${type === "twice" ? "two members" : `type ${type}`}, not as the ${e.dir ? "folder" : "file"} it is`;
+  }
+  const extra = [...listed.keys()].find((m) => !ours.has(m));
+  return extra ? `the archive holds ${extra}, which is not in the job` : null;
+}
+
+/** What changed between two walks of a plain tree, or null. Folders compare by presence, files by inode, size and time. */
+function treeChanged(before: Entry[], after: Entry[]): string | null {
+  const then = new Map(before.map((e) => [e.member, e]));
+  for (const e of after) {
+    const old = then.get(e.member);
+    if (!old) return `${e.member} appeared after the archive was written`;
+    if (old.dir !== e.dir || (!e.dir && (old.ino !== e.ino || old.size !== e.size || old.mtimeMs !== e.mtimeMs))) {
+      return `${e.member} changed after the archive was written`;
+    }
+    then.delete(e.member);
+  }
+  const gone = [...then.keys()][0];
+  return gone ? `${gone} disappeared after the archive was written` : null;
+}
+
+/**
+ * Remove a verified tree, deepest first and one entry at a time: a file only while it is
+ * still the one archived, a folder only once empty. Anything that arrived or changed after
+ * the archive was written therefore stays, and with it the job folder and its lock; the
+ * error names where removal stopped. ISC's own temporaries go too: they are never archived.
+ */
+export async function removeVerifiedTree(tree: PlainTree, lockPath: string): Promise<void> {
+  const stop = (path: string, why: string) => Object.assign(new Error(`removal stopped at ${path}: ${why}`), { path });
+  for (const temp of tree.temps) await rm(temp, { force: true });
+  for (const e of [...tree.entries].reverse()) {
+    if (e.dir) {
+      try { await rmdir(e.path); }
+      catch (err) {
+        throw stop(e.path, (err as NodeJS.ErrnoException).code === "ENOTEMPTY" || (err as NodeJS.ErrnoException).code === "EEXIST"
+          ? "it holds something the archive does not" : (err as Error).message);
+      }
+      continue;
+    }
+    const now = await lstat(e.path).catch(() => null);
+    if (!now || !now.isFile() || now.ino !== e.ino || now.size !== e.size || now.mtimeMs !== e.mtimeMs) {
+      throw stop(e.path, "it changed after the archive was written");
+    }
+    await rm(e.path);
+  }
+  const left = (await readdir(tree.physical)).filter((n) => n !== ".lock");
+  if (left.length) throw stop(tree.physical, `it holds ${left[0]}, which the archive does not`);
+  await rm(lockPath, { force: true });
+  await rmdir(tree.physical);
 }
 
 const DAY_MS = 86_400_000;
@@ -395,12 +514,16 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
     throw fail("VALIDATION", `an archive already exists at ${finalPath}; ISC never overwrites it`, { archive: finalPath });
   }
   // A job archived beyond these sizes could be restored but no longer read with `isc view --archive`.
+  // An early answer: the archive's own declared sizes are checked again below.
   for (const [name, limit] of [["events.jsonl", LOG_BYTES], ["plan.md", PLAN_BYTES]] as const) {
     const size = (await stat(join(jobDir, name)).catch(() => null))?.size ?? 0;
     if (size > limit) {
       throw keptLive(jobDir, `its ${name} is ${size} bytes, more than the ${limit} an archived job can be read back with`);
     }
   }
+  const id = basename(jobDir);
+  const tree = await plainTree(jobDir, id);
+  if ("refused" in tree) throw keptLive(jobDir, tree.refused);
 
   // --- 2. Compress and capture ---------------------------------------------
   const archiveDir = archiveDirOf(jobDir);
@@ -414,9 +537,8 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
   // lock in step 4. Elapsed-time reasoning is never a substitute (§10.2).
   const capturedHighWater = (await replayFile(join(jobDir, "events.jsonl"))).highWater;
 
-  const id = basename(jobDir);
   const temp = join(archiveDir, `.${id}.${process.pid}-${randomBytes(6).toString("hex")}.tar.gz.part`);
-  const made = await tar(["-czf", temp, "-C", dirname(jobDir), ...excludes(id), id]);
+  const made = await tar(["-czf", temp, "-C", tree.namespace, ...excludes(id), id]);
   if (made.missing) throw fail("INTERNAL", `the tar executable ${TAR} was not found`, { tar: TAR });
   if (made.code !== 0) {
     await discardTemp(temp, warn);
@@ -446,7 +568,11 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
     }
     throw err;
   }
-  const held = new Set(listed.members.map((m) => m.replaceAll("\\", "/").replace(/\/+$/, "")));
+  const differs = await archiveDiffers(temp, id, tree);
+  if (differs) {
+    await discardTemp(temp, warn);
+    throw keptLive(jobDir, differs);
+  }
 
   // Detect a completed concurrent archive before acquisition and discard its temporary;
   // acquisition also reports NOT_FOUND if the directory disappears after this check.
@@ -470,13 +596,11 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
       if (!(await pathExists(jobDir))) abort("the live job directory disappeared");
       if (await pathExists(finalPath)) abort(`another archiver published ${finalPath} first`);
       if (!(await stillMine(job.lockPath))) abort(`${job.lockPath} no longer names this process`);
-      // Removal deletes everything but the lock, so the archive must hold every other path the job has now,
-      // and hold a link as a link: one tar followed would copy another folder in and restore it as the job's own.
-      const tree = await membersToKeep(jobDir, id);
-      const left = tree.keep.filter((m) => !held.has(m));
-      if (left.length) throw keptLive(jobDir, `the archive leaves out ${left.slice(0, 3).join(", ")}${left.length > 3 ? ` and ${left.length - 3} more` : ""}, which removing the live job would delete`);
-      const followed = tree.links.find((l) => [...held].some((m) => m.startsWith(`${l}/`)));
-      if (followed) throw keptLive(jobDir, `tar copied the contents of ${followed}, a link to a folder elsewhere, into the archive`);
+      // Removal deletes exactly the entries archived, so none may have arrived, changed or gone since.
+      const now = await plainTree(jobDir, id);
+      if ("refused" in now) throw keptLive(jobDir, now.refused);
+      const changed = treeChanged(tree.entries, now.entries);
+      if (changed) throw keptLive(jobDir, changed);
 
       // --- 5. Publish, then remove ----------------------------------------
       // The absence of `finalPath` was just confirmed under the lock that serializes
@@ -488,18 +612,14 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
         throw internal(`publishing the archive to ${finalPath}`, err);
       }
 
-      // Contents go before .lock: a late writer cannot repair/append a vanished log;
-      // final rmdir or cleanup failures can still leave an invalid directory or residue.
+      // Contents go before .lock: a late writer cannot repair/append a vanished log. A late or
+      // changed entry stops removal there, so what the archive does not hold is never deleted.
       try {
-        for (const name of await readdir(jobDir)) {
-          if (name !== ".lock") await rm(join(jobDir, name), { recursive: true, force: true });
-        }
-        await rm(job.lockPath, { force: true });
-        await rmdir(jobDir);
+        await removeVerifiedTree({ ...now, temps: [...tree.temps, ...now.temps] }, job.lockPath);
       } catch (err) {
         throw fail(
           "INTERNAL",
-          `the archive was published to ${finalPath} but the live source ${jobDir} could not be removed: ${(err as Error).message}. Both paths remain; ISC does not delete the only known-good copy.`,
+          `the archive was published to ${finalPath} but the live source ${jobDir} could not be removed (${(err as Error).message}). The archive and what is left of the job both remain; ISC does not delete what the archive does not hold.`,
           { archive: finalPath, job: jobDir },
         );
       }

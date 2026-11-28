@@ -8,7 +8,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { archiveJob, evaluateEligibility, restoreJob, withCollision } from "../../src/core/archive.js";
+import { archiveJob, evaluateEligibility, plainTree, removeVerifiedTree, restoreJob, withCollision } from "../../src/core/archive.js";
 import { DEFAULT_VALUES } from "../../src/core/config.js";
 import { IscError } from "../../src/core/errors.js";
 import { commitBoundary, initJobRepo } from "../../src/core/git.js";
@@ -754,34 +754,142 @@ describe("archive proves its copy before removing the job", () => {
     await mkdir(outside); await writeFile(join(outside, "theirs.txt"), "outside\n");
     const { symlink } = await import("node:fs/promises");
     await symlink(outside, join(dir, "linked"), "junction");
-    await refusedLive(dir, /contents of job-a\/linked, a link to a folder elsewhere/);
+    await refusedLive(dir, /job-a\/linked is a link or junction, which restore could not give back as it is/);
     expect(await readFile(join(outside, "theirs.txt"), "utf8")).toBe("outside\n");
   });
 
-  test.if(process.platform !== "win32")("a link inside the job is archived as a link; one restore would refuse, to an absolute path, is refused and the job kept", async () => {
+  test.if(process.platform !== "win32")("a symbolic link in the job, to a file inside it or to a path outside, is refused and the job kept; the link is left as it was", async () => {
     const { readlink, symlink } = await import("node:fs/promises");
     const root = await newRoot();
     const inTree = await makeJob(root, terminalLog(5), "job-a");
     await symlink("plan.md", join(inTree, "plan-link"));
-    await archiveJob(inTree, 1, noop);
-    await restoreJob(inTree, noop);
+    await refusedLive(inTree, /job-a\/plan-link is a link or junction/);
     expect(await readlink(join(inTree, "plan-link"))).toBe("plan.md");
-
     const absolute = await makeJob(root, terminalLog(5), "job-b");
     await symlink("/etc/hostname", join(absolute, "abs-link"));
-    await refusedLive(absolute, /does not pass the checks restore and view --archive apply \(link member 'job-b\/abs-link' targets an absolute path/);
+    await refusedLive(absolute, /job-b\/abs-link is a link or junction/);
   });
 
-  test.if(process.platform === "win32")("a plan stored as a hard link is refused and the job kept, since view --archive could not read it back; plain copies archive", async () => {
+  test("a file with a second name (a hard link) is refused and the job kept, since tar would store one name as a link; plain copies archive", async () => {
     const { link } = await import("node:fs/promises");
     const root = await newRoot();
     const copied = await makeJob(root, terminalLog(5), "job-a");
     await writeFile(join(copied, "notes-copy.md"), "# plan\n");
     expect(await archiveJob(copied, 1, noop)).toBe(archivePathOf(copied));
-    // Windows tar walks names in order, so the plan, after notes-copy.md, is the one stored as a link.
     const linked = await makeJob(root, terminalLog(5), "job-b");
     await link(join(linked, "plan.md"), join(linked, "notes-copy.md"));
-    await refusedLive(linked, /plan\.md must be a regular file \(type h\)/);
+    await refusedLive(linked, /job-b\/notes-copy\.md is a file with 2 names \(hard links\)/);
+  });
+
+  /** A folder link: a junction on Windows, which needs no privilege; a symbolic link elsewhere. */
+  const linkFolder = async (target: string, path: string) => {
+    const { symlink } = await import("node:fs/promises");
+    await symlink(target, path, process.platform === "win32" ? "junction" : "dir");
+  };
+
+  test("a job folder that is itself a link is refused, its target untouched; a job reached through a linked project folder archives", async () => {
+    const root = await newRoot();
+    const elsewhere = await makeJob(root, terminalLog(5), "job-x", "elsewhere");
+    await mkdir(join(root, "proj"), { recursive: true });
+    await linkFolder(elsewhere, join(root, "proj", "job-x"));
+    await refusedLive(join(root, "proj", "job-x"), /the job folder is a link to a folder elsewhere/);
+    expect((await checkLiveJob(elsewhere)).ok).toBe(true);
+
+    const real = await makeJob(root, terminalLog(5), "job-a", "real");
+    await linkFolder(join(root, "real"), join(root, "alias"));
+    const viaAlias = join(root, "alias", "job-a");
+    expect(await archiveJob(viaAlias, 1, noop)).toBe(archivePathOf(viaAlias));
+    expect(await exists(real)).toBe(false);
+    expect(await exists(join(root, "real", "_archive", "job-a.tar.gz"))).toBe(true);
+  });
+
+  test("an empty linked folder inside the job is refused too, not stored as an ordinary folder", async () => {
+    const root = await newRoot(), dir = await makeJob(root, terminalLog(5)), outside = join(root, "outside");
+    await mkdir(outside);
+    await linkFolder(outside, join(dir, "empty-link"));
+    await refusedLive(dir, /job-a\/empty-link is a link or junction/);
+    expect(await exists(outside)).toBe(true);
+  });
+
+  test("names: ordinary punctuation archives and restores everywhere; outside ASCII, Windows refuses and Linux keeps them", async () => {
+    const root = await newRoot();
+    const ascii = await makeJob(root, terminalLog(5), "job-a");
+    await writeFile(join(ascii, "notes (draft) #2 & more's.md"), "kept\n");
+    await archiveJob(ascii, 1, noop);
+    await restoreJob(ascii, noop);
+    expect(await readFile(join(ascii, "notes (draft) #2 & more's.md"), "utf8")).toBe("kept\n");
+    const wide = await makeJob(root, terminalLog(5), "job-b");
+    await writeFile(join(wide, "writer\u2019s \u65e5\u672c\u8a9e \u00e9.md"), "kept\n");
+    if (process.platform === "win32") {
+      await refusedLive(wide, /job-b\/writer\u2019s \u65e5\u672c\u8a9e \u00e9\.md has a name outside ASCII/);
+    } else {
+      await archiveJob(wide, 1, noop);
+      await restoreJob(wide, noop);
+      expect(await readFile(join(wide, "writer\u2019s \u65e5\u672c\u8a9e \u00e9.md"), "utf8")).toBe("kept\n");
+    }
+  });
+
+  test.if(process.platform !== "win32")("a name with a control character and a special file are refused and kept; the job's other files stay", async () => {
+    const root = await newRoot();
+    const ctl = await makeJob(root, terminalLog(5), "job-a");
+    await writeFile(join(ctl, "two\nlines.md"), "kept\n");
+    await refusedLive(ctl, /has a control character in its name/);
+    const fifo = await makeJob(root, terminalLog(5), "job-b");
+    await new Promise((res) => execFile("mkfifo", [join(fifo, "pipe")], res));
+    await refusedLive(fifo, /job-b\/pipe is a special file/);
+  });
+
+  test("a file changed or added while the job waited for its lock is refused and kept; with nothing changed the same wait archives", async () => {
+    const root = await newRoot();
+    const waitForTemp = async (dir: string) => {
+      const folder = join(dir, "..", "_archive");
+      for (let i = 0; i < 400 && !(await readdir(folder).catch(() => [])).some((n) => n.endsWith(".part")); i++) await new Promise((r) => setTimeout(r, 10));
+      await new Promise((r) => setTimeout(r, 800));
+    };
+    const during = async (id: string, change: (dir: string) => Promise<void>) => {
+      const dir = await makeJob(root, terminalLog(5), id);
+      await mkdir(join(dir, "sub")); await writeFile(join(dir, "sub", "notes.txt"), "first\n");
+      let archived!: Promise<string>;
+      await withJobLock(dir, noop, async () => {
+        archived = archiveJob(dir, 1, noop);
+        await waitForTemp(dir);
+        await change(dir);
+      });
+      return { dir, result: await archived.catch((e) => e) };
+    };
+    const quiet = await during("job-a", async () => {});
+    expect(quiet.result).toBe(archivePathOf(quiet.dir));
+    const changed = await during("job-b", (dir) => writeFile(join(dir, "sub", "notes.txt"), "second, longer\n"));
+    expect((changed.result as IscError).message).toMatch(/job-b\/sub\/notes\.txt changed after the archive was written; the job is kept live/);
+    expect(await readFile(join(changed.dir, "sub", "notes.txt"), "utf8")).toBe("second, longer\n");
+    expect(await exists(archivePathOf(changed.dir))).toBe(false);
+    const added = await during("job-c", (dir) => writeFile(join(dir, "sub", "late.txt"), "late\n"));
+    expect((added.result as IscError).message).toMatch(/job-c\/sub\/late\.txt appeared after the archive was written/);
+    expect(await readFile(join(added.dir, "sub", "late.txt"), "utf8")).toBe("late\n");
+  });
+
+  test("removal takes only what was verified: a late file keeps its folder, and a changed file is kept; with neither, the whole job goes", async () => {
+    const root = await newRoot();
+    const tree = async (id: string) => {
+      const dir = await makeJob(root, terminalLog(5), id);
+      await mkdir(join(dir, "sub")); await writeFile(join(dir, "sub", "a.txt"), "a\n");
+      const t = await plainTree(dir, id);
+      if ("refused" in t) throw new Error(t.refused);
+      return { dir, t };
+    };
+    const whole = await tree("job-a");
+    await removeVerifiedTree(whole.t, join(whole.dir, ".lock"));
+    expect(await exists(whole.dir)).toBe(false);
+
+    const late = await tree("job-b");
+    await writeFile(join(late.dir, "sub", "late.txt"), "late\n");
+    await expect(removeVerifiedTree(late.t, join(late.dir, ".lock"))).rejects.toThrow(/removal stopped at .*sub: it holds something the archive does not/);
+    expect(await readFile(join(late.dir, "sub", "late.txt"), "utf8")).toBe("late\n");
+
+    const edited = await tree("job-c");
+    await writeFile(join(edited.dir, "sub", "a.txt"), "edited after\n");
+    await expect(removeVerifiedTree(edited.t, join(edited.dir, ".lock"))).rejects.toThrow(/a\.txt: it changed after the archive was written/);
+    expect(await readFile(join(edited.dir, "sub", "a.txt"), "utf8")).toBe("edited after\n");
   });
 
   /** A `tar` first on PATH that passes everything to the real one but fails the type listing. */

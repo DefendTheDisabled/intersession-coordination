@@ -560,7 +560,28 @@ agent shell, clear an accidentally inherited `ISC_HOST_PID` before `hold`.
 ## Archives, recovery and limits
 
 Archives are `<root>/<project>/_archive/<job>.tar.gz`. `status --archived` and
-`view --archive` inspect them without restoring or joining. A restore refuses an existing
+`view --archive` inspect them without restoring or joining.
+
+**What archiving keeps.** `isc archive` and automatic archiving archive only a job they can give
+back as it is: a real folder, not a link to one, holding only folders and regular files with a
+single name each. A link or junction, a file with a second name (a hard link), a special file such
+as a pipe, a name with a control character, and, on Windows, a name outside ASCII each keep the job
+live, with a message naming what was found: Windows `tar` stores names through the system's code
+page, which changes some (`Ω` becomes `O`) and garbles others. So does a log over 64 MiB or a plan
+over 1 MiB, which `view --archive` could not read back. Before the archive replaces the job, ISC
+checks the archive it wrote as `view --archive` and `isc restore` would, checks that it holds every
+folder and file of the job as the folder or file it is, and, under the job's lock, that none of them
+has changed, gone or been added since. It then removes only those folders and files, and ISC's own
+temporaries, deepest first. A file that arrives or changes meanwhile stops the removal where it is
+found: the archive and what is left of the job both remain, and the error names where removal
+stopped. A batch names each job it keeps live and goes on to the next. The job's lock orders ISC's
+own writes, not other programs', so keep other programs out of a job while it is archived. ISC runs
+`tar` without the `TAR_OPTIONS`, `TAR_READER_OPTIONS` and `TAR_WRITER_OPTIONS` variables of your
+environment, which would otherwise change what it archives. Two limits remain: `tar`'s exclusion of
+the job's own lock also matches a user's `.lock` file in a folder named like the job, such as
+`<job>/notes/<job>/.lock`, so such a job is kept live rather than archived without that file; and
+on Windows a root whose path the system code page cannot represent cannot be archived, because
+`tar` cannot open it. A restore refuses an existing
 destination. `isc restore` keeps the archive. `isc reopen` restores an archived job the same way
 and records the reopen; then, only if that same invocation restored the job, it tries to remove
 the archive. If removal fails, or the job was already live beside an archive (for example after a
