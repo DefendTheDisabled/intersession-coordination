@@ -20,7 +20,7 @@
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fail, internal, type IscError } from "./errors.js";
 import { run } from "./exec.js";
@@ -541,6 +541,43 @@ async function moved(folders: readonly Bound[]): Promise<string | null> {
   return null;
 }
 
+/** The filesystem calls publication uses; a test can stand in for one. */
+export interface PublishOps { link: typeof link; open: typeof open; rename: typeof rename; unlink: typeof unlink }
+const FS: PublishOps = { link, open, rename, unlink };
+
+/**
+ * Put the verified archive at `final` without ever replacing what is there, whoever put it there: two jobs whose
+ * `_archive` folders lead to one folder can reach for the same name, and their locks do not serialize each other.
+ * A hard link to the temporary refuses an existing name, a dangling link included, in one step; the temporary then
+ * goes. Where the filesystem has no hard links, an exclusively created empty file reserves the name and the rename
+ * replaces only that: readers can briefly see the empty file, and a crash in between leaves it, which then blocks a
+ * later archive of the job until it is removed. Either way an existing archive is never overwritten.
+ */
+export async function publishExclusive(temp: string, final: string, fs: PublishOps = FS): Promise<void> {
+  const taken = () => fail("VALIDATION", `another archive is at ${final}; ISC never overwrites it`, { archive: final });
+  try {
+    await fs.link(temp, final);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") throw taken();
+    let placeholder;
+    try {
+      placeholder = await fs.open(final, "wx", FILE_MODE);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") throw taken();
+      throw internal(`publishing the archive to ${final} (a hard link failed: ${(err as Error).message})`, e);
+    }
+    await placeholder.close();
+    try {
+      await fs.rename(temp, final);
+    } catch (e) {
+      await fs.unlink(final).catch(() => {});
+      throw internal(`publishing the archive to ${final}`, e);
+    }
+    return;
+  }
+  await fs.unlink(temp).catch(() => {}); // what is left goes with the staging folder, or is named when it cannot
+}
+
 /**
  * The full §10.2 ordered transition. Returns the absolute final archive path, where it was
  * written: in the job's physical project folder's `_archive`, wherever that leads.
@@ -687,13 +724,13 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
       if (away) throw keptLive(jobDir, `${away}; nothing was published`);
 
       // --- 5. Publish, then remove ----------------------------------------
-      // The absence of `finalPath` was just confirmed under the lock that serializes
-      // every ISC actor on this job, which is what makes this rename non-overwriting
-      // within §7's trusted-local, cooperating-process scope.
+      // The lock serializes this job's actors, not another job reaching for the same final name, so
+      // publication itself refuses an archive that is already there; the job is then kept live.
       try {
-        await rename(temp, finalPath);
+        await publishExclusive(temp, finalPath);
       } catch (err) {
-        throw internal(`publishing the archive to ${finalPath}`, err);
+        if ((err as IscError).code === "VALIDATION") throw keptLive(jobDir, (err as Error).message);
+        throw err;
       }
       await rmdir(staging).catch(() => warn(`isc: could not remove the archive's staging folder ${staging}; remove it by hand`));
       const awayNow = await moved(folders.slice(0, 2));

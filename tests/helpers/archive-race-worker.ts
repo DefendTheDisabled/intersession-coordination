@@ -117,6 +117,11 @@ async function rename(...args: Parameters<typeof real.rename>) {
   await real.rename(...args);
   if (String(args[1]) === FINAL_A) { st.published = true; st.phase = "step5"; }
 }
+// Publication is a hard link to the final name (archive.ts publishExclusive); a rename where links are unsupported.
+async function link(...args: Parameters<typeof real.link>) {
+  await real.link(...args);
+  if (String(args[1]) === FINAL_A) { st.published = true; st.phase = "step5"; }
+}
 async function rm(...args: Parameters<typeof real.rm>) {
   const [path, options] = args, p = String(path);
   if (isOrder && actors.getStore() === "A") {
@@ -145,7 +150,7 @@ async function rmdir(...args: Parameters<typeof real.rmdir>) {
   if (isOrder && actors.getStore() === "A") await holdA();
   return real.rmdir(...args);
 }
-await mock.module("node:fs/promises", () => ({ ...real, open, readFile, rename, rm, rmdir }));
+await mock.module("node:fs/promises", () => ({ ...real, link, open, readFile, rename, rm, rmdir }));
 ({ withJobLock } = await import("../../src/core/store.js"));
 const { archiveJob } = await import("../../src/core/archive.js");
 const { initializationArchivePass } = await import("../../src/plugin/startup.js");

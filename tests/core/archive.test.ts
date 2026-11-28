@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { archiveJob, evaluateEligibility, plainTree, readArchive, removeVerifiedTree, restoreJob, withCollision } from "../../src/core/archive.js";
+import { archiveJob, evaluateEligibility, plainTree, publishExclusive, readArchive, removeVerifiedTree, restoreJob, withCollision } from "../../src/core/archive.js";
 import { DEFAULT_VALUES } from "../../src/core/config.js";
 import { IscError } from "../../src/core/errors.js";
 import { commitBoundary, initJobRepo } from "../../src/core/git.js";
@@ -1072,6 +1072,67 @@ describe("archive proves its copy before removing the job", () => {
     expect(await listMembers(archivePathOf(dir))).toContain("job-a/notes.txt");
     await restoreJob(dir, noop);
     expect(await readFile(join(dir, "notes.txt"), "utf8")).toBe("kept\n");
+  });
+});
+
+describe("publication never replaces an archive already at the final name", () => {
+  const fixture = async () => {
+    const dir = await newRoot();
+    const temp = join(dir, "staging.tar.gz"), final = join(dir, "job-a.tar.gz");
+    await writeFile(temp, "the new archive");
+    return { dir, temp, final };
+  };
+  const { link, open, rename, unlink } = require("node:fs/promises") as typeof import("node:fs/promises");
+  const noLinks = { link: async () => { throw Object.assign(new Error("hard links are not supported here"), { code: "EPERM" }); }, open, rename, unlink };
+
+  test("a free name takes the archive and the temporary goes, with hard links and without them", async () => {
+    for (const ops of [undefined, noLinks]) {
+      const { temp, final } = await fixture();
+      await publishExclusive(temp, final, ops as never);
+      expect(await readFile(final, "utf8")).toBe("the new archive");
+      expect(await exists(temp)).toBe(false);
+    }
+  });
+
+  test("an archive already at the name refuses publication and stays byte-identical, where a rename would have replaced it", async () => {
+    for (const ops of [undefined, noLinks]) {
+      const { dir, temp, final } = await fixture();
+      await writeFile(final, "another job's archive");
+      const err = await publishExclusive(temp, final, ops as never).catch((e) => e);
+      expect((err as IscError).code).toBe("VALIDATION");
+      expect((err as IscError).message).toContain(`another archive is at ${final}; ISC never overwrites it`);
+      expect(await readFile(final, "utf8")).toBe("another job's archive");
+      expect(await readFile(temp, "utf8")).toBe("the new archive");
+      // Calibration: the rename publication used before replaces it.
+      const copy = join(dir, "copy.tar.gz");
+      await writeFile(copy, "the new archive");
+      await rename(copy, final);
+      expect(await readFile(final, "utf8")).toBe("the new archive");
+    }
+  });
+
+  test("a dangling link at the name refuses publication too, and is left as it is", async () => {
+    const { dir, temp, final } = await fixture();
+    await symlink(join(dir, "gone"), final, process.platform === "win32" ? "junction" : "file");
+    const err = await publishExclusive(temp, final).catch((e) => e);
+    expect((err as IscError).code).toBe("VALIDATION");
+    expect((await lstat(final)).isSymbolicLink()).toBe(true);
+  });
+
+  test("two jobs whose _archive folders lead to one folder: the second finds the name taken and is kept live", async () => {
+    const root = await newRoot();
+    const shared = join(root, "shared-archive");
+    await mkdir(shared);
+    const one = await makeJob(root, terminalLog(5), "job-a", "proj");
+    const two = await makeJob(root, terminalLog(5), "job-a", "proj2");
+    for (const ns of ["proj", "proj2"]) await symlink(shared, join(root, ns, "_archive"), process.platform === "win32" ? "junction" : "dir");
+    const results = await Promise.allSettled([archiveJob(one, 1, noop), archiveJob(two, 1, noop)]);
+    const won = results.filter((r) => r.status === "fulfilled");
+    expect(won).toHaveLength(1);
+    const lost = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    expect((lost.reason as IscError).code).toBe("VALIDATION");
+    expect((await checkLiveJob(results[0]!.status === "rejected" ? one : two)).ok).toBe(true);
+    expect((await readdir(shared)).filter((n) => !n.startsWith("."))).toEqual(["job-a.tar.gz"]);
   });
 });
 
