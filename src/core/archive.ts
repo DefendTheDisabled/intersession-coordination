@@ -687,7 +687,7 @@ async function transition(jobDir: string, here: string, slot: { path: string }, 
   if (made.missing) throw fail("INTERNAL", `the tar executable ${TAR} was not found`, { tar: TAR });
   if (made.code !== 0) {
     await discardTemp(temp, warn);
-    throw fail("INTERNAL", `tar failed to compress ${jobDir} (exit ${made.code}): ${made.stderr.trim()}`, { job: jobDir });
+    throw fail("INTERNAL", `tar failed to compress ${jobDir} (exit ${made.code}): ${made.failure ?? made.stderr.trim()}`, { job: jobDir });
   }
   // tar creates the file with the umask's mode; once published it is private like the job.
   if (POSIX) {
@@ -892,7 +892,7 @@ export async function restoreFrom(jobDir: string, warn: Warn, expected?: string)
       throw fail("INTERNAL", `the tar executable ${TAR} was not found; ${archivePath} is retained and nothing was restored`, { archive: archivePath });
     }
     if (out.code !== 0) {
-      throw fail("INTERNAL", `tar failed to extract ${archivePath} (exit ${out.code}): ${out.stderr.trim()}. The archive is retained and nothing was restored.`,
+      throw fail("INTERNAL", `tar failed to extract ${archivePath} (exit ${out.code}): ${out.failure ?? out.stderr.trim()}. The archive is retained and nothing was restored.`,
         { archive: archivePath, job: dest });
     }
 

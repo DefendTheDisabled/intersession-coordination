@@ -12,6 +12,7 @@
  */
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
+import { lstatOrAbsent } from "./entry.js";
 import { fail, IscError } from "./errors.js";
 import { type RunResult, run } from "./exec.js";
 import { replay } from "./replay.js";
@@ -112,12 +113,18 @@ async function jobRepo(jobDir: string, warn: Warn): Promise<JobRepo | null> {
   const foreign = (why: string) => skip(`is not this job's own repository (${why})`);
   if (kind.isSymbolicLink()) return foreign("it is a link");
   if (!kind.isDirectory()) return foreign("it is a file, which points Git at a repository elsewhere");
-  for (const [rel, why] of [["commondir", "its commondir file shares another repository's folder"],
-    [join("objects", "info", "alternates"), "it borrows objects from another repository"]] as const) {
-    if (await lstat(join(gitDir, rel)).then(() => true, () => false)) return foreign(why);
-  }
-  for (const rel of ["objects", "refs"]) {
-    if ((await lstat(join(gitDir, rel)).catch(() => null))?.isSymbolicLink()) return foreign(`its ${rel} folder is a link`);
+  // Each check passes only on what was seen: a part that could not be examined skips the snapshot, never counts as absent.
+  const at = async (rel: string) => lstatOrAbsent(join(gitDir, rel));
+  try {
+    for (const [rel, why] of [["commondir", "its commondir file shares another repository's folder"],
+      [join("objects", "info", "alternates"), "it borrows objects from another repository"]] as const) {
+      if (await at(rel)) return foreign(why);
+    }
+    for (const rel of ["objects", "refs"]) {
+      if ((await at(rel))?.isSymbolicLink()) return foreign(`its ${rel} folder is a link`);
+    }
+  } catch (err) {
+    return skip(`could not be checked: ${(err as Error).message}`);
   }
   return { dir, gitDir };
 }
@@ -143,7 +150,9 @@ const ABSENT_EXECUTABLE = "isc: git executable not found; skipping the job-local
 /** `INTERNAL` naming the failed Git operation (§10.5). Only ever called for a PRESENT executable. */
 const gitFailed = (op: string, r: RunResult) => r.timedOut
   ? fail("INTERNAL", `git ${op} did not finish within ${GIT_TIMEOUT_MS / 1000} s and was stopped; a lock file it left in the job's .git folder stays until the user removes it`, { op })
-  : fail("INTERNAL", `git ${op} failed with exit ${r.code}: ${(r.stderr || r.stdout).trim()}`, { op, exit: r.code });
+  : r.failure !== undefined
+    ? fail("INTERNAL", `git ${op} could not be run: ${r.failure}`, { op })
+    : fail("INTERNAL", `git ${op} failed with exit ${r.code}: ${(r.stderr || r.stdout).trim()}`, { op, exit: r.code });
 
 /** What the job's HEAD names: a commit, or a branch that has no commit yet. */
 type Head = { kind: "commit"; sha: string } | { kind: "unborn" };

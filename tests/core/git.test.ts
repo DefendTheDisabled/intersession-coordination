@@ -2,13 +2,14 @@
  * Job-local Git recovery snapshots — specification §10.5.
  * Covers AC36 and the `close` HEAD-inspection half of AC12.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IscError } from "../../src/core/errors.js";
+import * as execModule from "../../src/core/exec.js";
 import { run } from "../../src/core/exec.js";
 import { commitBoundary, gitAvailable, headHasCloseSeq, initJobRepo, snapshotEnv } from "../../src/core/git.js";
 
@@ -539,6 +540,49 @@ describe("a present Git that fails is not absence (§10.5, AC36)", () => {
     expect(err).toBeInstanceOf(IscError);
     expect((err as IscError).code).toBe("INTERNAL");
     expect((err as IscError).message).toMatch(/git commit failed/);
+  });
+});
+
+describe("a probe that could not run is not a probe that found nothing", () => {
+  /** Run `fn` with the Git call whose arguments include `marker` started in a working folder that is gone. */
+  async function failing<T>(marker: string, fn: () => Promise<T>): Promise<T> {
+    const original = execModule.run, gone = join(tmpdir(), `isc-gone-${process.pid}-${Date.now()}`);
+    const spy = spyOn(execModule, "run").mockImplementation((file, args, cwd, options) =>
+      original(file, args, args.includes(marker) ? gone : cwd, options));
+    try { return await fn(); } finally { spy.mockRestore(); }
+  }
+  const index = async (dir: string) => (await readFile(join(dir, ".git", "index")).catch(() => null))?.toString("hex") ?? null;
+
+  test("an unborn repository commits; the same, with the HEAD probe or the reference-store probe unable to run, stages nothing", async () => {
+    for (const marker of ["HEAD", "extensions.refStorage"]) {
+      const dir = await newJob();
+      await initJobRepo(dir, noop);
+      const before = await index(dir);
+      const err = await failing(marker, () => commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).catch((e) => e);
+      expect(err).toBeInstanceOf(IscError);
+      expect((err as IscError).code).toBe("INTERNAL");
+      expect((err as IscError).message).toMatch(/could not be run: the working folder .* could not be found/);
+      expect(await index(dir)).toBe(before);
+      expect((await git(["rev-parse", "--verify", "--quiet", "HEAD"], dir)).code).not.toBe(0);
+      await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop); // the same, able to run
+      expect((await git(["rev-parse", "--verify", "--quiet", "HEAD"], dir)).code).toBe(0);
+    }
+  });
+
+  test.if(process.platform !== "win32" && process.getuid?.() !== 0)("a repository part that cannot be examined skips the snapshot with the reason; examined, the same repository commits", async () => {
+    const dir = await newJob();
+    await initJobRepo(dir, noop);
+    const info = join(dir, ".git", "objects", "info");
+    await chmod(info, 0o000); // whether it borrows objects from another repository cannot be seen
+    const warns: string[] = [];
+    try {
+      expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], collect(warns))).toBe("unavailable");
+    } finally {
+      await chmod(info, 0o755);
+    }
+    expect(warns.some((w) => w.includes("could not be checked: could not tell whether anything is at"))).toBe(true);
+    expect((await git(["rev-parse", "--verify", "--quiet", "HEAD"], dir)).code).not.toBe(0);
+    expect(await commitBoundary(dir, "ISC close: proj/job-a", [`ISC-UUID: ${A}`], noop)).toBe("committed");
   });
 });
 
