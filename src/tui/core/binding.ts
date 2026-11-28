@@ -34,6 +34,12 @@ export type Files = {
   kind(path: string): "file" | "other" | "unreadable" | null
   /** Whether the path itself is a symbolic link or, on Windows, a junction; `"unreadable"` or null as for `kind`. Not followed. */
   link(path: string): boolean | "unreadable" | null
+  /**
+   * Whether the path is absent as ISC's command line reads absence: nothing there (ENOENT). A part of the path that is
+   * a file, not a folder (ENOTDIR on Linux), is not absence: the command line refuses such settings, so the window must
+   * not take them as none. Without it, `kind` null stands for absence.
+   */
+  absent?(path: string): boolean
   real(path: string): string | null
   read(path: string): string | null
 }
@@ -41,6 +47,7 @@ const missing = (e: unknown) => { const code = (e as { code?: unknown } | null)?
 export const realFiles: Files = {
   kind: (path) => { try { const s = lstatSync(path); return s.isFile() && !s.isSymbolicLink() ? "file" : "other" } catch (e) { return missing(e) ? null : "unreadable" } },
   link: (path) => { try { return lstatSync(path).isSymbolicLink() } catch (e) { return missing(e) ? null : "unreadable" } },
+  absent: (path) => { try { lstatSync(path); return false } catch (e) { return (e as { code?: unknown } | null)?.code === "ENOENT" } },
   real: (path) => { try { return realpathSync.native(path) } catch { return null } },
   // Strict UTF-8, as ISC's command line reads its settings: bytes that are not UTF-8 are unreadable, not U+FFFD.
   read: (path) => { try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(path)) } catch { return null } },
@@ -309,7 +316,7 @@ export type ProvedSettings = { file: string; real: string; scope: string } | { f
 export function settingsForChild(proved: ProvedSettings, files: Files): { configHome: string } | { refused: string } {
   const configHome = dirname(dirname(proved.file))
   if (!named(proved.file, "isc.jsonc") || !named(dirname(proved.file), "opencode")) return { refused: `ISC's command line cannot be given ${proved.file}` }
-  if ("absent" in proved) return files.kind(proved.file) === null ? { configHome }
+  if ("absent" in proved) return noSettings(proved.file, files) ? { configHome }
     : { refused: `ISC settings appeared at ${proved.file} after this window found none; the console reads them when this window next binds` }
   const now = settingsTarget(proved.file, proved.scope, files)
   if ("refused" in now) return { refused: `ISC's settings are not read: ${now.refused}` }
@@ -318,13 +325,19 @@ export function settingsForChild(proved: ProvedSettings, files: Files): { config
   return openedReal !== null && sameReal(openedReal, now.real) ? { configHome: physical } : { configHome }
 }
 
+/** No settings file, as ISC's command line decides it (`absent`), so the defaults apply. */
+const noSettings = (file: string, files: Files) => files.kind(file) === null && (files.absent?.(file) ?? true)
+
 /** The home's `isc.jsonc`: `root` and the optional `console` key. The window part never writes it. */
 export function readHomeSettings(home: string, files: Files, where: SettingsLocation = siblingSettings(home)): HomeSettings {
   const file = where.file
   const out: HomeSettings = { file, root: where.root, rootMissing: null, launcher: undefined, client: { kind: "absent" }, problems: [] }
   // No settings file: nothing is selected, and the default root applies where the proved server's settings are.
-  if (files.kind(file) === null) return where.missing === null ? { ...out, absent: true } : { ...out, root: null, rootMissing: where.missing }
   const unread = (reason: string) => { out.root = null; out.rootMissing = reason; out.client = { kind: "unknown", reason }; out.unread = reason; return out }
+  if (files.kind(file) === null) {
+    if (!noSettings(file, files)) return unread(`ISC's settings at ${file} could not be examined: a part of that path is not a folder, or the file appeared while it was checked`)
+    return where.missing === null ? { ...out, absent: true } : { ...out, root: null, rootMissing: where.missing }
+  }
   const target = settingsTarget(file, where.scope, files)
   if ("refused" in target) return unread(`ISC's settings are not read: ${target.refused}`)
   const text = files.read(target.real)

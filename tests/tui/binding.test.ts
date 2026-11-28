@@ -8,6 +8,7 @@ import { run } from "../../src/tui/core/run.ts"
 import { bindHome, configOf, freshBinding, RECONNECTED, serviceTechnical, UNLISTED, type HomeBinding, type Refused } from "../../src/tui/v2/binding.ts"
 import { INTERLINK_REFUSED } from "../../src/tui/core/service-v2.ts"
 import { FULL_PATH, fullPathRefusal } from "../../src/core/service-location.ts"
+import { loadConfig } from "../../src/core/config.ts"
 
 test("the console reads settings as strict UTF-8: bytes that are not UTF-8 are unreadable, and a BOM is kept for the JSONC reader", () => {
   const d = mkdtempSync(join(tmpdir(), "isc-binding-utf8-"))
@@ -287,6 +288,32 @@ describe("the home's ISC settings", () => {
     expect(settingsForChild({ file: F, absent: true }, fake({ [F]: "{}" }))).toEqual({ refused: appeared })
     expect(settingsForChild({ file: F, absent: true }, fake({}, { other: [F] }))).toEqual({ refused: appeared })
     expect(settingsForChild({ file: join(H, "config", "other", "isc.jsonc"), absent: true }, fake({}))).toEqual({ refused: `ISC's command line cannot be given ${join(H, "config", "other", "isc.jsonc")}` })
+  })
+  test("no settings file is read as ISC's command line reads it: a missing file in a folder is none, and a path under a file is none only where the command line also takes it so", async () => {
+    const d = realpathSync.native(mkdtempSync(join(tmpdir(), "isc-not-folder-")))
+    try {
+      writeFileSync(join(d, "cfgfile"), "x")
+      mkdirSync(join(d, "cfg", "opencode"), { recursive: true })
+      const none = join(d, "cfg", "opencode", "isc.jsonc"), under = join(d, "cfgfile", "opencode", "isc.jsonc")
+      const where = (file: string) => ({ file, scope: d, configHome: dirname(dirname(file)), root: join(d, "state", "isc"), missing: null })
+      const cli = (file: string) => loadConfig(() => {}, file).then((c) => c.present ? "present" : "none", () => "refused")
+      // A missing file in an existing folder: none for both, so the defaults, checked again before each command.
+      expect(await cli(none)).toBe("none")
+      expect(readHomeSettings(d, realFiles, where(none))).toMatchObject({ absent: true, root: join(d, "state", "isc") })
+      expect(settingsForChild({ file: none, absent: true }, realFiles)).toEqual({ configHome: join(d, "cfg") })
+      // Under a file: Linux reports that a part of the path is not a folder (ENOTDIR), which the command line refuses,
+      // so the window shows no jobs and runs no command; Windows reports nothing there, which both take as none.
+      const window = readHomeSettings(d, realFiles, where(under)), child = settingsForChild({ file: under, absent: true }, realFiles)
+      if (await cli(under) === "refused") {
+        expect(process.platform).not.toBe("win32")
+        expect(window).toMatchObject({ root: null, absent: undefined }); expect(window.unread).toContain("a part of that path is not a folder")
+        expect("refused" in child).toBe(true)
+      } else {
+        expect(await cli(under)).toBe("none")
+        expect(window).toMatchObject({ absent: true }); expect(child).toEqual({ configHome: join(d, "cfgfile") })
+      }
+      if (process.platform === "linux") expect(await cli(under)).toBe("refused")
+    } finally { rmSync(d, { recursive: true, force: true }) }
   })
   test("identity and containment compare real paths exactly: names differing only in case are two folders; a path given in another spelling resolves to the one on disk and is inside", () => {
     // Containment, by whole components and exact names (path.relative would ignore case on Windows).
