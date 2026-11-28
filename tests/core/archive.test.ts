@@ -1452,6 +1452,32 @@ describe("initialization archive selection (§10.4)", () => {
     }
   });
 
+  // Windows stores a junction's target as a full, normalized path, so this target can be built only on POSIX.
+  test.skipIf(process.platform === "win32")("a job gone with a link at its archive's name whose target has a .. part stops the batch: normalizing it would check another path", async () => {
+    const original = archiveModule.archiveJob;
+    const root = await newRoot(), first = await makeJob(root, terminalLog(20), "job-a"), second = await makeJob(root, terminalLog(10), "job-b");
+    const final = archivePathOf(first), store = join(root, "proj", "_archive"), logs: string[] = [];
+    const spy = spyOn(archiveModule, "archiveJob").mockImplementation(async (dir, ...rest) => {
+      if (dir === first) {
+        await rm(dir, { recursive: true, force: true });
+        await mkdir(store, { recursive: true });
+        // hop leads nowhere, so the link's real target cannot be reached; normalized, the target would be x beside it,
+        // missing under a folder that can be seen.
+        await symlink(join(root, "nowhere"), join(store, "hop"));
+        await symlink("hop/../x", final);
+      }
+      return original(dir, ...rest);
+    });
+    try { await initializationArchivePass({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays: 1 } }, collect(logs)); }
+    finally { spy.mockRestore(); }
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toStartWith(`isc: archive pass stopped at ${first}: `);
+    expect(logs[0]).toContain("can't check this link's target faithfully");
+    expect((await checkLiveJob(second)).ok).toBe(true);
+    expect(await exists(archivePathOf(second))).toBe(false);
+    expect((await lstat(final)).isSymbolicLink()).toBe(true);
+  });
+
   test("a job gone with a file at its archive's name that cannot be inspected stops the batch, the next job untouched: an I/O failure and a missing tar alike", async () => {
     const originalArchive = archiveModule.archiveJob, originalRun = execModule.run;
     for (const failure of [

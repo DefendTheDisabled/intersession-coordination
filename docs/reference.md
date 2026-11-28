@@ -641,8 +641,8 @@ archived by a concurrent pass only when the archive itself found the job gone an
 place, one that passes the checks `isc view --archive` makes, in the folders it was archiving. A job
 gone with a link that leads nowhere at its archive's name, its target missing under a folder ISC
 can see, is named and skipped, not counted as archived; anything else there, a link whose target
-lies under a folder that cannot be reached and an archive that cannot be inspected included, stops
-the batch, as does any other failure. The job's lock orders ISC's
+lies under a folder that cannot be reached or has a `.` or `..` part, and an archive that cannot be
+inspected included, stops the batch, as does any other failure. The job's lock orders ISC's
 own writes, not other programs', so keep other programs out of a job while it is archived. `tar`
 writes the archive into a hidden staging folder of its own in `_archive`,
 `<root>/<project>/_archive/.<job>.isc-tmp-archive-*`, created so that only you can open it on Linux,

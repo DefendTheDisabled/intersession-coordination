@@ -22,12 +22,13 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { Stats } from "node:fs";
 import { chmod, link, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { fail, internal, type IscError } from "./errors.js";
 import { run } from "./exec.js";
 import { isValidJobId, isValidProject, tsToInstant } from "./model.js";
 import { entryAt, lstatOrAbsent, realpathOrAbsent } from "./entry.js";
 import { DIR_MODE, FILE_MODE, POSIX } from "./modes.js";
+import { fullyQualified } from "./service-location.js";
 import { archiveDirOf, archivePathOf, checkLiveJob } from "./paths.js";
 import { type JobState, isTerminal, replay, replayFile, unreadFor } from "./replay.js";
 import { type Warn, stillMine, withJobLock } from "./store.js";
@@ -619,6 +620,19 @@ export async function archiveJob(jobDir: string, minDormantDays: number, warn: W
  * target is proven absent by the same rule as any other name (entry.ts); `unknown`, with why, for anything else there (a folder, a link that leads somewhere, a
  * file that could not be inspected, `tar` unavailable included); null when nothing is there or `_archive` cannot be found.
  */
+/**
+ * A link's target as the absence check must take it, unchanged, or null when it cannot be: normalizing `hop/../x`
+ * to `x` would check another path than the one the link names, since `hop` may itself be a link. A full path is
+ * taken as it is, and a plain relative one is placed in the link's own folder without normalizing.
+ */
+function faithfulTarget(link: string, target: string): string | null {
+  const parts = target.split(process.platform === "win32" ? /[\\/]/ : "/");
+  if (target === "" || parts.some((p) => p === "." || p === "..")) return null;
+  if (fullyQualified(target)) return target;
+  const relative = !isAbsolute(target) && !(process.platform === "win32" && /^[A-Za-z]:/.test(target));
+  return relative ? `${dirname(link)}${sep}${target}` : null;
+}
+
 type Meanwhile = { kind: "archived" } | { kind: "dangling" | "unknown"; why: string } | null;
 async function meanwhile(here: string, slotPath: string): Promise<Meanwhile> {
   const store = await realpathOrAbsent(dirname(slotPath)).catch(() => null);
@@ -633,8 +647,10 @@ async function meanwhile(here: string, slotPath: string): Promise<Meanwhile> {
     if (target instanceof Error && target.code === "ENOENT") {
       // `stat` answers ENOENT both when the link's target is missing and when a folder above the target cannot be
       // reached (a disconnected volume, a link there that leads nowhere). Only the first is a link that leads nowhere.
-      const to = await readlink(final).then((t) => resolve(dirname(final), t), () => null);
-      if (to === null) return { kind: "unknown", why: `${final} is a link or junction whose target could not be read` };
+      const raw = await readlink(final).catch(() => null);
+      if (raw === null) return { kind: "unknown", why: `${final} is a link or junction whose target could not be read` };
+      const to = faithfulTarget(final, raw);
+      if (to === null) return { kind: "unknown", why: `${final} is a link or junction to ${raw}, and ISC can't check this link's target faithfully: it has a . or .. part, or is neither a full path nor a plain relative one` };
       const gone = await lstatOrAbsent(to).then((s) => s === null, (e: Error) => e);
       if (gone === true) return { kind: "dangling", why: `${final} is a link or junction that leads nowhere, not an archive` };
       return { kind: "unknown", why: gone === false
