@@ -1,26 +1,19 @@
 /** Shared configuration startup and initialization archive pass. */
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { archivedMeanwhile, archiveJob, goneWithoutArchive, evaluateEligibility, refusedKeptLive, withCollision } from "../core/archive.js";
-import { configPath, type IscConfig, loadConfig, renderConfigFile } from "../core/config.js";
+import { type IscConfig, loadConfig } from "../core/config.js";
 import { entryAt } from "../core/entry.js";
 import { tsToInstant } from "../core/model.js";
-import { checkLiveJob, deriveGitRoots, enumerateJobDirs } from "../core/paths.js";
+import { checkLiveJob, defaultRoot, enumerateJobDirs } from "../core/paths.js";
 
-export async function resolveConfig(directory: string, log: (m: string) => void): Promise<IscConfig | null> {
+/**
+ * The plugin has no --root: it uses the configured root, else the default root in the service's own state folder.
+ * It writes no settings file: one written by an activation would fix a choice for every later session of the home.
+ */
+export async function resolveConfig(log: (m: string) => void): Promise<IscConfig | null> {
   let cfg: IscConfig | null = null;
   try {
     const loaded = await loadConfig(log);
-    // The plugin has no --root; it uses a valid config root when present and
-    // otherwise the central default derived from PluginInput.directory (§6.1).
-    const root = loaded.explicitRoot ?? (await deriveGitRoots(directory)).defaultRoot;
-    cfg = { root, ...loaded.values };
-    if (!loaded.present) {
-      const path = configPath();
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, renderConfigFile(root), "utf8");
-      log(`isc: created ${path}`);
-    }
+    cfg = { root: loaded.explicitRoot ?? defaultRoot(), ...loaded.values };
   } catch (err) {
     // Fail closed (§9.2): no root scan, notice transform, initialization archive
     // pass, or shell.env export for this invocation. Never guess a root.

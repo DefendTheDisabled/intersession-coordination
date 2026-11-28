@@ -182,7 +182,7 @@ export function mergeConfig(parsed: unknown, warn: (m: string) => void): LoadedC
 /** Strict UTF-8: a byte sequence that is not UTF-8 refuses the file rather than become U+FFFD in, say, a root path. */
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** Load `isc.jsonc`. An absent file yields computed defaults; the CLI never creates it (§9). */
+/** Load `isc.jsonc`. An absent file yields computed defaults; ISC never creates it. */
 export async function loadConfig(warn: (m: string) => void, path = configPath()): Promise<LoadedConfig> {
   let text: string;
   try {
@@ -209,26 +209,4 @@ export async function loadConfig(warn: (m: string) => void, path = configPath())
     throw fail("VALIDATION", `isc.jsonc is not valid JSONC: ${(err as Error).message}`, { path });
   }
   return mergeConfig(parsed, warn);
-}
-
-/** The file the PLUGIN creates when none exists (§9). `root` is written resolved and absolute. */
-export function renderConfigFile(root: string): string {
-  const d = DEFAULT_VALUES;
-  return `{
-  // Absolute centralized ISC root; edit this value to relocate storage
-  "root": ${JSON.stringify(root)},
-
-  // Notices of a session's unread messages and machine-queue updates, stored through the host
-  "notice": { "enabled": ${d.notice.enabled}, "maxItems": ${d.notice.maxItems}, "maxSubjectChars": ${d.notice.maxSubjectChars} },
-
-  // Caps on what callers type, in code points: body 1..8000, subject family at least 1
-  "message": { "maxBodyChars": ${d.message.maxBodyChars}, "maxSubjectChars": ${d.message.maxSubjectChars} },
-
-  // Archive jobs only after structural completion plus dormancy
-  "archive": { "enabled": ${d.archive.enabled}, "minDormantDays": ${d.archive.minDormantDays} },
-
-  // Idle releases stay off until all queue writers are upgraded and activation is authorized
-  "queue": { "idleRelease": false }
-}
-`;
 }

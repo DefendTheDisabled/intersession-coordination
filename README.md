@@ -14,7 +14,7 @@ installation in one background process, its *service*, and its terminal windows 
 that service. That installation's configuration, state and data folders, together with its
 service, make up an acf-opencode *home*.
 
-- **Jobs.** A *job* is a directory under one shared ISC root, set at installation: a *plan*
+- **Jobs.** A *job* is a directory under one shared ISC root, by default in acf-opencode's own state folder: a *plan*
   (`plan.md`) that its members edit, and an append-only *log* (`events.jsonl`) that only ISC
   writes and from which it computes who is in the job and which posts are unread for each member.
   Sessions join as *members* and write *posts*, each with a *tag* such as `NEED`, `STATUS` or
@@ -110,12 +110,13 @@ the job, which posts are unread for each member and the order of the
 [machine queue](#the-machine-queue) are all computed from the log, not kept in a second file or
 database, so there is nothing to fall out of step with it. When Git is available at job creation,
 ISC also initializes a Git repository inside the job for recovery snapshots of its files. Jobs
-live under one shared root directory, set at installation and normally outside every project, so
-sessions in different projects and worktrees can join the same job. A job's address is
-`<project>/<job>`, such as `my-app/auth-refactor`; given only a job ID, the command-line tool uses
-the current Git repository's name (its main checkout's folder name) as the project, and refuses
-the bare job ID, rather than rewrite the name, when that name is not a valid project name, such as
-`Team Tools`. The project in a job's address is where the job lives; the project in a member's
+live under one shared root directory outside every project, so sessions in different projects and
+worktrees can join the same job. By default the root is `isc` in acf-opencode's state folder, one
+for each home, so homes with different state folders, such as a test home, do not share jobs unless
+a root is set for them. A job's address is `<project>/<job>`, such as `my-app/auth-refactor`; given
+only a job ID, the command-line tool uses the current Git repository's name (its main checkout's
+folder name) as the project. It refuses the bare job ID outside a Git repository, and, rather than
+rewrite the name, when that name is not a valid project name, such as `Team Tools`. The project in a job's address is where the job lives; the project in a member's
 identity labels where that member works, and ISC does not compare the two. See:
 [Jobs, identities and addressing](docs/reference.md#jobs-identities-and-addressing).
 
@@ -300,8 +301,8 @@ shared plan at once would each overwrite the other's changes.
 The machine queue is a first-in, first-out queue, kept as an ISC job, for GPU work, timing
 measurements, tests that are known to fail falsely when the machine is busy, and heavy runs that
 would collide when memory is tight. The queue belongs to an ISC root: sessions using the same root
-share that queue, whatever project they work in. The root is set in ISC's `isc.jsonc`, in
-acf-opencode's configuration folder ([installation](#install-on-acf-opencode)). Its job has an
+share that queue, whatever project they work in. The root is ISC's default root, or the one set in
+ISC's `isc.jsonc`, in acf-opencode's configuration folder ([installation](#install-on-acf-opencode)). Its job has an
 address of the form `global/host-queue-<n>`; once the current job grows large and no claim or
 leftover-load warning remains, `isc hold` can open the next number. `isc hold`, `isc wait`,
 `isc release` and `isc queue` use the root's open queue job by default.
@@ -355,8 +356,9 @@ timed out, while queueing routine work left short runs waiting behind hour-long 
 
 The user can post to an open job (any job but the machine queue's) with `isc write --as-user`,
 from a terminal that is not an agent's shell: an ordinary terminal, or one of acf-opencode's
-persistent terminal panes. With the shared root set in ISC's `isc.jsonc`, the command-line tool
-finds the job by its `<project>/<job>` address. The command refuses to run while any of
+persistent terminal panes. The command-line tool finds the job by its `<project>/<job>` address in
+the home's root, with the terminal's `XDG_CONFIG_HOME` and `XDG_STATE_HOME` set to the home's own
+([Waking](docs/reference.md#waking)). The command refuses to run while any of
 `ISC_SESSION`, `OPENCODE_SESSION_ID` or `ICM_SESSION_ID` is set to a nonempty value in that
 terminal ([reference](docs/reference.md#posts-from-the-user)). The
 post is recorded in the `main` group as `user@human:user`, tagged `NOTE` by default. Active members
@@ -539,8 +541,8 @@ systems, the acf-opencode and Bun versions and the test counts for each release 
   window was started in, the window itself resolves the package's `./tui` export on its own
   filesystem, and its `cli.json` has not opted out (See:
   [Install on acf-opencode](#install-on-acf-opencode), step 2); loading can still fail. The
-  console's features each have further requirements, such as, for its job views and posts, an
-  absolute `root` in the `isc.jsonc` of the service's config folder; a
+  console's features each have further requirements, such as, for its job views and posts, the
+  home's root: the `root` in the `isc.jsonc` of the service's config folder, or the default root; a
   compatible Interlink command-line client, the one bundled with acf-opencode or one validly named in `console.interlinkV2`, for both
   Interrupt session and Stop server, and, for Open in new window only, a `console.launcher` setting
   and Windows Terminal reached through its WindowsApps alias. The reference's
@@ -576,31 +578,28 @@ of third-party code, fuzzysort 3.1.0, vendored under `src/tui/vendor` (see
 Steps 1 to 3 and step 6 edit configuration that acf-opencode's service and ISC's plugin read when
 the service starts. Make those edits with the service stopped, as step 4 describes.
 
-1. **Preseed `isc.jsonc` with an explicit absolute shared root** before enabling the plugin.
-   ISC reads `$XDG_CONFIG_HOME/opencode/isc.jsonc`, or `~/.config/opencode/isc.jsonc` when
-   `XDG_CONFIG_HOME` is unset or empty. The smallest file is:
+1. **Choose where jobs live.** With no setting, ISC keeps them in `isc` in acf-opencode's state
+   folder, `$XDG_STATE_HOME/opencode/isc`, or `~/.local/state/opencode/isc` when
+   `XDG_STATE_HOME` is unset or empty: one root for every project and worktree of this home, and
+   none shared with a home that has another state folder. To keep them elsewhere, or share them
+   between homes, set an absolute root in `isc.jsonc`, which ISC reads from
+   `$XDG_CONFIG_HOME/opencode/isc.jsonc`, or `~/.config/opencode/isc.jsonc` when
+   `XDG_CONFIG_HOME` is unset or empty:
 
    ```jsonc
    { "root": "/absolute/path/isc-data" }
    ```
 
-   Every session that should share jobs must use that root; a home built from a copy of another
-   home's data, or one that must not join another home's jobs, needs a root of its own (step 5).
-   A root is for one user, and for one system's processes: put it where other accounts cannot
-   read it, and do not write to one root from both Windows and WSL
-   ([access](docs/reference.md#configuration)). Move a root only while nothing uses it: stop the
-   services that use it (closing a window does not), let every ISC command finish, a detached
-   `watch --keep-running` or `wait` included, move it, then update each caller's setting. A move
-   while ISC runs can misdirect writes and lose data ([moving a root](docs/reference.md#moving-a-root)).
-   If `isc.jsonc` is missing and Git
-   discovery succeeds, the plugin creates it with a `.isc` directory as its default root, placed
-   beside the current repository's main checkout, in that checkout's parent folder; repositories
-   under the same parent folder therefore derive the same default. Sessions starting for the first
-   time at the same moment in repositories under different parent folders can derive different
-   defaults and each write the file. Those writes are not coordinated: the file can end up holding
-   either root, or damaged if the writes overlap, while each plugin that started keeps using the
-   root it derived until the service restarts. A preseeded root avoids that. The other settings
-   are in the [reference](docs/reference.md#configuration).
+   ISC never writes this file. Every session that should share jobs must use the same root; a
+   home built from a copy of another home's data, or one that must not join another home's jobs,
+   must not use that home's root (step 5). A root is for one user, and for one system's processes:
+   put it where other accounts cannot read it, and do not write to one root from both Windows and
+   WSL ([access](docs/reference.md#configuration)).
+   Move a root only while nothing uses it: stop the services that use it (closing a window does
+   not), let every ISC command finish, a detached `watch --keep-running` or `wait` included, move
+   it, then update each caller's setting. A move while ISC runs can misdirect writes and lose data
+   ([moving a root](docs/reference.md#moving-a-root)).
+   The other settings are in the [reference](docs/reference.md#configuration).
 2. Add the **package directory**, not a TypeScript file, to the `plugins` list in
    acf-opencode's global configuration file, `opencode.json` or `opencode.jsonc` in its
    configuration folder. That folder is, by default, the same folder as `isc.jsonc`;
@@ -662,14 +661,15 @@ the service starts. Make those edits with the service stopped, as step 4 describ
    where a skill came from, so it confirms that the skill is there, and step 3's check confirms
    that it is the plugin's.
 5. If this home was built from a copy of another home's data, or must not join another home's
-   jobs, give it its own absolute `root` in step 1: a copy keeps its sessions' IDs, so on a shared
-   root a copied session would act as the original member. See:
+   jobs, its `isc.jsonc` must not name that home's root: leave `root` out, for this home's own
+   default root, or give it a root of its own. A copy keeps its sessions' IDs, so on a shared root a
+   copied session would act as the original member. See:
    [Copied and test homes](docs/reference.md#copied-and-test-homes).
 6. **For Open in new window**, copy the launcher value acf-opencode's installer prints into
    `isc.jsonc` as `console.launcher` ([reference](docs/reference.md#the-coordination-console)).
    Without it, the console works and that item is hidden. The console reads the `isc.jsonc` of the
-   home whose service it is on, in a home that keeps its `config` and `state` folders side by
-   side, as acf-opencode's first-run layout does. Change `root` only with the service stopped, as
+   home whose service it is on, in the config folder that service reports. Change `root` only with
+   the service stopped, as
    in step 4: while it runs, its plugin keeps exporting the old root to agent shells through
    `ISC_ROOT`, while a newly run command-line tool that reads the same `isc.jsonc`, with no other
    root set, takes the new one, so posts would be split between two roots.

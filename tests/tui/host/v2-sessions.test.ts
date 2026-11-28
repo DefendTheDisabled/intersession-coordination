@@ -897,7 +897,7 @@ test("the same registration with settings that could not be read this time: no r
   await check(rebindCode)
   for (const [from, to] of [["sameRegistration && !withheld ? { settings:", "sameRegistration ? { settings:"],
     ["if (withheld) { if (options.refresh !== false) c.refreshService?.(); return }", ""],
-    ['recovering = !!previous && ("refused" in previous || !previous.settings.real)', 'recovering = !!previous && "refused" in previous']] as const)
+    ['recovering = !!previous && ("refused" in previous || !proved(previous.settings))', 'recovering = !!previous && "refused" in previous']] as const)
     await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
 })
 test("the same registration whose settings file is missing this time: no root and no ISC command until a bind reads them again, as for unreadable settings; then the root returns and its command runs; two mutations killed", async () => {
@@ -918,7 +918,34 @@ test("the same registration whose settings file is missing this time: no root an
     expect((await attempt()).error).toStartWith("spawn failed"); expect(started).toHaveLength(2) // read again: it starts
   }
   await check(rebindCode)
-  for (const [from, to] of [["&& !next.settings.real", "&& !!next.settings.unread"], ["sameRegistration && !withheld ? { settings:", "sameRegistration ? { settings:"]] as const)
+  for (const [from, to] of [["&& !proved(next.settings)", "&& !!next.settings.unread"], ["sameRegistration && !withheld ? { settings:", "sameRegistration ? { settings:"]] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
+})
+test("no settings file where the server reports its settings: the default root, a proof each command checks; a file removed while the service runs keeps the root first bound, as its plugin does; two mutations killed", async () => {
+  const DEFAULT_ROOT = "/state/opencode/isc"
+  const absent = (key: string) => reg(key, DEFAULT_ROOT, { settings: { file: PROOF.file, root: DEFAULT_ROOT, rootMissing: null, launcher: "L1", absent: true } })
+  let present = false
+  const files = { kind: () => (present ? "file" as const : null), link: () => false, real: (p: string) => p, read: () => "{}" }
+  const check = async (text: string) => {
+    present = false
+    const x = presenceFixture(text); await x.bindTo(absent("A"))
+    const started: unknown[] = [], spawner = ((...args: unknown[]) => { started.push(args); throw new Error("not started in this test") }) as never
+    const attempt = () => run({ tool: "isc", op: "status" }, configOf(x.c.home(), { bun: process.execPath, iscCli: "/pkg/src/cli/isc.ts" }), { spawner, files })
+    expect(x.c.home()).toMatchObject({ key: "A", rev: 1, settings: { root: DEFAULT_ROOT, absent: true } }); expect(x.c.roots).toEqual([DEFAULT_ROOT])
+    expect((await attempt()).error).toStartWith("spawn failed"); expect(started).toHaveLength(1) // still none: the command starts
+    // A file has appeared since the bind: nothing starts until a bind reads it.
+    present = true
+    expect((await attempt()).error).toBe(`refused: ISC settings appeared at ${PROOF.file} after this window found none; the console reads them when this window next binds`); expect(started).toHaveLength(1)
+    // Settings that named a root, then removed while the service runs: the same registration keeps that root, which its
+    // plugin still uses, never the default; and the bind is a proof, so commands run.
+    present = false
+    const y = presenceFixture(text); await y.bindTo(reg("A", "/rA")); await y.bindTo(absent("A"))
+    expect(y.c.home()).toMatchObject({ rev: 2, settings: { root: "/rA", absent: true } }); expect(y.c.roots).toEqual(["/rA"]); expect(y.c.resets).toBe(0)
+    expect(configOf(y.c.home(), { bun: "B", iscCli: "I" }).iscRoot).toBe("/rA")
+  }
+  await check(rebindCode)
+  for (const [from, to] of [["const proved = (s: HomeSettings) => !!s.real || !!s.absent", "const proved = (s: HomeSettings) => !!s.real"],
+    ["const withheld = sameRegistration && !(\"refused\" in next) && !proved(next.settings)", "const withheld = sameRegistration && !(\"refused\" in next) && !next.settings.real"]] as const)
     await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
 })
 test("a classification or sample a rebind spanned is never kept; Windows keeps no sample; three mutations killed", async () => {

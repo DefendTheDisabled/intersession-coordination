@@ -102,20 +102,24 @@ The displayed values are the defaults apart from the explicit root.
   `isc.jsonc` once, when it starts. After repairing the file, restart the service so that every
   activation reads it again. Native skill registration is independent of that validation.
 
-When Git discovery can resolve the default root, the plugin creates a missing config file with
-that absolute root. Outside Git with no preseeded config, root discovery fails and that activation
-stays disabled apart from skill registration. The standalone CLI uses default settings when the
-file is missing but does not create it; outside Git, with no `--root`, `ISC_ROOT` or configured
-root, a command that needs the root fails with a not-found error. Plugin diagnostics go to
-acf-opencode's standard error stream.
+ISC never creates `isc.jsonc`: with none, the plugin and the CLI use the default settings and the
+default root. Plugin diagnostics go to acf-opencode's standard error stream.
 
 For CLI invocations, root precedence is `--root`, a nonempty `ISC_ROOT`, the config's `root`,
-then `.isc` in the main Git repository's parent directory. Linked worktrees share the main
-repository's project name and computed root. Each of the first three is an explicit root and must
-be a full path: any other `--root` or nonempty `ISC_ROOT` is an error, not a request to fall back
-to the next source, and any other config `root` fails the configuration's validation. A `--job`
-path, which names the job's folder itself, must be a full path too. An empty `ISC_ROOT` counts as
-unset.
+then the *default root*: `isc` in acf-opencode's state folder, `$XDG_STATE_HOME/opencode/isc`, or
+`~/.local/state/opencode/isc` when `XDG_STATE_HOME` is unset or empty, the folder where the service
+also writes its registration. The plugin takes the config's `root`, then the default root, from the
+service's own environment, and exports the one it uses to agent shells as `ISC_ROOT`. So every
+project and worktree of one home shares one root, wherever its folders are, and homes with
+different state folders do not share jobs unless a root is set for them. A terminal reaches a
+home's default root only with that home's `XDG_STATE_HOME`. An `XDG_STATE_HOME` that is not a full
+path is refused, as such an `XDG_CONFIG_HOME` is, since it would name a different folder from each
+folder or drive a command runs in. Each of the first three is an explicit root and must be a full path: any other
+`--root` or nonempty `ISC_ROOT` is an error, not a request to fall back to the next source, and
+any other config `root` fails the configuration's validation. A `--job` path, which names the job's
+folder itself, must be a full path too. An empty `ISC_ROOT`
+counts as unset. Git is used only for a bare job ID's project
+([Jobs, identities and addressing](#jobs-identities-and-addressing)).
 
 A root is for one user and that user's sessions; ISC is not a way for several accounts to share
 jobs, and groups and `--to` decide who is notified, not who can read. On Linux and other POSIX
@@ -223,8 +227,10 @@ saved as UTF-16, as some Windows editors offer, or holding NUL bytes, is an unsu
 `close`, `edit` and `edit-done` refuse it and ask for it to be saved as UTF-8.
 
 Use `--job <id>` for a job in the current repository's project namespace,
-`--job <project>/<id>` for another namespace, or an absolute job-directory path. The current
-repository's namespace is its main checkout's folder name, used exactly: a name outside the
+`--job <project>/<id>` for another namespace, or an absolute job-directory path. Outside a Git
+repository a bare `--job <id>` is refused (not found); give `<project>/<id>`. The current
+repository's namespace is its main checkout's folder name, shared by its linked worktrees, used
+exactly: a name outside the
 project-name form (ASCII letters, digits, `.`, `_` and `-`, starting with a letter, digit or `_`,
 up to 128 characters), such as `Team Tools` or `日本語`, refuses a bare `--job <id>` with that
 reason, and ISC does not rewrite it. Give such a repository's jobs a full `<project>/<id>` address. Two names are
@@ -255,7 +261,9 @@ user posts); it does not check the agent or project part against acf-opencode.
 ### Copied and test homes
 
 A home built from a copy of another home's data, or a test home that must not join real jobs,
-needs its own absolute `root` in its `isc.jsonc` before it starts. A copy keeps the sessions'
+must not use another home's root: before it starts, leave `root` out of its `isc.jsonc`, so it uses
+the default root in its own state folder, or give it a root of its own. A copied `isc.jsonc` keeps
+the original's root. A copy keeps the sessions'
 IDs, and ISC identifies members by session ID and does not check whether an addressee's session
 is an imported copy of a session in another home. With a shared root, a copied session would act
 as the original member, consuming its unread posts and taking its claims, and a wake sent from the
@@ -518,7 +526,7 @@ ISC sends at most one pointer per addressee. Each lookup and each delivery has a
 wake command take minutes after the post is already committed.
 
 A home built from a copy of another home's data, or a test home that must not join real jobs,
-needs its own absolute `root`; see [Copied and test homes](#copied-and-test-homes).
+must not use another home's root; see [Copied and test homes](#copied-and-test-homes).
 
 ## The machine queue
 
@@ -526,7 +534,7 @@ The queue is the open job whose address has the form `global/host-queue-<n>`: IS
 at an address of that form as a queue job, so do not give a project the name `global`. `hold`,
 `wait`, `release` and `queue` use the root's open queue job by default; `--job` selects another,
 such as a test queue. The user has an agent session create the first, `global/host-queue-1`, once,
-against the preseeded shared root. The agent runs it from its own shell with its own full, real
+in the home's shared root. The agent runs it from its own shell with its own full, real
 identity; ISC refuses the reserved `user` identity here, and the job's first record names its
 creator:
 
@@ -862,7 +870,7 @@ input itself, and proves it before using it:
 | ISC's command-line tool | This package's own `src/cli/isc.ts` | The same package, so the same ISC version |
 | The window's endpoint | How acf-opencode reached its server: the one `--server <url>` an attach-only window was started with, or, in a default-mode window, the registration in its own state folder, which it connects through | A local loopback HTTP address (any address in 127.0.0.0/8, `[::1]` or `localhost`). A remote `--server`, two of them, or `--standalone` binds the window to no home |
 | The window's service | The registration, `<state>/opencode/service-local.json`, that names that endpoint and the PID the window's server reports. `<state>` is tried in order: `XDG_STATE_HOME` (or `~/.local/state`); the `state` folder beside `XDG_CONFIG_HOME`; Interlink's viewer hint, `OPENCODE_INTERLINK_V2_VIEWER_STATE_HOME`. Interlink puts that hint in the environment of a *viewer*, a window it opens on a test service it owns, and its attach command for such a service supplies it too. A default-mode window takes only the first | A regular file in its own folder, not a link to another file; the folders above it may be links or junctions (a state folder kept on another disk, say), since the service writes the file and the window reads it through the same path. Interlink's own client refuses a registration reached through any link, so with a linked state folder Interrupt session and Stop server show Interlink's refusal; set `XDG_STATE_HOME` to the real folder for them. The settings then still come from the config folder the server reports; an acf-opencode that reports none reads them beside that real folder instead, so keep the home's `config` folder there. It must name the window's endpoint and the server's PID; the same PID at another endpoint is another service. The viewer hint counts only in an attach-only window, and only once Interlink, with the client bundled with this window's acf-opencode, classifies that home as a test service it owns, describing that same registration (its file, the service's native ID and its endpoint), and the registration is unchanged afterwards; until then none of that home's settings are read. The *native ID* is the ID acf-opencode gives the service when it starts and records in the registration; unlike the process ID it names one start of the service, and unlike the endpoint it is not reused by a later service at the same address |
-| ISC's root and the console settings | `isc.jsonc` in the config folder the window's server reports in its info (`experimental.paths.config`), from the same answer that proved its PID. An acf-opencode that reports none: `<home>/config/opencode/isc.jsonc`, where `<home>` holds that registration's `state` folder, and only when no folder or file on the registration's path is a link, since a linked state folder can sit beside another home's settings | A regular file by its real path, inside its home: the file itself, or a link to another file there. With the server's report, the home is the folder holding the config and state folders it reports side by side, when this window's registration is in that state folder, and otherwise the reported config folder's parent; without the report, the home holding the `state` folder. A link out of it is never read, since the settings choose a program the console runs. The console reads the real file it checked, not the name again, and each ISC command it runs first checks that the name still leads, inside the same folder, to the same real path. The command is then given that file's physical config folder when `<folder>/opencode/isc.jsonc`, spelled exactly so, is a regular file with that same real path (a folder that tells case apart can hold another file under another case), and otherwise the name just checked. Real paths are compared exactly as the filesystem spells them. If the check fails, that command does not run and says why; jobs already listed can stay on screen, and the next command checks again. A bind of the same registration that finds the settings missing or unreadable gives no ISC command a root until a bind reads them again; the root and its open pages are kept meanwhile. These checks compare paths, not the file's contents, at two moments, and are not a lock: a replacement between the last check and the read is not detected. A report that does not give an absolute `opencode` config folder refuses the settings. Missing: the console says `no ISC settings at <file>, …` with where it looked; without `root`: `ISC has no root in <file>`. Either way it shows no jobs and posts nothing |
+| ISC's root and the console settings | `isc.jsonc` in the config folder the window's server reports in its info (`experimental.paths.config`), from the same answer that proved its PID. An acf-opencode that reports none: `<home>/config/opencode/isc.jsonc`, where `<home>` holds that registration's `state` folder, and only when no folder or file on the registration's path is a link, since a linked state folder can sit beside another home's settings | A regular file by its real path, inside its home: the file itself, or a link to another file there. With the server's report, the home is the folder holding the config and state folders it reports side by side, when this window's registration is in that state folder, and otherwise the reported config folder's parent; without the report, the home holding the `state` folder. A link out of it is never read, since the settings choose a program the console runs. The console reads the real file it checked, not the name again, and each ISC command it runs first checks that the name still leads, inside the same folder, to the same real path. The command is then given that file's physical config folder when `<folder>/opencode/isc.jsonc`, spelled exactly so, is a regular file with that same real path (a folder that tells case apart can hold another file under another case), and otherwise the name just checked. Real paths are compared exactly as the filesystem spells them. If the check fails, that command does not run and says why; jobs already listed can stay on screen, and the next command checks again. A bind of the same registration that finds the settings missing or unreadable gives no ISC command a root until a bind reads them again; the root and its open pages are kept meanwhile. These checks compare paths, not the file's contents, at two moments, and are not a lock: a replacement between the last check and the read is not detected. A report that does not give an absolute `opencode` config folder refuses the settings. Without `root`, the root is ISC's default root in the service's state folder: the one the server reports (`experimental.paths.state`), else the folder its registration is in. Missing in the config folder the server reports: the default settings and the default root, and each ISC command first checks that there is still no file there; one that has appeared since is read at the next bind. Missing beside the state folder, for an acf-opencode that reports no folders: the console says `no ISC settings at <file>, …` with where it looked, and shows no jobs and posts nothing, since that home's settings may be elsewhere |
 | Interlink's command-line client | `console.interlinkV2`, else, when that setting is absent, the client bundled with the acf-opencode checkout the window runs from | A regular file, or a link to one, run by its real path with the `bunfig.toml` beside that file, which must itself be a regular file, not a link, since it chooses what Bun loads first, unless `interlinkV2Legacy` is `true` (then an older client without one is accepted, but only for a service Interlink does not own). For a test service Interlink owns, a `console.interlinkV2` client must be the one that created it, by real path: Interlink's answer names that client, and the console sends that home's lifecycle actions only through it, because the creating client's code wrote the home's ownership records and another copy, even a nearly identical one, may read them under different rules. Only a missing `isc.jsonc`, or one without `console.interlinkV2`, counts as absent. An invalid setting, or an `isc.jsonc` that exists but cannot be read (no permission, a parse error, a link out of the home, not an object), never falls back to the bundled client. Without a client, Interrupt session and Stop server are hidden and Details says why; Open sessions still lists the sessions |
 
 The console reads the window's server through the client acf-opencode gives its plugins, taking it

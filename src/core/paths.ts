@@ -1,6 +1,6 @@
 /**
  * Root resolution, project namespaces, job addressing, and the live-job predicate.
- * Linked worktrees derive the same namespace and centralized root.
+ * Linked worktrees derive the same namespace; the root depends on no checkout.
  *
  * The live-job predicate is implemented ONCE here because root status, the plugin
  * scan, archive selection and every explicit command consume it and must agree (§5).
@@ -8,11 +8,12 @@
  * rather than choosing an exit symbol.
  */
 import { open as openFile, readdir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { lstatOrAbsent } from "./entry.js";
 import { fail, internal } from "./errors.js";
 import { run } from "./exec.js";
-import { fullPathRefusal, fullyQualified } from "./service-location.js";
+import { fullPathRefusal, fullyQualified, stateFolder } from "./service-location.js";
 import { isValidJobId, isValidProject } from "./model.js";
 import { RESERVED_TMP } from "./plan.js";
 import { type JobState, replayFile } from "./replay.js";
@@ -26,28 +27,34 @@ export interface JobAddress {
   canonical: string;
 }
 
-export interface GitRoots {
-  mainRoot: string;
-  defaultRoot: string;
+/**
+ * The root used when none is chosen: `isc` in acf-opencode's own state folder, so every project and worktree a home's
+ * sessions work in shares one root, whatever the folders' layout, and another home (a test home, or one built from a
+ * copy) has its own unless a root is configured. It depends on no checkout, and nothing is written to choose it.
+ */
+export function defaultRoot(env: NodeJS.ProcessEnv = process.env, home: () => string = homedir): string {
+  try {
+    return join(stateFolder(env, home), "isc");
+  } catch (err) {
+    const xdg = env.XDG_STATE_HOME;
+    throw fail("VALIDATION", `${(err as Error).message}; ISC's default root is in that folder, so set it or choose a root (--root, ISC_ROOT or the config's root)`, { XDG_STATE_HOME: xdg ?? null });
+  }
 }
 
 /**
- * Derive the main repository root and the centralized default root (§6.1 step 4).
+ * The main repository's root, whose folder name is the project of a bare job ID.
  *
- * `git rev-parse --show-toplevel` cannot be used: it returns a LINKED WORKTREE's root
- * and so supplies neither the shared default root nor a stable project namespace.
- * `--git-common-dir` resolves to the main repository's `.git` from every linked
- * worktree, which is what makes worktrees of one repository share both values.
+ * `git rev-parse --show-toplevel` cannot be used: it returns a LINKED WORKTREE's root,
+ * not a stable project namespace. `--git-common-dir` resolves to the main repository's
+ * `.git` from every linked worktree, so worktrees of one repository share the project.
  */
-export async function deriveGitRoots(cwd: string): Promise<GitRoots> {
+export async function mainRepositoryRoot(cwd: string): Promise<string> {
   const r = await run("git", ["rev-parse", "--git-common-dir"], cwd);
   if (r.missing || r.code !== 0 || r.stdout.trim().length === 0) {
-    throw fail("NOT_FOUND", "ISC root derivation requires a Git repository; run from one or supply --root/ISC_ROOT", { cwd });
+    throw fail("NOT_FOUND", "a bare job ID takes its project from the Git repository the command runs in, and this folder is in none; give the job's full address, <project>/<job>", { cwd });
   }
   // The output may legally be relative (commonly ".git"); resolve against invocation cwd.
-  const commonDir = resolve(cwd, r.stdout.trim());
-  const mainRoot = dirname(commonDir);
-  return { mainRoot, defaultRoot: join(dirname(mainRoot), ".isc") };
+  return dirname(resolve(cwd, r.stdout.trim()));
 }
 
 /** The caller namespace is the EXACT basename of the main repository root; never sanitized (§5). */
@@ -64,6 +71,8 @@ export interface ResolverInput {
   rootFlag?: string | null;
   envRoot?: string | null;
   configRoot?: string | null;
+  /** The environment the default root is read from; the process's own when absent. */
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface Resolver {
@@ -74,13 +83,13 @@ export interface Resolver {
 
 /**
  * Root precedence, in this exact order (§6.1): `--root`, nonempty absolute `ISC_ROOT`,
- * the config `root` key, then the computed central default. The selected value is
- * normalized to an absolute path and need not exist. Git derivation is performed at
- * most once and only when actually required.
+ * the config `root` key, then the default root in acf-opencode's state folder. The
+ * selected value is normalized to an absolute path and need not exist. Git is run at
+ * most once, and only for a bare job ID's project.
  */
 export function createResolver(input: ResolverInput): Resolver {
-  let git: Promise<GitRoots> | null = null;
-  const gitRoots = () => (git ??= deriveGitRoots(input.cwd));
+  let git: Promise<string> | null = null;
+  const mainRoot = () => (git ??= mainRepositoryRoot(input.cwd));
 
   const root = async (): Promise<string> => {
     if (input.rootFlag != null) {
@@ -100,10 +109,10 @@ export function createResolver(input: ResolverInput): Resolver {
       return resolve(env);
     }
     if (input.configRoot != null) return input.configRoot;
-    return (await gitRoots()).defaultRoot;
+    return defaultRoot(input.env);
   };
 
-  const callerProject = async (): Promise<string> => projectFromMainRoot((await gitRoots()).mainRoot);
+  const callerProject = async (): Promise<string> => projectFromMainRoot(await mainRoot());
 
   const job = async (arg: string): Promise<JobAddress> => {
     // An absolute --job bypasses root and namespace resolution entirely (§6.1).

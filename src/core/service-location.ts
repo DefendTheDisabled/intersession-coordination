@@ -69,18 +69,24 @@ export const loopbackHost = (hostname: string): boolean =>
   hostname === "localhost" || hostname === "[::1]" || /^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(hostname);
 
 /**
- * Without a PID: the source channel's registration in the caller's declared state home (the host's default when
- * unset). An `XDG_STATE_HOME` or home folder that is not a full path would name another folder from each folder (or,
- * on Windows, drive) a command runs in, so either is refused. The home folder is checked as it is, before anything
- * is joined to it: joined, a home of `C:` or `\\server` would seem to gain the root or share it lacks.
+ * acf-opencode's own state folder as the service computes it, `<XDG_STATE_HOME or ~/.local/state>/opencode`: the
+ * service writes its registration there, and ISC keeps its default root there. An `XDG_STATE_HOME` or a home folder
+ * that is not a full path would name another folder from each folder (or, on Windows, drive) a command runs in, so
+ * either is refused. The home folder is checked as it is, before anything is joined to it: joined, a home of `C:` or
+ * `\\server` would seem to gain the root or share it lacks.
  */
-export function declaredRegistration(env: NodeJS.ProcessEnv, home: () => string = homedir): string {
+export function stateFolder(env: NodeJS.ProcessEnv, home: () => string = homedir): string {
   const xdg = env.XDG_STATE_HOME;
   if (xdg) {
     if (!fullyQualified(xdg)) throw new Error(fullPathRefusal("XDG_STATE_HOME", xdg));
-    return join(xdg, "opencode", "service-local.json");
+    return join(xdg, "opencode");
   }
   const base = home();
   if (!fullyQualified(base)) throw new Error(`the home folder is not ${FULL_PATH}, so the state folder is unknown; set XDG_STATE_HOME`);
-  return join(base, ".local", "state", "opencode", "service-local.json");
+  return join(base, ".local", "state", "opencode");
+}
+
+/** Without a PID: the source channel's registration in the caller's declared state home (the host's default when unset). */
+export function declaredRegistration(env: NodeJS.ProcessEnv, home: () => string = homedir): string {
+  return join(stateFolder(env, home), "service-local.json");
 }

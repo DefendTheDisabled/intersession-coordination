@@ -6,9 +6,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
-import { configPath, DEFAULT_VALUES, loadConfig, mergeConfig, renderConfigFile, stripJsonc } from "../../src/core/config.js";
+import { dirname, join } from "node:path";
+import { configPath, DEFAULT_VALUES, loadConfig, mergeConfig, stripJsonc } from "../../src/core/config.js";
 import type { IscError } from "../../src/core/errors.js";
+import { defaultRoot } from "../../src/core/paths.js";
 import { declaredRegistration, FULL_PATH, fullPathRefusal, fullyQualified } from "../../src/core/service-location.js";
 
 const dirs: string[] = [];
@@ -342,14 +343,21 @@ describe("a full path names one place from any folder and drive", () => {
   });
 });
 
-describe("the file the plugin creates (§9)", () => {
-  test("carries explanatory comments and the resolved absolute root, and round-trips", async () => {
-    const root = join(tmpdir(), "sample-shared", ".isc");
-    const text = renderConfigFile(root);
-    expect(text).toContain("// Absolute centralized ISC root");
-    expect(text).toContain(`"root": ${JSON.stringify(root)}`);
-    const cfg = await loadConfig(noop, await withFile(text));
-    expect(cfg.explicitRoot).toBe(root);
-    expect(cfg.values).toEqual(DEFAULT_VALUES);
+describe("where the default root is", () => {
+  test("isc in acf-opencode's state folder, the folder its service registration is in; an empty XDG_STATE_HOME is unset; a relative one, or a home folder that is not absolute, is refused", () => {
+    const abs = join(tmpdir(), "isc-xdg-state");
+    expect(defaultRoot({ XDG_STATE_HOME: abs })).toBe(join(abs, "opencode", "isc"));
+    expect(dirname(defaultRoot({ XDG_STATE_HOME: abs }))).toBe(dirname(declaredRegistration({ XDG_STATE_HOME: abs })));
+    expect(defaultRoot({ XDG_STATE_HOME: "" }, () => abs)).toBe(join(abs, ".local", "state", "opencode", "isc"));
+    expect(defaultRoot({}, () => abs)).toBe(join(abs, ".local", "state", "opencode", "isc"));
+    const drive = process.platform === "win32" ? [[{ XDG_STATE_HOME: "\\fixture-state" }, abs, `XDG_STATE_HOME must be ${FULL_PATH}, not '\\fixture-state'`],
+      [{}, "\\Users\\u", `the home folder is not ${FULL_PATH}`]] as const : [];
+    for (const [env, home, said] of [[{ XDG_STATE_HOME: "state" }, abs, `XDG_STATE_HOME must be ${FULL_PATH}, not 'state'`],
+      [{}, "", `the home folder is not ${FULL_PATH}`], [{}, "relative-home", `the home folder is not ${FULL_PATH}`], ...drive] as const) {
+      let err: unknown;
+      try { defaultRoot(env, () => home); } catch (e) { err = e; }
+      expect((err as IscError).code).toBe("VALIDATION");
+      expect((err as IscError).message).toContain(said);
+    }
   });
 });

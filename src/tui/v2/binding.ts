@@ -87,9 +87,11 @@ export function configOf(home: Bound | null, base: Pick<RunConfig, "bun" | "iscC
   const s = home.settings
   return {
     ...base, iscConfigHome: home.configHome,
-    // The root only with the settings file it came from, which each ISC command checks again before it runs: a root
-    // without that proof (settings missing, unread, or not this service's) runs no ISC command.
+    // The root only with the settings it came from, which each ISC command checks again before it runs: the file read,
+    // or no file where the proved server's settings are. A root without that proof (settings unread, or missing where
+    // they may be elsewhere) runs no ISC command.
     ...(s.root && s.real && s.scope ? { iscRoot: s.root, iscSettings: { file: s.file, real: s.real, scope: s.scope } }
+      : s.root && s.absent ? { iscRoot: s.root, iscSettings: { file: s.file, absent: true as const } }
       : { iscRootMissing: s.root ? `ISC's settings in ${s.file} were not read for this binding, so no ISC command runs` : s.rootMissing ?? "ISC has no root" }),
     ...(client ? { interlinkV2: client.driver, ...(client.config ? { interlinkV2Config: client.config } : {}), ...(client.legacy ? { interlinkV2Legacy: true } : {}) } : {}),
   }

@@ -15,6 +15,9 @@
  * reports none; then the settings beside the registration's state folder are read (`<home>/config` beside
  * `<home>/state`), only when no link on the registration's path could put them in another home. Each ISC command the
  * console runs checks the settings file again first (settingsForChild).
+ *
+ * Root: the settings' `root`, else ISC's default root, `isc` in the service's own state folder, as its plugin uses:
+ * the state folder the server reports (`experimental.paths.state`), else the folder its registration is in.
  */
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
@@ -210,7 +213,7 @@ export const sameRegistration = (a: Pick<Registration, "file" | "pid" | "nativeI
 export type ClientSetting = { kind: "absent" } | { kind: "named"; driver: string; legacy: boolean } | { kind: "invalid"; reason: string } | { kind: "unknown"; reason: string }
 export type HomeSettings = {
   file: string
-  /** The ISC root, or why there is none (`ISC has no root in <file>`). */
+  /** The ISC root (the settings' `root`, else the default root in the service's state folder), or why there is none. */
   root: string | null; rootMissing: string | null
   /** `console.launcher` as written: validated where it is used (new-window.ts launcherOf). */
   launcher: unknown
@@ -221,16 +224,23 @@ export type HomeSettings = {
   real?: string; scope?: string
   /** Why the settings were not read (changed, unreadable, or not shown to be this service's). Absent when read or missing. */
   unread?: string
+  /** No settings file where the proved server's settings are: the defaults apply, and each ISC command checks again that there is still none. */
+  absent?: true
 }
 export const settingsFile = (home: string) => join(home, "config", "opencode", "isc.jsonc")
 
 /**
  * Where the settings are read: the file, the folder a link there must stay inside, the `XDG_CONFIG_HOME` ISC's command
- * line is given, and what to say when the file does not exist; or why no settings can be shown to be this service's.
+ * line is given, the root when the settings name none, and what to say when the file does not exist (null: no file
+ * there is no settings, so the defaults apply); or why no settings can be shown to be this service's.
  */
-export type SettingsLocation = { file: string; scope: string; configHome: string; missing: string }
-/** The settings beside the registration's state folder, for an acf-opencode that does not report its config folder. */
-export const siblingSettings = (home: string): SettingsLocation => ({ file: settingsFile(home), scope: home, configHome: join(home, "config"),
+export type SettingsLocation = { file: string; scope: string; configHome: string; root: string; missing: string | null }
+/**
+ * The settings beside the registration's state folder, for an acf-opencode that does not report its config folder.
+ * A missing file there shows no jobs: such a home's settings, and the root they choose, may be elsewhere.
+ */
+export const siblingSettings = (home: string, stateFolder = join(home, "state", "opencode")): SettingsLocation => ({ file: settingsFile(home), scope: home, configHome: join(home, "config"),
+  root: join(stateFolder, "isc"),
   missing: `no ISC settings at ${settingsFile(home)}, the config folder beside this service's state folder; a home whose config and state are not side by side shows no jobs with this acf-opencode` })
 
 // The exact name ISC's command line appends (src/core/config.ts): where a folder tells case apart, another spelling is another file.
@@ -255,11 +265,13 @@ export function settingsLocation(registration: Pick<Registration, "file" | "home
     // ISC's command line finds its settings as <XDG_CONFIG_HOME>/opencode/isc.jsonc, so another folder name could not be given to it.
     if (!named(config, "opencode")) return { refused: `this service reports its config folder as ${config}, which is not an opencode folder, so ISC's command line could not be given it` }
     const folder = resolve(config), file = join(folder, "isc.jsonc"), configHome = dirname(folder)
-    return { file, scope: sharedHome(folder, paths!.state, registration, files) ?? configHome, configHome, missing: `no ISC settings at ${file}, in the config folder this service reports` }
+    // The plugin's default root is in the service's own state folder: the one reported, else the one its registration is in.
+    const state = typeof paths!.state === "string" && fullyQualified(paths!.state) ? resolve(paths!.state) : dirname(registration.file)
+    return { file, scope: sharedHome(folder, paths!.state, registration, files) ?? configHome, configHome, root: join(state, "isc"), missing: null }
   }
   const linked = regularFile(registration.file, files)
   if (linked) return { refused: `${linked}, and this acf-opencode does not report where its service's settings are, so the settings beside it cannot be shown to be this service's` }
-  return siblingSettings(registration.home)
+  return siblingSettings(registration.home, dirname(registration.file))
 }
 
 /**
@@ -278,8 +290,11 @@ function sharedHome(config: string, state: unknown, registration: Pick<Registrat
 /** Settings that were not read, with the reason: no root, and a client selection that is unknown, never absent. */
 export const unreadSettings = (file: string, reason: string): HomeSettings => ({ file, root: null, rootMissing: reason, launcher: undefined, client: { kind: "unknown", reason }, problems: [], unread: reason })
 
-/** The settings an ISC command is given: the file the window read, its real path then, and the folder it had to be inside. */
-export type ProvedSettings = { file: string; real: string; scope: string }
+/**
+ * The settings an ISC command is given: the file the window read, its real path then, and the folder it had to be
+ * inside; or, where the proved server's settings are, the file that was not there.
+ */
+export type ProvedSettings = { file: string; real: string; scope: string } | { file: string; absent: true }
 /**
  * Checks the window's settings again just before an ISC command runs, and gives the `XDG_CONFIG_HOME` it reads them
  * through. The command opens `<XDG_CONFIG_HOME>/opencode/isc.jsonc` itself, so the file must still lead, inside its
@@ -287,11 +302,15 @@ export type ProvedSettings = { file: string; real: string; scope: string }
  * refuses until the console reads its settings again. The command is given the real file's own folder only when
  * `<that folder>/opencode/isc.jsonc`, spelled exactly as the command opens it, is a regular file resolving to that same
  * real file, so no link on the way is followed again; otherwise it is given the name the window checked, followed
- * through the link just checked. A change between this check and the command's own read is not detected.
+ * through the link just checked. Settings that were not there must still not be there: a file that has appeared since
+ * is read only once the window binds again, through the same checks. A change between this check and the command's
+ * own read is not detected.
  */
 export function settingsForChild(proved: ProvedSettings, files: Files): { configHome: string } | { refused: string } {
   const configHome = dirname(dirname(proved.file))
   if (!named(proved.file, "isc.jsonc") || !named(dirname(proved.file), "opencode")) return { refused: `ISC's command line cannot be given ${proved.file}` }
+  if ("absent" in proved) return files.kind(proved.file) === null ? { configHome }
+    : { refused: `ISC settings appeared at ${proved.file} after this window found none; the console reads them when this window next binds` }
   const now = settingsTarget(proved.file, proved.scope, files)
   if ("refused" in now) return { refused: `ISC's settings are not read: ${now.refused}` }
   if (!sameReal(now.real, proved.real)) return { refused: `${proved.file} now leads to another file than the one this window read; the console reads its settings again when this window next binds` }
@@ -302,10 +321,10 @@ export function settingsForChild(proved: ProvedSettings, files: Files): { config
 /** The home's `isc.jsonc`: `root` and the optional `console` key. The window part never writes it. */
 export function readHomeSettings(home: string, files: Files, where: SettingsLocation = siblingSettings(home)): HomeSettings {
   const file = where.file
-  const out: HomeSettings = { file, root: null, rootMissing: `ISC has no root in ${file}`, launcher: undefined, client: { kind: "absent" }, problems: [] }
-  // No settings file: nothing is selected.
-  if (files.kind(file) === null) return { ...out, rootMissing: where.missing }
-  const unread = (reason: string) => { out.rootMissing = reason; out.client = { kind: "unknown", reason }; out.unread = reason; return out }
+  const out: HomeSettings = { file, root: where.root, rootMissing: null, launcher: undefined, client: { kind: "absent" }, problems: [] }
+  // No settings file: nothing is selected, and the default root applies where the proved server's settings are.
+  if (files.kind(file) === null) return where.missing === null ? { ...out, absent: true } : { ...out, root: null, rootMissing: where.missing }
+  const unread = (reason: string) => { out.root = null; out.rootMissing = reason; out.client = { kind: "unknown", reason }; out.unread = reason; return out }
   const target = settingsTarget(file, where.scope, files)
   if ("refused" in target) return unread(`ISC's settings are not read: ${target.refused}`)
   const text = files.read(target.real)
@@ -316,8 +335,8 @@ export function readHomeSettings(home: string, files: Files, where: SettingsLoca
   out.real = target.real; out.scope = where.scope
   const s = v as Record<string, unknown>
   if ("root" in s) {
-    if (typeof s.root === "string" && s.root && fullyQualified(s.root)) { out.root = resolve(s.root); out.rootMissing = null }
-    else out.rootMissing = typeof s.root === "string" && s.root ? fullPathRefusal(`ISC's root in ${file}`, s.root) : `ISC's root in ${file} is not ${FULL_PATH}`
+    if (typeof s.root === "string" && s.root && fullyQualified(s.root)) out.root = resolve(s.root)
+    else { out.root = null; out.rootMissing = typeof s.root === "string" && s.root ? fullPathRefusal(`ISC's root in ${file}`, s.root) : `ISC's root in ${file} is not ${FULL_PATH}` }
   }
   const c = s.console
   if (c === undefined) return out

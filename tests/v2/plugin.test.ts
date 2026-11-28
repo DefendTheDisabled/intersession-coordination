@@ -436,6 +436,34 @@ test("T-8 every shell gets ISC_ROOT and an absolute existing ISC_CLI, never fabr
   }
 });
 
+test("with no root configured, the plugin uses isc in the service's state folder and writes no settings, wherever its session works; a relative XDG_STATE_HOME disables it instead", async () => {
+  const previousState = process.env.XDG_STATE_HOME;
+  try {
+    const state = join(scratch, "state"), settings = join(xdg, "opencode", "isc.jsonc");
+    process.env.XDG_STATE_HOME = state;
+    for (const withFile of [false, true]) {
+      await rm(settings, { force: true });
+      if (withFile) await writeFile(settings, JSON.stringify({ archive: { enabled: false } }));
+      // A session folder outside any Git repository chooses nothing.
+      const host = await activate(new FakeHost(join(scratch, "not-a-repository")));
+      const event = { env: {} as Record<string, string | undefined> };
+      await host.shellHook!(event);
+      expect(event.env.ISC_ROOT).toBe(join(state, "opencode", "isc"));
+      expect(await Bun.file(settings).exists()).toBe(withFile);
+    }
+    // Relative: refused, so no notices, archive pass or shell exports, never a root that follows the service's folder.
+    await rm(settings, { force: true });
+    for (const bad of ["relative-state", ...(process.platform === "win32" ? ["\\fixture-state"] : [])]) {
+      process.env.XDG_STATE_HOME = bad;
+      const off = await activate();
+      expect(off.shellHook).toBeUndefined();
+      expect(await Bun.file(settings).exists()).toBe(false);
+    }
+  } finally {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previousState;
+  }
+});
+
 test("T-8 inherited v1 identity is removed without changing the v2 session or unrelated variables", async () => {
   await makeJob();
   const host = await activate();

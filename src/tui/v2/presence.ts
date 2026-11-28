@@ -1,6 +1,6 @@
 /** The public native client and enabled strips are the only session sources. No fabricated handles. */
 import { createEffect, createSignal, onCleanup, onMount } from "solid-js"
-import { ownedClientRefusal, realFiles } from "../core/binding.ts"
+import { ownedClientRefusal, realFiles, type HomeSettings } from "../core/binding.ts"
 import { Coalesce } from "../core/flight.ts"
 import { ancestry, readNative, sessionGone, type NativeRead, type NativeReader, type TabStrip } from "../core/session-v2.ts"
 import { selectedService, sameBinding, serviceKey, type SelectedService } from "../core/service-v2.ts"
@@ -85,10 +85,12 @@ export async function rebind(c: Console, signal?: AbortSignal, options: { refres
   // The root last bound (c.activation) outlives a refused bind: a transient refusal neither drops the old root's
   // pages and drafts nor lets the same registration come back with a root edited in the meantime.
   const act = c.activation, sameRegistration = !!act && !("refused" in next) && act.key === next.key
-  // The same registration without settings read this time (missing, unreadable, or not shown to be this service's):
-  // the published binding has no root, so no ISC command runs without that proof.
-  const withheld = sameRegistration && !("refused" in next) && !next.settings.real
-  const previous = c.home(), recovering = !!previous && ("refused" in previous || !previous.settings.real)
+  // The same registration without settings proved this time (unreadable, not shown to be this service's, or missing
+  // where they may be elsewhere): the published binding has no root, so no ISC command runs without that proof. No
+  // file where the proved server's settings are is a proof: the defaults apply.
+  const proved = (s: HomeSettings) => !!s.real || !!s.absent
+  const withheld = sameRegistration && !("refused" in next) && !proved(next.settings)
+  const previous = c.home(), recovering = !!previous && ("refused" in previous || !proved(previous.settings))
   const published: Bound = "refused" in next ? { ...next, rev: seq }
     : { ...next, rev: seq, ...(sameRegistration && !withheld ? { settings: { ...next.settings, root: act!.root, rootMissing: act!.rootMissing } } : {}) }
   c.setStopGate(null); c.setBinding(null); c.setService({ kind: "unknown", reason: "not read" }); c.setServiceOutcome(null)

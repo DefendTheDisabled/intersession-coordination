@@ -57,7 +57,7 @@ export async function setup(ctx: Context): Promise<(() => Promise<void>) | void>
     });
   } catch (err) { log(`isc: skill registration failed: ${(err as Error).message}`); }
 
-  const cfg = await resolveConfig(ctx.location.directory, log);
+  const cfg = await resolveConfig(log);
   if (!cfg) return;
   if (cfg.archive.enabled) await initializationArchivePass(cfg, log);
 

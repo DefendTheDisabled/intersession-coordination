@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -26,14 +26,16 @@ interface Run { code: number; stdout: string; stderr: string }
 let root: string;
 let xdg: string;
 let cwd: string;
+let state: string;
 
-/** Run the CLI with a scrubbed environment and an isolated config home. */
+/** Run the CLI with a scrubbed environment and an isolated config and state home, so no default root is the user's. */
 function isc(args: string[], extraEnv: Record<string, string> = {}, cli = CLI): Promise<Run> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "",
     SystemRoot: process.env.SystemRoot ?? "",
     TEMP: process.env.TEMP ?? "",
     XDG_CONFIG_HOME: xdg,
+    XDG_STATE_HOME: state,
     ...extraEnv,
   };
   return new Promise((resolve, reject) => {
@@ -58,9 +60,10 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "isc-cli-root-"));
   xdg = await mkdtemp(join(tmpdir(), "isc-cli-xdg-"));
   cwd = await mkdtemp(join(tmpdir(), "isc-cli-cwd-")); // deliberately NOT a Git repository
+  state = await mkdtemp(join(tmpdir(), "isc-cli-state-"));
 });
 afterEach(async () => {
-  for (const d of [root, xdg, cwd]) await rm(d, { recursive: true, force: true });
+  for (const d of [root, xdg, cwd, state]) await rm(d, { recursive: true, force: true });
 });
 
 const R = (...args: string[]): string[] => ["--root", root, ...args];
@@ -478,10 +481,32 @@ describe("exit-code mapping sweep (§6.5)", () => {
     expect(obj.error.message.length).toBeGreaterThan(0);
   });
 
-  test("root resolution outside a Git repository with no --root is NOT_FOUND, never a silent substitution", async () => {
-    const r = await isc(["status"]);
-    expectFailure(r, 3);
-    expect(r.stderr).toContain("Git repository");
+  test("with no root chosen, the root is isc in acf-opencode's state folder, wherever the command runs: outside Git a full address works there, and a bare job ID refuses, naming the full address", async () => {
+    const isc_root = join(state, "opencode", "isc");
+    const status = await isc(["status", "--json"]);
+    expect(status.code).toBe(0);
+    expect(JSON.parse(status.stdout).root).toBe(isc_root);
+    expect((await isc(["init", "--job", "demo/j", "--uuid", A, "--title", "T"])).code).toBe(0);
+    expect((await stat(join(isc_root, "demo", "j", "events.jsonl"))).isFile()).toBe(true);
+    const bare = expectFailure(await isc(["init", "--job", "j2", "--uuid", A, "--title", "T"]), 3);
+    expect(bare.stderr).toContain("give the job's full address, <project>/<job>");
+    // Nothing was written beside the command's own folder.
+    expect(await readdir(cwd)).toEqual([]);
+  });
+
+  test("an empty XDG_STATE_HOME is unset, so the home's .local/state; a relative one is refused, not resolved against the command's folder", async () => {
+    const home = await mkdtemp(join(tmpdir(), "isc-cli-home-"));
+    try {
+      const empty = await isc(["status", "--json"], { XDG_STATE_HOME: "", HOME: home, USERPROFILE: home });
+      expect(empty.code).toBe(0);
+      expect(JSON.parse(empty.stdout).root).toBe(join(home, ".local", "state", "opencode", "isc"));
+    } finally { await rm(home, { recursive: true, force: true }); }
+    const driveless = process.platform === "win32" ? ["\\fixture-state", "/fixture-state", "C:fixture-state"] : [];
+    for (const relative of ["state", "./state", join("..", "state"), ...driveless]) {
+      const r = expectFailure(await isc(["init", "--job", "demo/j", "--uuid", A, "--title", "T"], { XDG_STATE_HOME: relative }), 5);
+      expect(r.stderr).toContain(`XDG_STATE_HOME must be ${process.platform === "win32" ? "a full path with its drive or share" : "an absolute path"}, not '${relative}'`);
+    }
+    expect(await readdir(cwd)).toEqual([]);
   });
 });
 

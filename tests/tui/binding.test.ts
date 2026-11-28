@@ -155,9 +155,9 @@ describe("the registration that names this window's server", () => {
 describe("the home's ISC settings", () => {
   const home = "/h", f = join(home, "config", "opencode", "isc.jsonc"), drv = resolve("/i/oc-interlink-v2.ts")
   const read = (value: object) => readHomeSettings(home, fake({ [f]: JSON.stringify({ root: resolve("/isc"), ...value }) }))
-  test("missing file or no root: no root, with the file named; a relative root is refused", () => {
+  test("missing file beside the state folder: no root, with the file named; no root key: the default root in the state folder; a relative root is refused", () => {
     expect(readHomeSettings(home, fake({ "/h/state/x": "" }))).toMatchObject({ root: null, rootMissing: `no ISC settings at ${f}, the config folder beside this service's state folder; a home whose config and state are not side by side shows no jobs with this acf-opencode`, client: { kind: "absent" }, problems: [] })
-    expect(readHomeSettings(home, fake({ [f]: "{ // no root\n}" }))).toMatchObject({ root: null, rootMissing: `ISC has no root in ${f}` })
+    expect(readHomeSettings(home, fake({ [f]: "{ // no root\n}" }))).toMatchObject({ root: join(home, "state", "opencode", "isc"), rootMissing: null })
     expect(readHomeSettings(home, fake({ [f]: '{ "root": "rel" }' })).rootMissing).toBe(fullPathRefusal(`ISC's root in ${f}`, "rel"))
     expect(readHomeSettings(home, fake({ [f]: "{" })).rootMissing).toBe(`ISC's settings in ${f} are unreadable`)
     // A byte-order mark before the settings (Notepad's UTF-8) is read like ISC itself reads it; malformed text after one is still unreadable.
@@ -261,6 +261,33 @@ describe("the home's ISC settings", () => {
     expect((settingsForChild({ file: F, real: F, scope: H }, fake({ [F]: own, "/o/isc.jsonc": own }, { moved: { [F]: "/o/isc.jsonc" } })) as { refused: string }).refused).toContain("is not inside the home")
     expect(settingsForChild({ file: join(H, "config", "other", "isc.jsonc"), real: F, scope: H }, fake({ [F]: own }))).toEqual({ refused: `ISC's command line cannot be given ${join(H, "config", "other", "isc.jsonc")}` })
   })
+  test("with no root in the settings, the root is isc in the service's own state folder: the one the server reports, else the registration's; no settings file where the server reports them is the defaults, while a missing file beside the state folder still shows no jobs", () => {
+    const H = resolve("/dr"), regFile = join(H, "state", "opencode", "service-local.json"), registration = { file: regFile, home: H }
+    const config = join(H, "config", "opencode"), state = join(H, "state", "opencode"), F = join(config, "isc.jsonc"), reported = { config, state }
+    const at = (files: Files, report: unknown) => { const where = settingsLocation(registration, report, files); if ("refused" in where) throw new Error(where.refused); return readHomeSettings(H, files, where) }
+    // No file where the proved server's settings are: the defaults, with the default root, as a proof each command checks again.
+    expect(at(fake({ [regFile]: "{}" }), reported)).toMatchObject({ file: F, root: join(state, "isc"), rootMissing: null, absent: true, client: { kind: "absent" } })
+    // A file without root: the same root, read as a file.
+    expect(at(fake({ [regFile]: "{}", [F]: "{}" }), reported)).toMatchObject({ root: join(state, "isc"), real: F })
+    expect(at(fake({ [regFile]: "{}", [F]: "{}" }), reported).absent).toBeUndefined()
+    // A root the settings name wins; a state folder reported elsewhere is the one used.
+    expect(at(fake({ [regFile]: "{}", [F]: JSON.stringify({ root: resolve("/chosen") }) }), reported).root).toBe(resolve("/chosen"))
+    expect(at(fake({ [regFile]: "{}" }), { config, state: resolve("/elsewhere/opencode") }).root).toBe(join(resolve("/elsewhere/opencode"), "isc"))
+    // A report with no usable state folder: the folder the matched registration is in, never a relative one resolved here.
+    for (const bad of [undefined, "relative/opencode", 7]) expect(at(fake({ [regFile]: "{}" }), { config, state: bad }).root).toBe(join(dirname(regFile), "isc"))
+    // Without the report: settings beside the state folder with no root take the registration's folder; a missing file there is no proof.
+    expect(at(fake({ [regFile]: "{}", [F]: "{}" }), undefined).root).toBe(join(state, "isc"))
+    const beside = at(fake({ [regFile]: "{}" }), undefined)
+    expect(beside).toMatchObject({ root: null }); expect(beside.rootMissing).toStartWith(`no ISC settings at ${F}`); expect(beside.absent).toBeUndefined()
+  })
+  test("settings that were not there: each ISC command runs while there is still no file, and refuses once one has appeared, a link that leads nowhere included", () => {
+    const H = resolve("/da"), F = join(H, "config", "opencode", "isc.jsonc")
+    expect(settingsForChild({ file: F, absent: true }, fake({}))).toEqual({ configHome: join(H, "config") })
+    const appeared = `ISC settings appeared at ${F} after this window found none; the console reads them when this window next binds`
+    expect(settingsForChild({ file: F, absent: true }, fake({ [F]: "{}" }))).toEqual({ refused: appeared })
+    expect(settingsForChild({ file: F, absent: true }, fake({}, { other: [F] }))).toEqual({ refused: appeared })
+    expect(settingsForChild({ file: join(H, "config", "other", "isc.jsonc"), absent: true }, fake({}))).toEqual({ refused: `ISC's command line cannot be given ${join(H, "config", "other", "isc.jsonc")}` })
+  })
   test("identity and containment compare real paths exactly: names differing only in case are two folders; a path given in another spelling resolves to the one on disk and is inside", () => {
     // Containment, by whole components and exact names (path.relative would ignore case on Windows).
     expect(within(resolve("/x/home/f"), resolve("/x/home"))).toBe(true)
@@ -268,10 +295,10 @@ describe("the home's ISC settings", () => {
     // The scope given in another spelling of a folder that ignores case: its real path is the one on disk, and the settings inside it are read.
     const F = resolve("/x/home/config/opencode/isc.jsonc"), onDisk = resolve("/x/Home/config/opencode/isc.jsonc"), own = JSON.stringify({ root: resolve("/isc") })
     const folding: Files = { kind: (p) => resolve(p) === F || resolve(p) === onDisk ? "file" : null, link: () => false, real: (p) => resolve(p).replace(resolve("/x/home"), resolve("/x/Home")), read: (p) => resolve(p) === onDisk ? own : null }
-    expect(readHomeSettings(resolve("/x/home"), folding, { file: F, scope: resolve("/x/home"), configHome: dirname(dirname(F)), missing: "none" }).root).toBe(resolve("/isc"))
+    expect(readHomeSettings(resolve("/x/home"), folding, { file: F, scope: resolve("/x/home"), configHome: dirname(dirname(F)), root: resolve("/default"), missing: "none" }).root).toBe(resolve("/isc"))
     // A link out to a sibling folder whose name differs only in case: outside the home.
     const sibling = resolve("/x/HOME/isc.jsonc"), apart = fake({ [F]: own, [sibling]: own }, { moved: { [F]: sibling } })
-    expect(readHomeSettings(resolve("/x/home"), apart, { file: F, scope: resolve("/x/home"), configHome: dirname(dirname(F)), missing: "none" }).rootMissing).toContain("is not inside the home")
+    expect(readHomeSettings(resolve("/x/home"), apart, { file: F, scope: resolve("/x/home"), configHome: dirname(dirname(F)), root: resolve("/default"), missing: "none" }).rootMissing).toContain("is not inside the home")
   })
   test("without the server's folder report, the settings beside the registration are read only when no folder on its path is a link: another spelling of a folder that ignores case is none; a link to a folder whose name differs only in case is one", () => {
     const own = JSON.stringify({ root: resolve("/isc") }), alias = { file: resolve("/x/home/state/opencode/service-local.json"), home: resolve("/x/home") }
