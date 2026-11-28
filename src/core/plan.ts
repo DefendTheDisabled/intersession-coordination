@@ -118,8 +118,15 @@ export async function replaceSpan(target: string, block: string, spanEnd: number
   const dir = dirname(target);
   const tmp = join(dir, `.${basename(target)}.isc-tmp-${process.pid}-${randomBytes(5).toString("hex")}`);
 
-  // The replacement keeps the target's own mode: a new file would otherwise take the umask's, widening a private plan.
-  const mode = (await stat(target).then((s) => s.mode & 0o7777, () => FILE_MODE));
+  // The replacement keeps the target's permission bits: a new file would otherwise take the umask's,
+  // widening a private plan. Without them nothing is written: a guessed mode could widen the plan, and a
+  // plan removed meanwhile would be created again.
+  let mode: number;
+  try {
+    mode = (await stat(target)).mode & 0o777;
+  } catch (err) {
+    throw fail("INTERNAL", `could not read the mode of ${target}, so a replacement could not keep it; nothing was changed: ${(err as Error).message}`);
+  }
   let fh;
   try {
     fh = await open(tmp, "wx", FILE_MODE);
@@ -127,13 +134,14 @@ export async function replaceSpan(target: string, block: string, spanEnd: number
     throw fail("INTERNAL", `could not create front-matter temporary ${tmp}: ${(err as Error).message}`);
   }
   try {
-    if (POSIX) await fh.chmod(mode);
     let off = 0;
     while (off < bytes.length) {
       const { bytesWritten } = await fh.write(bytes, off, bytes.length - off);
       if (bytesWritten <= 0) throw new Error("write made no progress");
       off += bytesWritten;
     }
+    // The temporary stays private while it is written; the target's own bits apply once it is complete.
+    if (POSIX) await fh.chmod(mode);
     await fh.sync();
     await fh.close();
   } catch (err) {

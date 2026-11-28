@@ -120,6 +120,24 @@ describe("crash-safe transitions (§5.3, AC34)", () => {
     expect(final).not.toContain("\n\n---\n");
   });
 
+  test("a plan removed before its replacement is not created again: nothing is written, and the error says why", async () => {
+    const d = await newDir();
+    const kept = join(d, "plan.md");
+    await writeFile(kept, "", "utf8");
+    await replaceSpan(kept, renderAvailable(TS), 0, Buffer.alloc(0));
+    expect(await readFile(kept, "utf8")).toBe(renderAvailable(TS));
+
+    const gone = join(d, "other.md");
+    await writeFile(gone, "", "utf8");
+    const prior = await readFile(gone);
+    const { unlink, readdir } = await import("node:fs/promises");
+    await unlink(gone);
+    const e = await replaceSpan(gone, renderAvailable(TS), 0, prior).then(() => null, (err: unknown) => err as Error);
+    expect(e?.message).toContain("could not read the mode of");
+    expect(e?.message).toContain("nothing was changed");
+    expect((await readdir(d)).sort()).toEqual(["plan.md"]);
+  });
+
   test("no ISC temporary survives a successful transition", async () => {
     const d = await newDir();
     const f = join(d, "plan.md");

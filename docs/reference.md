@@ -104,9 +104,10 @@ unset.
 A root is for one user and that user's sessions; ISC is not a way for several accounts to share
 jobs, and groups and `--to` decide who is notified, not who can read. On Linux and other POSIX
 systems, the folders ISC creates (a new root and namespace folder, each job, `_archive`, a
-restore's staging folder) are 0700 and its files (the job's files, its lock, archives and a
-`view --out` export) are 0600, whatever the umask; a plan it replaces keeps the mode it had. An
-existing folder, such as a root made beforehand, keeps its own mode, and a job made by an earlier
+restore's staging folder) are created 0700 and its files (the job's files, its lock, archives and
+a `view --out` export) 0600: a common umask such as 022 does not widen them, and a stricter one can
+narrow them further. A plan ISC replaces keeps the permission bits it had; if they cannot be read,
+the plan is left as it was and the command fails. An existing folder, such as a root made beforehand, keeps its own mode, and a job made by an earlier
 release keeps its folder's. On Windows these modes do not apply: a job can be read by whoever can
 read its root's folder, so keep the root in a folder only the user can open, as the user's own
 profile is by default.

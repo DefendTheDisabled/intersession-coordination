@@ -1,6 +1,7 @@
 /**
  * What ISC creates on Linux and other POSIX systems is private to the user whatever the
- * umask: folders 0700 and files 0600, and a replaced plan keeps the target's own mode.
+ * common umask: folders 0700 and files 0600, and a replaced plan keeps the target's own
+ * permission bits.
  * Windows ignores these modes, so these run elsewhere only.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
