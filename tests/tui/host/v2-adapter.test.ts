@@ -197,11 +197,11 @@ hostTest("v2 discovery family: setup state never registers keys without host pro
     underHost = true; const render = root(() => slots.find((s) => s.append === "app").render())
     expect(a.layers.length).toBe(1)
     const layer = a.layers[0](); expect(layer.mode).toBe("global"); expect(layer.commands[0]).toMatchObject({ id: "acf.console.jobs", palette: true, slash: { name: "jobs" } })
-    expect(layer.commands[1]).toMatchObject({ id: "acf.console.open", palette: true, bind: "<leader>f" }) // a default key
+    expect(layer.commands[1]).toMatchObject({ id: "acf.console.open", palette: true, bind: "<leader>d" }) // a default key
     render.dispose(); dispose()
   }
   check(code)
-  expect(() => check(mutant(code, ', bind: "<leader>f"', ""))).toThrow(/toMatchObject|expect\(/)
+  expect(() => check(mutant(code, ', bind: "<leader>d"', ""))).toThrow(/toMatchObject|expect\(/)
   expect(() => check(mutant(code, "const c = createConsole(api)", "const c = createConsole(api); api.keymap.layer(() => ({commands:[]}))"))).toThrow()
   expect(() => check(mutant(code, 'mode: "global"', 'mode: "base"'))).toThrow()
 })
@@ -209,14 +209,18 @@ hostTest("v2 discovery family: setup state never registers keys without host pro
 hostTest("v2 Open sessions key: the command's own bind is none of the host's default keys; the comparison finds a default put in its place", () => {
   // The TUI rejects keybind settings for names it does not define (config/keybind.ts parse), so the command carries the key.
   const bind = /id: "acf\.console\.open"[^}]*bind: "([^"]+)"/.exec(source("tui.tsx"))?.[1]
-  expect(bind).toBe("<leader>f")
+  expect(bind).toBe("<leader>d") // <leader>f until 1.0.1: OpenCode v2.4.3 made it Find in session's default
   const defaults = readFileSync(hostPath("packages/tui/src/config/keybind.ts"), "utf8")
-  const keys = [...defaults.matchAll(/keybind\(\s*"([^"]*)"/g)].flatMap((m) => m[1].split(","))
+  // Each default is a comma-separated list; OpenTUI trims its entries, so "ctrl+z, <leader>d" binds <leader>d too.
+  const read = (text: string) => [...text.matchAll(/keybind\(\s*"([^"]*)"/g)].flatMap((m) => m[1].split(",").map((k) => k.trim()))
+  const keys = read(defaults)
   expect(keys.length).toBeGreaterThan(150); expect(keys).toContain("<leader>s"); expect(keys).toContain("<leader>y") // the reader finds the leader keys it must compare
   expect(keys).not.toContain(bind)
-  // A confusable control: the same reader and comparison, with a host default in the command's place, finds the collision.
+  // Confusable controls: the same reader and comparison, with a host default in the command's place, finds the collision,
+  // also where the key follows another in a spaced list.
   const collides = (key: string) => keys.includes(key)
   expect(collides("<leader>s")).toBe(true); expect(collides(bind!)).toBe(false)
+  expect(read(`"x": keybind("ctrl+z, ${bind}", "X"),`)).toContain(bind!)
 })
 
 hostTest("v2 reconciled-route family: unchanged data identity remounts job AND archive readers, and a new ISC root remounts them too; four mutations per wrapper killed", () => {

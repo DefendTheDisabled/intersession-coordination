@@ -74,8 +74,9 @@ export default Plugin.define({
         api.keymap.layer(() => ({ mode: "global", commands: [
           { id: "acf.console.jobs", title: "Jobs", group: "ISC", slash: { name: "jobs" }, palette: true, run: () => showJobs(c) },
           // The TUI accepts no keybind setting for a plugin command, so the command carries its own default key.
-          // <leader>f is free of OpenCode's defaults (config/keybind.ts); the host-coupled tests recheck them.
-          { id: "acf.console.open", title: "Open sessions", group: "ISC", palette: true, bind: "<leader>f", run: () => openSessionsPage(c) },
+          // <leader>d is free of OpenCode's defaults (config/keybind.ts); the host-coupled key guard rechecks that
+          // against each host it runs with.
+          { id: "acf.console.open", title: "Open sessions", group: "ISC", palette: true, bind: "<leader>d", run: () => openSessionsPage(c) },
         ] }))
         return <CursorMenuHost c={c} />
       } })

@@ -415,7 +415,9 @@ sessions are coordinating, inside the window the user already works in:
   requests a wake for it. Either request is routed as [Addressing and waking](#addressing-and-waking)
   describes.
 - **Open sessions**: the sessions of this window's service, open in a tab or saved layout or
-  running, with their subagents. A session's menu offers the actions that apply to it:
+  running, with their subagents. Open it with `ctrl+x d` (`<leader>d`: acf-opencode's leader key,
+  then `d`), from the command palette or with the sidebar's link. A session's menu offers the
+  actions that apply to it:
   - Open, Go to tab or Open in new tab: Open when the window has tabs turned off, Go to tab when
     the session's top-level session already has a tab, and Open in new tab otherwise.
   - Open in new window, on Windows with a valid `console.launcher` setting that can open that
