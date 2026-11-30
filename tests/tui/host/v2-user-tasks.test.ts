@@ -6,7 +6,8 @@
  * qualification: a click in a real window, and the list it opens, belong to a walk. */
 import { expect } from "bun:test"
 import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { pathToFileURL } from "node:url"
 import ts from "typescript"
 import { HOST, hostPath, hostTest, solid, SRC } from "./host.ts"
 
@@ -63,9 +64,23 @@ hostTest("behaviour: acf-opencode's own command list and dispatcher under the ke
   const testing = await import(hostPath("packages/tui/node_modules/@opentui/keymap/src/testing/index.js"))
   const addons = await import(hostPath("packages/tui/node_modules/@opentui/keymap/src/addons/index.js"))
   // OpenTUI's Solid keymap module, run under the host's browser Solid (its own `solid-js` import would resolve to the server build here).
-  const solidKeymap = readFileSync(hostPath("packages/tui/node_modules/@opentui/keymap/src/solid/index.js"), "utf8")
-    .replace(/^import \{[^}]*\} from "solid-js";/m, "").replace(/^export \{[^}]*\};/m, "")
-  const { KeymapProvider, useKeymapSelector } = new Function(...Object.keys(solid), `${solidKeymap}; return { KeymapProvider, useKeymapSelector }`)(...Object.values(solid))
+  // From OpenTUI 0.9 it also imports helpers from a shared chunk: that chunk is loaded as a module, the same file the
+  // keymap's other modules load, so they share its state, and its names are passed in.
+  const keymapSolid = hostPath("packages/tui/node_modules/@opentui/keymap/src/solid/index.js")
+  let solidKeymap = readFileSync(keymapSolid, "utf8")
+  const shared: Record<string, unknown> = {}
+  for (const [line, names, from] of [...solidKeymap.matchAll(/^import \{([^}]*)\} from "(\.\.?\/[^"]+)";/gm)]) {
+    const chunk = await import(pathToFileURL(join(dirname(keymapSolid), from)).href)
+    for (const spec of names.split(",").map((s) => s.trim()).filter(Boolean)) {
+      const [name, local = name] = spec.split(/\s+as\s+/)
+      if (!(name in chunk) || local in shared || local in solid) throw new Error(`cannot pass ${spec} from ${from}`)
+      shared[local] = chunk[name]
+    }
+    solidKeymap = solidKeymap.replace(line, "")
+  }
+  solidKeymap = solidKeymap.replace(/^import \{[^}]*\} from "solid-js";/m, "").replace(/^export \{[^}]*\};/m, "")
+  if (/^import /m.test(solidKeymap)) throw new Error("OpenTUI's Solid keymap module has an import this probe does not pass in")
+  const { KeymapProvider, useKeymapSelector } = new Function(...Object.keys(shared), ...Object.keys(solid), `${solidKeymap}; return { KeymapProvider, useKeymapSelector }`)(...Object.values(shared), ...Object.values(solid))
   // acf-opencode's own command list and dispatcher, from its keymap context.
   const hostKeymap = readFileSync(hostPath("packages/tui/src/context/keymap.tsx"), "utf8")
   const { keymap, host, cleanup } = testing.createTestKeymap({ defaultKeys: true })
