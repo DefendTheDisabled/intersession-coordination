@@ -47,14 +47,14 @@ const SIDEBAR = between(source("tui.tsx"), "function Sidebar(", "export default 
 const CLICKED = between(source("shared.tsx"), "export const clicked", "export type Crumb")
 /** The sidebar slice, with the given predicate, rendered with inert JSX for an api whose keymap is given. */
 function sidebar(code: string, predicateCode: string, keymap: any, selection = "") {
-  const { USER_TASKS, userTasksOffered } = compile(predicateCode, ["USER_TASKS", "userTasksOffered"])
+  const { USER_TASKS, userTasksOffered, USER_ACTIVITY, userActivityOffered } = compile(predicateCode, ["USER_TASKS", "userTasksOffered", "USER_ACTIVITY", "userActivityOffered"])
   const { clicked } = compile(CLICKED, ["clicked"])
   const api = { keymap, renderer: { getSelection: () => selection ? { getSelectedText: () => selection } : null, clearSelection() {} } }
   const c = { api, goodJobs: () => undefined, jobs: () => undefined, home: () => null, refreshJobs: async () => {} }
   const { Sidebar } = compile(code, ["Sidebar"], { ...solid, h, Fragment, Show, For, onMount() {}, onCleanup() {}, onRootChange() {}, fire() {},
     colors: () => ({ text: "t", textMuted: "m", primary: "p" }), sidebarJobs: () => [], sidebarNote: () => null, sidebarTime: () => "", noRoot: () => null,
     claimRight: () => () => {}, onRightClick: () => () => {}, showCursorMenu() {}, openJob() {}, JobId: () => null, Lines: () => null,
-    clicked, showJobs() {}, openSessionsPage() {}, userTasksOffered, USER_TASKS })
+    clicked, showJobs() {}, openSessionsPage() {}, userTasksOffered, USER_TASKS, userActivityOffered, USER_ACTIVITY })
   const r = root(() => Sidebar({ c }))
   const rows = flat(r.out).filter((n) => n.type === "box" && n.props.flexDirection === "row" && n.props.paddingLeft === 2)
   return { tree: r.out, rows, link: flat(r.out).find((n) => n.type === "text" && text(n) === "User Tasks"), dispose: r.dispose }
@@ -166,16 +166,73 @@ hostTest("Sidebar: User Tasks on its own indented row, only when offered; a left
   }
   await check(SIDEBAR)
   const killed = async (run: () => Promise<void>) => { let failure: unknown; try { await run() } catch (e) { failure = e }; killedByAssertion(() => { if (failure) throw failure }) }
-  await killed(() => check(swapOnce(SIDEBAR, "<Show when={userTasks()}>", "<Show when={true}>"))) // always shown
+  await killed(() => check(swapOnce(swapOnce(SIDEBAR, "<Show when={userTasks() || userActivity()}>", "<Show when={true}>"), "<Show when={userTasks()}>", "<Show when={true}>"))) // always shown
   await killed(() => check(swapOnce(SIDEBAR, "api.keymap.dispatch(USER_TASKS)", `api.keymap.dispatch("session.list")`)))
   await killed(() => check(swapOnce(SIDEBAR, "clicked(api, () => api.keymap.dispatch(USER_TASKS))", "() => api.keymap.dispatch(USER_TASKS)")))
   // Back on the first row: it no longer fits the 42-column sidebar.
   await killed(() => check(swapOnce(swapOnce(SIDEBAR, `>Open sessions</text></box>`, `>Open sessions</text><Show when={userTasks()}><text fg={theme().textMuted}> · </text><text fg={theme().primary} onMouseUp={clicked(api, () => api.keymap.dispatch(USER_TASKS))}>User Tasks</text></Show></box>`),
-    `<Show when={userTasks()}><box flexDirection="row" paddingLeft={2}><text fg={theme().primary} onMouseUp={clicked(api, () => api.keymap.dispatch(USER_TASKS))}>User Tasks</text></box></Show>`, "")))
+    `<Show when={userTasks()}><text fg={theme().primary} onMouseUp={clicked(api, () => api.keymap.dispatch(USER_TASKS))}>User Tasks</text></Show>`, "")))
   await killed(() => check(SIDEBAR, swapOnce(PREDICATE, `!== "function") return false`, `!== "function") return true`)))
   await killed(() => check(SIDEBAR, swapOnce(PREDICATE, "if (!command) return false", "if (!command) return true")))
-  await killed(() => check(SIDEBAR, swapOnce(PREDICATE, "c.id === USER_TASKS", "c.id !== undefined")))
+  await killed(() => check(SIDEBAR, swapOnce(PREDICATE, "c.id === id", "c.id !== undefined")))
   await killed(() => check(SIDEBAR, swapOnce(PREDICATE, "command.enabled() === true : command.enabled !== false", "true : true")))
+})
+
+hostTest("Sidebar: User Activity beside User Tasks on that row, only when offered; a left click dispatches exactly session.user_activity; drawn at 42 columns; five mutations killed", async () => {
+  const core: any = await import(Bun.resolveSync("@opentui/core", hostPath("packages/tui")))
+  const { createTestRenderer }: any = await import(Bun.resolveSync("@opentui/core/testing", hostPath("packages/tui")))
+  const { SESSION_SIDEBAR_WIDTH } = compile(readFileSync(hostPath("packages/tui/src/ui/layout.ts"), "utf8").replace(/^export /gm, ""), ["SESSION_SIDEBAR_WIDTH"])
+  async function draw(tree: any) {
+    const setup = await createTestRenderer({ width: 60, height: 12 }), r = setup.renderer
+    const node = (n: any): any => {
+      if (n.type === "text") return new core.TextRenderable(r, { content: text(n) })
+      const box = new core.BoxRenderable(r, { flexDirection: n.props.flexDirection ?? "column", paddingLeft: n.props.paddingLeft ?? 0 })
+      for (const child of flat(n.props.children).filter((c) => (c.type === "box" || c.type === "text") && !flat(n.props.children).some((p) => p !== c && flat(p.props.children).includes(c)))) box.add(node(child))
+      return box
+    }
+    const frame = new core.BoxRenderable(r, { width: SESSION_SIDEBAR_WIDTH, height: 10, paddingTop: 1, paddingLeft: 2, paddingRight: 2, flexDirection: "column" })
+    const content = new core.BoxRenderable(r, { flexShrink: 0, paddingRight: 1, flexDirection: "column" })
+    content.add(node(tree)); frame.add(content); r.root.add(frame)
+    await setup.renderOnce()
+    const lines = setup.captureCharFrame().split("\n").map((l: string) => l.slice(0, SESSION_SIDEBAR_WIDTH).trimEnd())
+    r.destroy()
+    return lines
+  }
+  const TASKS = { id: "session.user_tasks", enabled: () => true }, ACTIVITY = { id: "session.user_activity" }
+  const check = async (code: string, predicateCode = PREDICATE) => {
+    const dispatched: string[] = []
+    const keymap = (list: any[]) => ({ dispatch: (id: string) => dispatched.push(id), commands: () => list })
+    const link = (s: any) => flat(s.tree).find((n: any) => n.type === "text" && text(n) === "User Activity")
+    const both = sidebar(code, predicateCode, keymap([{ id: "session.list" }, TASKS, ACTIVITY]))
+    expect(both.rows.map(text)).toEqual(["All jobs · Open sessions", "User Tasks · User Activity"])
+    expect((await draw(both.tree)).filter((l: string) => l.trim())).toEqual(["  ISC Jobs", "    All jobs · Open sessions", "    User Tasks · User Activity"])
+    link(both).props.onMouseUp({ button: 2 }); expect(dispatched).toEqual([]) // a right click is not a click
+    link(sidebar(code, predicateCode, keymap([TASKS, ACTIVITY]), "selected text")).props.onMouseUp({ button: 0 }); expect(dispatched).toEqual([]) // nor a selection
+    link(both).props.onMouseUp({ button: 0 }); expect(dispatched).toEqual(["session.user_activity"])
+    // Alone (for example, User Tasks not offered on this service): the row holds User Activity only, without a separator.
+    const alone = sidebar(code, predicateCode, keymap([ACTIVITY]))
+    expect(alone.rows.map(text)).toEqual(["All jobs · Open sessions", "User Activity"])
+    expect((await draw(alone.tree)).filter((l: string) => l.trim())).toEqual(["  ISC Jobs", "    All jobs · Open sessions", "    User Activity"])
+    // Not offered (Home, where the session view's commands are not reachable; disabled; absent): User Tasks alone, as before.
+    for (const list of [[TASKS], [TASKS, { ...ACTIVITY, enabled: false }], [TASKS, { ...ACTIVITY, enabled: () => false }]]) {
+      const hidden = sidebar(code, predicateCode, keymap(list))
+      expect(hidden.rows.map(text)).toEqual(["All jobs · Open sessions", "User Tasks"]); expect(link(hidden)).toBeUndefined()
+    }
+  }
+  await check(SIDEBAR)
+  const killed = async (run: () => Promise<void>) => { let failure: unknown; try { await run() } catch (e) { failure = e }; killedByAssertion(() => { if (failure) throw failure }) }
+  await killed(() => check(swapOnce(SIDEBAR, "<Show when={userActivity()}>", "<Show when={true}>"))) // always shown
+  await killed(() => check(swapOnce(SIDEBAR, "<Show when={userTasks() && userActivity()}>", "<Show when={true}>"))) // separator alone
+  await killed(() => check(swapOnce(SIDEBAR, "api.keymap.dispatch(USER_ACTIVITY)", "api.keymap.dispatch(USER_TASKS)")))
+  await killed(() => check(swapOnce(SIDEBAR, "clicked(api, () => api.keymap.dispatch(USER_ACTIVITY))", "() => api.keymap.dispatch(USER_ACTIVITY)")))
+  await killed(() => check(SIDEBAR, swapOnce(PREDICATE, `export const USER_ACTIVITY = "session.user_activity"`.replace("export ", ""), `const USER_ACTIVITY = "session.user_tasks"`)))
+})
+
+hostTest("host pins: User Activity's command ID, and that the session view registers it", () => {
+  // Narrow tripwires: the command lives with the session window's commands, so it is reachable only while a session is shown.
+  const tree = readFileSync(hostPath("packages/tui/src/routes/session/dialog-session-tree.tsx"), "utf8")
+  expect(tree).toContain('id: "session.user_activity"')
+  expect(readFileSync(hostPath("packages/tui/src/routes/session/index.tsx"), "utf8")).toContain("...sessionWindow.commands(),")
 })
 
 hostTest("host pins: the command ID and the plugin interface's wiring the link relies on", () => {

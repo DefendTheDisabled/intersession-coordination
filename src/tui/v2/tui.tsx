@@ -9,7 +9,7 @@ import { Plugin } from "@opencode/plugin/tui"
 import { createRoot, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { setClockSource } from "../core/model.ts"
 import { sidebarJobs, sidebarNote, sidebarTime } from "../core/present.ts"
-import { ID, USER_TASKS, clockSetting, ownStream, userTasksOffered, type SessionPage } from "./host.ts"
+import { ID, USER_ACTIVITY, USER_TASKS, clockSetting, ownStream, userActivityOffered, userTasksOffered, type SessionPage } from "./host.ts"
 import { CursorMenuHost, claimRight, onRightClick, showCursorMenu } from "./context-menu.tsx"
 import { JobRoute } from "./job.tsx"
 import { openJob, showJobs } from "./jobs.tsx"
@@ -26,8 +26,8 @@ function Sidebar(props: { c: Console }) {
   onRootChange(c, null, (e) => { if (e.file !== "plan") soon() })
   onCleanup(() => { life.abort(); if (pending) clearTimeout(pending) })
   const recent = createMemo(() => c.goodJobs() ? sidebarJobs(c.goodJobs()!.value.jobs) : [])
-  // acf-opencode's own User Tasks list: linked only while the window offers its command.
-  const userTasks = createMemo(() => userTasksOffered(api))
+  // acf-opencode's own User Tasks list and User Activity view: each linked only while the window offers its command.
+  const userTasks = createMemo(() => userTasksOffered(api)), userActivity = createMemo(() => userActivityOffered(api))
   return <box flexDirection="column">
     <text fg={theme().text}><b>ISC Jobs</b></text>
     <For each={recent()}>{(r) => <box flexDirection="row" paddingLeft={2} onMouseDown={claimRight(c)} onMouseUp={(e) => {
@@ -36,8 +36,12 @@ function Sidebar(props: { c: Console }) {
     }}><JobId api={api} id={r.id} /><text fg={theme().textMuted} flexShrink={0} wrapMode="none"> {sidebarTime(r)}</text></box>}</For>
     <Show when={sidebarNote(c.jobs(), c.goodJobs(), recent().length, c.home() ? noRoot(c) : null)}>{(l) => <box paddingLeft={2}><Lines api={api} lines={[l()]} /></box>}</Show>
     <box flexDirection="row" paddingLeft={2}><text fg={theme().primary} onMouseUp={clicked(api, () => showJobs(c))}>All jobs</text><text fg={theme().textMuted}> · </text><text fg={theme().primary} onMouseUp={clicked(api, () => openSessionsPage(c))}>Open sessions</text></box>
-    {/* Its own row: a third link on the row above does not fit the host's 42-column sidebar. */}
-    <Show when={userTasks()}><box flexDirection="row" paddingLeft={2}><text fg={theme().primary} onMouseUp={clicked(api, () => api.keymap.dispatch(USER_TASKS))}>User Tasks</text></box></Show>
+    {/* Their own row: a third link on the row above does not fit the host's 42-column sidebar; these two do on theirs. */}
+    <Show when={userTasks() || userActivity()}><box flexDirection="row" paddingLeft={2}>
+      <Show when={userTasks()}><text fg={theme().primary} onMouseUp={clicked(api, () => api.keymap.dispatch(USER_TASKS))}>User Tasks</text></Show>
+      <Show when={userTasks() && userActivity()}><text fg={theme().textMuted}> · </text></Show>
+      <Show when={userActivity()}><text fg={theme().primary} onMouseUp={clicked(api, () => api.keymap.dispatch(USER_ACTIVITY))}>User Activity</text></Show>
+    </box></Show>
   </box>
 }
 export default Plugin.define({

@@ -859,6 +859,12 @@ the dialog lists and what it shows; the console reads no User Task and shows no 
 whose acf-opencode has no such command, or whose plugin interface has no `keymap.commands`, shows
 no link.
 
+On the same row, after a separator, a User Activity link shows by the same rule for acf-opencode's
+`session.user_activity` command, which opens its Sessions window on the User Activity view: a log
+of what the user typed and the User Task answers they gave, across the service. acf-opencode
+registers that command with a session's view, so the link shows while a session is shown. Each link
+shows alone when only its command is offered; the console reads no User Activity either.
+
 ### What each feature needs
 
 A window can load the console only when ISC's plugin is active for the window's default location,
@@ -897,7 +903,8 @@ loading can still fail. Once loaded, each part of the console has its own requir
 - **Stop server on Linux** needs acf-opencode's event-stream count, the stream IDs and the window's
   own stream ID ([Stop server on Linux](#stop-server-on-linux)).
 - **The User Tasks link** needs acf-opencode's `session.user_tasks` command, reachable and enabled
-  in the window ([User Tasks](#user-tasks)).
+  in the window ([User Tasks](#user-tasks)); **the User Activity link** likewise needs its
+  `session.user_activity` command.
 
 ### What it reads, and how each is proved
 

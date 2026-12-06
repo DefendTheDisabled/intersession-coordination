@@ -406,8 +406,9 @@ sessions are coordinating, inside the window the user already works in:
 
 - **Jobs**: the sidebar's recent jobs and `/jobs`, a searchable list of open and archived jobs.
 - **User Tasks**: a sidebar link that opens acf-opencode's User Tasks list, the open tasks agents
-  have sent the user; it shows only where acf-opencode offers that list in the window. See:
-  [User Tasks](docs/reference.md#user-tasks).
+  have sent the user; it shows only where acf-opencode offers that list in the window. Beside it,
+  by the same rule, a User Activity link opens acf-opencode's log of what the user typed and
+  answered. See: [User Tasks](docs/reference.md#user-tasks).
 - **A job's page**: its log, the plan and its participants. The user can post there as `user`,
   the same post `isc write --as-user` makes. Typing `@` and choosing a participant, or choosing
   Mention in the participant's menu, addresses the post to that participant, as `--to` does;
