@@ -464,6 +464,113 @@ test("Reach's own budget aborts a stalled request; an uncertain post is never ca
 });
 
 // ---------------------------------------------------------------------------
+// Bringing a session back from the archive before a turn pointer
+// ---------------------------------------------------------------------------
+
+const ARCHIVED = { time: { created: 1, updated: 2, archived: 3 } };
+/** A delivery that asks (or not) for the session to be brought back first; `events` orders outcomes, the ID's preparation and requests. */
+async function wakeTo(s: Service, state: string, options: { mode?: "turn" | "store"; ask?: boolean; fetcher?: any; ms?: number } = {}) {
+  const prepared: string[] = [], outcomes: unknown[] = [], events: string[] = [];
+  const r = await createHost({ XDG_STATE_HOME: state }, options.fetcher ? { fetcher: options.fetcher } : {})
+    .deliver("ses_b", "one line", options.mode ?? "turn", (id) => { prepared.push(id); events.push("prepared"); },
+      { ...call(options.ms), ...(options.ask === false ? {} : { onUnarchive: (u) => { outcomes.push(u); events.push(`unarchive ${u.result}`); } }) });
+  const patches = s.requests.filter((q) => q.method === "PATCH");
+  return { r, prepared, outcomes, events, patches };
+}
+
+test("unarchive: an archived session gets one PATCH archived:false before its turn pointer is prepared; one that is not archived gets none", async () => {
+  const s = serve(), { state } = await sourceHome(s); add(s, "ses_b", ARCHIVED);
+  const w = await wakeTo(s, state);
+  expect(w.r).toEqual({ result: "delivered", messageId: w.prepared[0], detail: "synthetic pointer admitted" });
+  expect(w.patches).toHaveLength(1); expect(w.patches[0]!.path).toBe("/api/session/ses_b"); expect(w.patches[0]!.body).toEqual({ archived: false });
+  expect(w.patches[0]!.headers.authorization).toBeUndefined(); // this service has no password; a password-protected one gets Basic auth (below)
+  expect(w.outcomes).toEqual([{ result: "unknown", archived: true, detail: "no answer before the deadline" }, { result: "done", archived: true }]);
+  expect(w.events).toEqual(["unarchive unknown", "unarchive done", "prepared"]);
+  expect(s.requests.indexOf(w.patches[0]!)).toBeLessThan(s.requests.indexOf(posts(s)[0]!));
+  expect((s.sessions.get("ses_b")!.time as any).archived).toBeUndefined(); // the service now holds it unarchived
+  expect(posts(s)).toHaveLength(1); expect(posts(s)[0]!.body.resume).toBe(true);
+  // Control: the same wake to a session the service reports not archived sends no PATCH and reports nothing.
+  for (const fields of [{}, { time: { created: 1, updated: 2 } }, { time: { created: 1, updated: 2, archived: null } }]) {
+    const c = serve(), h = await sourceHome(c); add(c, "ses_b", fields);
+    const n = await wakeTo(c, h.state);
+    expect(n.r.result).toBe("delivered"); expect(n.patches).toHaveLength(0); expect(n.outcomes).toEqual([]); expect(posts(c)).toHaveLength(1);
+  }
+});
+
+test("unarchive: a password-protected service gets the same Basic auth on the PATCH, and no project-loading header", async () => {
+  const s = serve({ password: "pw" }), { state } = await sourceHome(s); add(s, "ses_b", ARCHIVED);
+  const w = await wakeTo(s, state);
+  expect(w.r.result).toBe("delivered");
+  expect(w.patches[0]!.headers.authorization).toBe(`Basic ${Buffer.from("opencode:pw").toString("base64")}`);
+  expect(w.patches[0]!.headers["x-opencode-no-load"]).toBeUndefined(); expect(w.patches[0]!.headers["x-opencode-directory"]).toBeUndefined();
+});
+
+test("unarchive: a stored pointer, or a delivery that does not ask, never sends the PATCH, even to an archived session", async () => {
+  for (const [label, options] of [["stored pointer", { mode: "store" as const }], ["not asked", { ask: false }]] as const) {
+    const s = serve(), { state } = await sourceHome(s); add(s, "ses_b", ARCHIVED);
+    const w = await wakeTo(s, state, options);
+    expect(w.r.result, label).toBe("delivered"); expect(w.patches, label).toHaveLength(0); expect(w.outcomes, label).toEqual([]);
+    expect((s.sessions.get("ses_b")!.time as any).archived, label).toBe(3);
+  }
+});
+
+test("unarchive: an archive value that is not a time is unknown, so the PATCH is sent and the outcome says the state was unknown", async () => {
+  const s = serve(), { state } = await sourceHome(s); add(s, "ses_b", { time: { created: 1, updated: 2, archived: "yes" } });
+  const w = await wakeTo(s, state);
+  expect(w.r.result).toBe("delivered"); expect(w.patches).toHaveLength(1); expect(w.outcomes.at(-1)).toEqual({ result: "done", archived: null });
+});
+
+test("unarchive: an error answer is failed and an unanswered request unknown; the pointer is still sent once, and the PATCH is never repeated", async () => {
+  const failing = serve(), f = await sourceHome(failing); add(failing, "ses_b", ARCHIVED);
+  failing.on = (q) => q.method === "PATCH" ? json({}, 500) : undefined;
+  const w = await wakeTo(failing, f.state);
+  expect(w.r.result).toBe("delivered"); expect(w.patches).toHaveLength(1); expect(posts(failing)).toHaveLength(1);
+  expect(w.outcomes.at(-1)).toEqual({ result: "failed", archived: true, detail: "service HTTP 500 (PATCH /api/session/ses_b)" });
+  const lost = serve(), l = await sourceHome(lost); add(lost, "ses_b", ARCHIVED);
+  const fetcher = async (u: string, i: RequestInit) => { const answer = await fetch(u, i); if (i.method === "PATCH") throw new Error("connection reset"); return answer; };
+  const u = await wakeTo(lost, l.state, { fetcher });
+  expect(u.r.result).toBe("delivered"); expect(u.patches).toHaveLength(1); expect(posts(lost)).toHaveLength(1);
+  expect(u.outcomes.at(-1)).toEqual({ result: "unknown", archived: true, detail: "no answer from the service (PATCH /api/session/ses_b)" });
+  // Neither the secret nor the URL is echoed in an outcome.
+  for (const o of [...w.outcomes, ...u.outcomes]) for (const leak of [failing.url, lost.url]) expect(JSON.stringify(o)).not.toContain(leak);
+});
+
+test("unarchive: a service change while the session is read refuses before the PATCH; the same change after it is a control that does PATCH", async () => {
+  // The registration changes while the target session is read: the check before the PATCH sees it, so nothing is changed.
+  const s = serve(), h = await sourceHome(s); add(s, "ses_b", ARCHIVED);
+  s.on = async (q) => { if (q.method === "GET" && q.path === "/api/session/ses_b") await register(s, h.file, { id: "srv_2" }); };
+  const w = await wakeTo(s, h.state);
+  expect(w.r).toEqual({ result: "refused", detail: "service changed; nothing was sent" });
+  expect(w.patches).toHaveLength(0); expect(posts(s)).toHaveLength(0); expect(w.outcomes).toEqual([]); expect(w.prepared).toEqual([]);
+  expect((s.sessions.get("ses_b")!.time as any).archived).toBe(3); // the service still holds it archived
+  // Control: the PID the service confirms changes instead, also during the session read (endpoint and password the same).
+  const p = serve(), g = await sourceHome(p); add(p, "ses_b", ARCHIVED);
+  p.on = (q) => { if (q.method === "GET" && q.path === "/api/session/ses_b") p.pid = 5151; };
+  const v = await wakeTo(p, g.state);
+  expect(v.r.result).toBe("refused"); expect(v.patches).toHaveLength(0); expect(posts(p)).toHaveLength(0);
+  // Control: no change at all, the same arrangement PATCHes and delivers.
+  const c = serve(), k = await sourceHome(c); add(c, "ses_b", ARCHIVED);
+  c.on = (q) => { if (q.method === "GET" && q.path === "/api/session/ses_b") return undefined; };
+  const n = await wakeTo(c, k.state);
+  expect(n.r.result).toBe("delivered"); expect(n.patches).toHaveLength(1);
+});
+
+test("unarchive: refusals before it send no PATCH; a service change detected after it refuses the pointer and keeps the outcome", async () => {
+  const s = serve(), { state } = await sourceHome(s);
+  for (const [label, fields, reason] of [["parented turn", { ...ARCHIVED, parentID: "ses_p" }, "a subagent can receive only a stored pointer"],
+    ["staged undo", { ...ARCHIVED, revert: { messageID: "msg_x" } }, "session ses_b has a staged undo"]] as const) {
+    add(s, "ses_b", fields);
+    const w = await wakeTo(s, state);
+    expect(w.r.result, label).toBe("refused"); expect(w.r.detail, label).toStartWith(reason); expect(w.patches, label).toHaveLength(0); expect(w.outcomes, label).toEqual([]);
+  }
+  const t = serve(), h = await sourceHome(t); add(t, "ses_b", ARCHIVED);
+  t.on = async (q) => { if (q.method === "PATCH") await register(t, h.file, { id: "srv_2" }); };
+  const w = await wakeTo(t, h.state);
+  expect(w.r).toEqual({ result: "refused", detail: "service changed after the unarchive request; the pointer was not sent" }); expect(w.prepared).toEqual([]); expect(posts(t)).toHaveLength(0);
+  expect(w.patches).toHaveLength(1); expect(w.outcomes.at(-1)).toEqual({ result: "done", archived: true });
+});
+
+// ---------------------------------------------------------------------------
 // Message IDs, and what the plugin may import
 // ---------------------------------------------------------------------------
 

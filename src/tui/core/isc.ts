@@ -203,9 +203,10 @@ export type PostResult =
 /**
  * One woken addressee's report: `reached` only when ISC delivered a pointer (or found it waiting on subagents). A running member
  * ISC sent no pointer is not reached: `notice` says whether this home's notices tell it (`on`) or nothing does until it reads the job (`off`).
- * No report at all is `wake result unknown`.
+ * No report at all is `wake result unknown`. `unarchive: "unconfirmed"` marks a report that ends by saying ISC could not
+ * confirm bringing the session back from the archive before its turn pointer; it does not change `reached`.
  */
-export type WakeOutcome = { by: string; reached: boolean; text: string; notice?: "on" | "off" }
+export type WakeOutcome = { by: string; reached: boolean; text: string; notice?: "on" | "off"; unarchive?: "unconfirmed" }
 
 const REFUSED = new Set(["USAGE", "NOT_FOUND", "LOCKED", "VALIDATION"])
 const WROTE = /^wrote seq (\d+)/m
@@ -217,6 +218,8 @@ const NOT_REACHED = /(^|; )(not delivered|admission unknown|wake failed)\b/
 const REACHED = /(^|; )(pointer admitted with running root|pointer admitted to root|pointer stored with)\b/
 /** A running member ISC sent no pointer, told by its notice or, with notices off in this home, by nothing until it reads the job. */
 const NO_POINTER = /(^|; )no pointer sent: (left to its ISC notice|notices are off)\b/
+/** The ending ISC adds when its request to unarchive the session before a turn pointer got an error or no answer (src/core/reach.ts). */
+const UNARCHIVE_UNCONFIRMED = /(^|; )ISC could not confirm unarchiving\b/
 
 /**
  * The wake report lines: after `wrote seq`, the unread count and the addressee lines,
@@ -232,10 +235,11 @@ export function wakeOutcomes(stdout: string, woken: string[]): WakeOutcome[] {
     const own = lines.filter((l) => l.startsWith(`${by}: `)).map((l) => l.slice(by.length + 2)).filter((l) => !/; last ISC record \d\d:\d\d; /.test(l))
     const text = own.at(-1)?.replace(ESCALATION, "")
     if (text === undefined) return { by, reached: false, text: "wake result unknown" }
-    if (NOT_REACHED.test(text)) return { by, reached: false, text }
+    const unarchive = UNARCHIVE_UNCONFIRMED.test(text) ? { unarchive: "unconfirmed" as const } : {}
+    if (NOT_REACHED.test(text)) return { by, reached: false, text, ...unarchive }
     const none = NO_POINTER.exec(text)
     if (none) return { by, reached: false, text, notice: none[2] === "notices are off" ? "off" : "on" }
-    return REACHED.test(text) ? { by, reached: true, text } : { by, reached: false, text: `wake result unknown: ${text}` }
+    return REACHED.test(text) ? { by, reached: true, text, ...unarchive } : { by, reached: false, text: `wake result unknown: ${text}` }
   })
 }
 

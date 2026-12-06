@@ -504,7 +504,21 @@ Then:
   ([When a notice reaches a session](#when-a-notice-reaches-a-session)). With that member's
   notices turned off, nothing tells it until it reads the job.
 - **An idle top-level session** gets a pointer, and ISC asks the service to resume the session,
-  which can start a turn in it. This holds with notices turned off as well.
+  which can start a turn in it. This holds with notices turned off as well. If the service reports
+  the session archived, ISC first brings it back from the archive with the service's session
+  update (`archived: false`), as a typed prompt would; the service's route for ISC's pointer leaves
+  an archived session archived even when it starts a turn. That one request is made only before a
+  pointer that asks an idle top-level session to start a turn, whether for a wake or for a machine
+  queue pointer, never for a running session or a stored pointer, and never for a session the
+  service reports not archived. ISC checks that the service is still the one it read before
+  sending it, and again before the pointer; the request is never repeated. Whatever its outcome,
+  ISC then tries the pointer as usual, within the time left and the same checks, and the
+  addressee's line ends with the outcome: `ISC unarchived <session> first`, or, after an error or
+  no answer, `ISC could not confirm unarchiving <session> (<reason>)`: an error answer does not show
+  whether the session is still archived. Where the service's answer does not say whether the
+  session is archived, ISC sends the request anyway, and a success reads `ISC made sure <session> is
+  not archived`. The console shows a woken session whose unarchiving was not confirmed as
+  `Woke <name>, but could not confirm unarchiving`.
 - **A running session that has left the job** gets a pointer admitted to its pending input or
   history, which it can read at a later model request, not necessarily its next one.
 - **An idle subagent** is never started directly, because the session that started it holds its

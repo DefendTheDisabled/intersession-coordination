@@ -33,7 +33,7 @@ export function serve(options: { pid?: number; version?: string; password?: stri
   const server = Bun.serve({ hostname, port: 0, async fetch(req) {
     const url = new URL(req.url), headers: Record<string, string> = {};
     req.headers.forEach((v, k) => { headers[k] = v; });
-    const seen: Seen = { method: req.method, path: url.pathname, search: url.search, headers, ...(req.method === "POST" ? { body: await req.json() } : {}) };
+    const seen: Seen = { method: req.method, path: url.pathname, search: url.search, headers, ...(req.method === "POST" || req.method === "PATCH" ? { body: await req.json() } : {}) };
     s.requests.push(seen);
     const hooked = await s.on?.(seen); if (hooked) return hooked;
     if (s.password && headers.authorization !== `Basic ${Buffer.from(`opencode:${s.password}`).toString("base64")}`) return json({}, 401);
@@ -45,6 +45,14 @@ export function serve(options: { pid?: number; version?: string; password?: stri
     const session = s.sessions.get(id!);
     if (!session) return json({}, 404);
     if (parts.length === 3 && req.method === "GET") return json({ data: session });
+    // Core's session update: `archived` false restores, true archives, and repeating the current state changes nothing.
+    if (parts.length === 3 && req.method === "PATCH") {
+      const time = { ...(session.time as Row | undefined) };
+      if (seen.body?.archived === false) delete time.archived;
+      if (seen.body?.archived === true && time.archived === undefined) time.archived = Date.now();
+      session.time = time;
+      return new Response(null, { status: 204 });
+    }
     if (kind === "message" && mid) {
       const row = (s.rows.get(id!) ?? []).find((r) => r.id === mid);
       return row ? json({ data: row }) : json({}, 404);

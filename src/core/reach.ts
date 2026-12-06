@@ -12,7 +12,13 @@ export interface ReachSession {
 }
 /** `incarnation` is the host's in-memory binding key for a complete chain; it is compared, never printed. */
 export interface Chain { complete: boolean; reason?: string; sessions: ReachSession[]; incarnation?: string }
-export interface Delivery { result: "delivered" | "refused" | "unknown" | "failed"; messageId?: string; detail: string }
+/**
+ * Bringing a session back from the archive before a turn pointer: `done` when the service answered with success,
+ * `failed` when it answered with an error, `unknown` when no answer settled it. `archived` is true when the service
+ * reported the session archived, null when its archive state could not be read.
+ */
+export interface Unarchive { result: "done" | "failed" | "unknown"; archived: true | null; detail?: string }
+export interface Delivery { result: "delivered" | "refused" | "unknown" | "failed"; messageId?: string; detail: string; unarchive?: Unarchive }
 const object = (v: any) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v: any) => typeof v === "string" && v.length > 0;
 const number = (v: any) => typeof v === "number" && Number.isFinite(v);
@@ -38,6 +44,19 @@ function chainShape(v: any, asked: string): v is Chain {
     && (v.incarnation === undefined || typeof v.incarnation === "string");
 }
 const unknownChain = (reason: string): Chain => ({ complete: false, reason, sessions: [] });
+const unarchiveShape = (u: any): u is Unarchive => object(u) && ["done", "failed", "unknown"].includes(u.result)
+  && (u.archived === true || u.archived === null) && (u.detail === undefined || typeof u.detail === "string")
+  && (u.result === "done" || typeof u.detail === "string");
+/**
+ * What became of bringing `target` back from the archive, as the end of its report line; empty when nothing was asked.
+ * An error answer or none says nothing certain about the session's state afterwards, so neither claims one.
+ */
+export const UNARCHIVE_UNCONFIRMED = "ISC could not confirm unarchiving";
+function unarchiveNote(target: string, u: Unarchive | undefined): string {
+  if (!u) return "";
+  if (u.result === "done") return u.archived ? `; ISC unarchived ${target} first` : `; ISC made sure ${target} is not archived`;
+  return `; ${UNARCHIVE_UNCONFIRMED} ${target} (${normalizeLine(u.detail ?? "")})`;
+}
 const time = (ms: number | null) => ms === null ? "unknown" : new Date(ms).toTimeString().slice(0, 5);
 const label = (s: string, n = 24) => capSummary(normalizeLine(s), n);
 export function classification(s: ReachSession) {
@@ -71,23 +90,32 @@ export class Reach {
       return chainShape(v, session) ? v : unknownChain("malformed chain");
     } catch (e) { return unknownChain(errorDetail(e)); }
   }
-  /** `incarnation`, when given, must equal the delivery's own binding, or nothing is sent. */
-  async deliver(session: string, line: string, mode: "turn" | "store", deadline = Infinity, description?: string, incarnation?: string): Promise<Delivery> {
+  /**
+   * `incarnation`, when given, must equal the delivery's own binding, or nothing is sent. `unarchive` asks that a turn
+   * pointer first bring its session back from the archive; the last outcome the host reported is returned whatever
+   * becomes of the pointer, since that request is made before the pointer is prepared.
+   */
+  async deliver(session: string, line: string, mode: "turn" | "store", deadline = Infinity, description?: string, incarnation?: string, unarchive = false): Promise<Delivery> {
     let prepared: string | undefined;
     let called = false;
+    let restored: Unarchive | undefined;
+    const onUnarchive = (u: Unarchive) => { if (unarchiveShape(u)) restored = { ...u }; };
+    const outcome = () => restored === undefined ? {} : { unarchive: restored };
     try {
       const v: any = await this.bounded((signal, end) => this.host.deliver(session, line, mode, (id) => {
         called = true;
         if (text(id) && prepared === undefined) prepared = id;
-      }, { signal, deadline: end, ...(description === undefined ? {} : { description }), ...(incarnation === undefined ? {} : { incarnation }) }),
+      }, { signal, deadline: end, ...(description === undefined ? {} : { description }), ...(incarnation === undefined ? {} : { incarnation }),
+        ...(unarchive && mode === "turn" ? { onUnarchive } : {}) }),
       this.limits.deliver, deadline);
       if (!object(v) || !["delivered", "refused", "unknown", "failed"].includes(v.result) || typeof v.detail !== "string"
         || (v.messageId !== undefined && !text(v.messageId)) || (v.result === "delivered" && !prepared)
         || (prepared && v.messageId !== undefined && v.messageId !== prepared)) throw new Error("malformed deliver result");
       if (called && (v.result === "refused" || v.result === "failed")) throw new Error(v.detail);
-      return { ...v, ...(prepared ? { messageId: prepared } : {}) };
+      const { unarchive: _, ...rest } = v; // only the outcome reported through the call counts
+      return { ...rest, ...(prepared ? { messageId: prepared } : {}), ...outcome() };
     } catch (e) { return { result: called ? "unknown" : "failed", ...(prepared ? { messageId: prepared } : {}),
-      detail: `${called ? "admission unknown: do not resend; " : ""}${errorDetail(e)}` }; }
+      detail: `${called ? "admission unknown: do not resend; " : ""}${errorDetail(e)}`, ...outcome() }; }
   }
 }
 
@@ -241,8 +269,12 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
     const facts = [...new Set(routes.flatMap((r) => r.facts))];
     if (facts.length > 1) { for (const r of routes) report(r.addressee, "not delivered: service changed since the route was read; nothing was sent"); continue; }
     const line = renderPointer(routes, pointer);
-    const result = line.length <= 800 ? await reach.deliver(target, line, first.mode, deadline, pointerDescription(pointer), facts[0]) : { result: "failed", detail: "pointer exceeds 800 characters" } as Delivery;
-    for (const r of routes) report(r.addressee, result.result === "delivered"
+    // A turn pointer to a session that is not running starts a turn there, so it first brings the session back from
+    // the archive; a running session, which needs no wake, and a stored pointer get no such request.
+    const unarchive = first.mode === "turn" && classification(first.target) !== "running";
+    const result = line.length <= 800 ? await reach.deliver(target, line, first.mode, deadline, pointerDescription(pointer), facts[0], unarchive) : { result: "failed", detail: "pointer exceeds 800 characters" } as Delivery;
+    const note = unarchiveNote(target, result.unarchive);
+    for (const r of routes) report(r.addressee, (result.result === "delivered"
       ? first.mode === "turn" ? classification(first.target) === "running"
         ? `pointer admitted with running root ${target}${context.has(r.addressee.by) ? "" : `: ${activity(first.target, senderChain, consoleUser)}`}`
         : `idle since ${time(r.source[0]!.idleSince)}; pointer admitted to root ${target}, asking it to start a turn`
@@ -250,7 +282,7 @@ export async function routePointers(reach: Reach, addressees: ReachAddressee[], 
           : `idle since ${time(r.source[0]!.idleSince)}; pointer stored with ${target}: ${activity(first.target, senderChain, consoleUser)}`
       : result.result === "unknown"
         ? `admission unknown${result.messageId ? ` (message ${result.messageId})` : ""}: do not resend; ${result.detail.replace(/^admission unknown: do not resend; /, "")}`
-        : `not delivered: ${result.result} ${result.detail}${result.messageId ? `; message ${result.messageId}` : ""}`);
+        : `not delivered: ${result.result} ${result.detail}${result.messageId ? `; message ${result.messageId}` : ""}`) + note);
   }
   return reports;
 }

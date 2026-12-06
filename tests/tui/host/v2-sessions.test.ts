@@ -437,6 +437,20 @@ test("Wake posts visibly and explicitly, unknown is retained without retry and c
   }
   await checkConcurrent(actionText); const duplicate = mutate(actionText, "if (c.wakes.has(key))", "if (false)"); await expect(checkConcurrent(duplicate)).rejects.toThrow()
 })
+test("Wake keeps a woken session's unconfirmed unarchive in Details and warns; a confirmed one stays silent; one mutation killed", async () => {
+  const by = "Builder-GPT@demo:ses_a", text = "idle since 19:05; pointer admitted to root ses_a, asking it to start a turn"
+  const unconfirmed = `${text}; ISC could not confirm unarchiving ses_a (service HTTP 500 (PATCH /api/session/ses_a))`
+  const check = async (source: string) => {
+    const a = actionFixture(source)
+    a.answer({ kind: "sent", seq: 1, recipients: 1, wakes: [{ by, reached: true, text: `${text}; ISC unarchived ses_a first` }] })
+    await a.f.wake(a.c, "demo/job", by, 0); expect(a.notes).toEqual([]); expect(a.toast).toEqual([])
+    a.answer({ kind: "sent", seq: 2, recipients: 1, wakes: [{ by, reached: true, text: unconfirmed, unarchive: "unconfirmed" }] })
+    await a.f.wake(a.c, "demo/job", by, 0)
+    expect(a.notes).toEqual([["ses_a", unconfirmed]]); expect(a.toast.at(-1)).toMatchObject({ variant: "warning", message: "Woke Builder-GPT, but could not confirm unarchiving" })
+  }
+  await check(actionText)
+  await diesByAssertionAsync(() => check(mutateOnce(actionText, `!w.reached || w.unarchive === "unconfirmed"`, "!w.reached")))
+})
 
 test("Copy keeps full IDs and accepted toasts, and native action discovery contains no forbidden action", async () => {
   const a = actionFixture(), id = "ses_x23456789"

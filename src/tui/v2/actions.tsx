@@ -125,7 +125,7 @@ export async function wake(c: Console, job: string, by: string, root: number) {
     const result = await postAsUser(c.runner, job, `@${by}`, [by], { wake: [by], expect: { root } })
     const id = participantSession(by) ?? by
     if (result.kind !== "sent") c.note(id, result.reason)
-    else result.wakes.filter((w) => !w.reached).forEach((w) => c.note(id, w.text))
+    else result.wakes.filter((w) => !w.reached || w.unarchive === "unconfirmed").forEach((w) => c.note(id, w.text))
     const t = oneToast(postToasts(result)); if (t) showToast(c.api, t)
   } finally { c.wakes.delete(key) }
 }

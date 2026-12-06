@@ -274,7 +274,8 @@ whether each addressee's session, and each session above it, is running or idle,
 - an active member whose session is running gets no pointer: ISC relies on its ordinary notice, and
   the report says when notices are off in this home, so nothing tells it;
 - an idle top-level session gets a pointer, and ISC asks the service to resume it, which can start
-  a turn;
+  a turn; if the session is archived, ISC first brings it back from the archive, as a typed prompt
+  would;
 - a running session that has left the job gets a stored pointer;
 - an idle subagent is never started directly: ISC gives its pointer to the nearest session above
   it that is running, or idle while a subagent below it runs, or else to the top-level session,

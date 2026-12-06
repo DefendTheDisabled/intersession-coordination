@@ -6,6 +6,9 @@
  * Reached only through `Reach` calls from the CLI: nothing here runs at import, and the
  * plugin never imports this file. It reads the service's registration, never starts,
  * stops or retries a service, persists nothing and sends at most one POST per delivery.
+ * Before a pointer that asks an idle session to start a turn, it sends at most one PATCH,
+ * which brings that session back from the archive (`archived: false`) unless the service
+ * reported it not archived.
  * Each call binds afresh: an incarnation is the registration's file, id, PID, endpoint and
  * a digest of its password, compared in memory and never printed.
  */
@@ -13,10 +16,16 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import type { Chain, Delivery, ReachSession } from "./reach.js";
+import type { Chain, Delivery, ReachSession, Unarchive } from "./reach.js";
 import { declaredRegistration, loopbackHost, shellRegistration } from "./service-location.js";
 
-export interface HostCall { signal: AbortSignal; deadline: number; description?: string; incarnation?: string }
+/**
+ * `onUnarchive`, given only for a turn pointer to a session that is not running, asks the host to bring the
+ * session back from the archive before preparing the pointer. It is called once before the request is sent,
+ * with the outcome unknown, and again with the outcome; it is not called when the service reports the
+ * session not archived, and nothing is then sent for it.
+ */
+export interface HostCall { signal: AbortSignal; deadline: number; description?: string; incarnation?: string; onUnarchive?: (outcome: Unarchive) => void }
 export interface Host {
   chain(session: string, call: HostCall): Promise<Chain>;
   deliver(session: string, text: string, mode: "turn" | "store", onPrepared: (messageId: string) => void, call: HostCall): Promise<Delivery>;
@@ -40,7 +49,8 @@ type Bag = Record<string, unknown>;
 /** `file` is the path selected and shown; `physical` is the file it was checked to be, which is what is read. */
 interface Registration { file: string; physical: string; id: string; pid: number; url: string; version?: string; password?: string }
 interface Binding { reg: Registration; key: string; signal: AbortSignal; deadline: number; files: HostFiles; fetcher: Fetcher }
-interface Session { id: string; parentID?: string; agent?: string; revert?: unknown; directory: string }
+/** `archived`: false when the service reports no archive time, true for a valid one, null when its value is not a time. */
+interface Session { id: string; parentID?: string; agent?: string; revert?: unknown; directory: string; archived: boolean | null }
 
 /** Refused before any POST: nothing was sent. */
 class Refusal extends Error {}
@@ -175,8 +185,9 @@ function live(b: { signal: AbortSignal; deadline: number }): void {
   b.signal.throwIfAborted();
   if (Date.now() >= b.deadline) throw new Error("deadline exceeded");
 }
-async function request(b: Binding, method: "GET" | "POST", path: string,
-  options: { query?: Record<string, string | number>; body?: unknown; directory?: string } = {}): Promise<unknown> {
+/** `empty`: the answer's body is not read; any success status is the whole answer. */
+async function request(b: Binding, method: "GET" | "POST" | "PATCH", path: string,
+  options: { query?: Record<string, string | number>; body?: unknown; directory?: string; empty?: boolean } = {}): Promise<unknown> {
   live(b);
   const what = `${method} ${path}`, url = new URL(path, b.reg.url);
   for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, String(value));
@@ -191,7 +202,7 @@ async function request(b: Binding, method: "GET" | "POST", path: string,
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }) }).catch(() => { throw new HttpFailure(undefined, what); });
   b.signal.throwIfAborted();
   if (!response.ok) throw new HttpFailure(response.status, what);
-  if (response.status === 204) { live(b); return undefined; }
+  if (response.status === 204 || options.empty) { await response.body?.cancel().catch(() => {}); live(b); return undefined; }
   if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) throw new Error(`the service's answer is not JSON (${what})`);
   const body: unknown = await response.json().catch(() => { throw new Error(`the service's answer is not valid JSON (${what})`); });
   // An answer that completes after the deadline is not evidence, however good it looks.
@@ -223,7 +234,10 @@ async function getSession(b: Binding, id: string): Promise<Session> {
     || (item.parentID !== undefined && (typeof item.parentID !== "string" || !item.parentID.startsWith("ses")))
     || (item.agent !== undefined && typeof item.agent !== "string")
     || (item.revert !== undefined && typeof record(item.revert)?.messageID !== "string")) throw new Error(`malformed ${what}`);
-  return { id, directory: location.directory, ...(item.parentID ? { parentID: item.parentID as string } : {}),
+  // The service omits the archive time of a session that is not archived. Any other value than a time leaves it unknown.
+  const stamp = record(item.time)?.archived;
+  const archived = stamp === undefined || stamp === null ? false : when(stamp) ? true : null;
+  return { id, directory: location.directory, archived, ...(item.parentID ? { parentID: item.parentID as string } : {}),
     ...(item.agent ? { agent: item.agent as string } : {}), ...(item.revert === undefined ? {} : { revert: item.revert }) };
 }
 /** The latest row of one type. An empty page is absence; a malformed page or row, or a row of another type, is not. */
@@ -358,9 +372,24 @@ export function createHost(env: NodeJS.ProcessEnv = process.env, options: { file
         const info = await getSession(b, session);
         if (mode === "turn" && info.parentID) throw new Refusal("a subagent can receive only a stored pointer");
         if (info.revert !== undefined) throw new Refusal(`session ${info.id} has a staged undo: a new prompt would make it permanent. Nothing was sent; its user must finish or clear the undo first.`);
-        // Immediately before preparing: the same registration, confirmed again by the service.
-        const same = await sameIncarnation(b) && await verifyInfo(b).then(() => true, (e) => { if (e instanceof Changed) return false; throw e; });
-        if (!same) throw new Refusal("service changed; nothing was sent");
+        // The same registration, confirmed again by the service: before each request that changes anything.
+        const confirmed = async () => await sameIncarnation(b) && await verifyInfo(b).then(() => true, (e) => { if (e instanceof Changed) return false; throw e; });
+        // A turn pointer to a session that is not running first brings it back from the archive, as a typed prompt
+        // would; the service's synthetic route leaves an archived session archived even when it starts a turn. One
+        // request, never repeated; its outcome is reported, and the pointer is then attempted under the usual checks.
+        let unarchiveSent = false;
+        if (mode === "turn" && call.onUnarchive && info.archived !== false) {
+          if (!(await confirmed())) throw new Refusal("service changed; nothing was sent");
+          live(b);
+          const archived = info.archived === true ? true : null;
+          call.onUnarchive({ result: "unknown", archived, detail: "no answer before the deadline" });
+          unarchiveSent = true;
+          call.onUnarchive(await request(b, "PATCH", `/api/session/${enc(session)}`, { body: { archived: false }, empty: true })
+            .then((): Unarchive => ({ result: "done", archived }),
+              (e): Unarchive => ({ result: e instanceof HttpFailure && e.status !== undefined ? "failed" : "unknown", archived, detail: detail(e) })));
+        }
+        // Immediately before preparing: confirmed again.
+        if (!(await confirmed())) throw new Refusal(unarchiveSent ? "service changed after the unarchive request; the pointer was not sent" : "service changed; nothing was sent");
         live(b);
         prepared = generateMessageId();
         onPrepared(prepared);
