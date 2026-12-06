@@ -12,11 +12,14 @@ import { add, idleRow, register, serve, sourceHome, stopServices } from "../help
 import { A, B, C, T, base, chain, claim, encode, fake, node, type Input } from "../helpers/reach-fixtures.js";
 const roots: string[] = [];
 afterEach(async () => { for (const r of roots.splice(0)) await rm(r, { recursive: true, force: true }); await stopServices(); });
+/** An event time `minutes` from T, the fixtures' clock origin. */
+const at = (minutes: number) => nowTs(new Date(T + minutes * 60_000));
 async function fixture(...rows: Input[]) {
   const root = await mkdtemp(join(tmpdir(), "isc-queue-reach-")); roots.push(root);
   await writeFile(join(root, "owner.json"), JSON.stringify({ owner: "fixture-owner-b" }));
   const dir = join(root, "global", "host-queue-1"); await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, "events.jsonl"), encode([...base, ...rows])); await writeFile(join(dir, "plan.md"), "");
+  // The job and its members precede every claim, so aged claim rows stay in time order.
+  await writeFile(join(dir, "events.jsonl"), encode([...base.map((r) => ({ ...r, ts: at(-60) })), ...rows])); await writeFile(join(dir, "plan.md"), "");
   return dir;
 }
 const from = async (dir: string) => replay(await readFile(join(dir, "events.jsonl")));
@@ -26,7 +29,10 @@ function clock() {
     sleep: async (ms) => { mono += ms; } };
   return { r, advance: (ms: number) => { mono += ms; } };
 }
-const rows = () => [claim(), { kind: "start", claim: 6 } as Input, claim(B)];
+// A holder that claimed and started well before its session went idle at T−20, so idle-since decides.
+const rows = () => [claim(A, { ts: at(-40) }), { kind: "start", claim: 6, ts: at(-35) } as Input, claim(B, { ts: at(-19) })];
+// A holder granted at `start` minutes while waiting behind earlier work: claim, queued waiter B, then the start.
+const grantedAt = (start: number) => [claim(A, { ts: at(start - 3) }), claim(B, { ts: at(start - 2) }), { kind: "start", claim: 6, ts: at(start) } as Input];
 const releases = (s: Awaited<ReturnType<typeof from>>) => s.events.filter((e) => e.kind === "release" && e.reason?.startsWith("idle release:"));
 
 test("idle release pair passes a leftover-load warning and routes from a root holder", async () => {
@@ -134,6 +140,41 @@ test("idle time must be at least 15 minutes and a subagent holder routes to its 
   const early = await fixture(...rows()), tick = clock(), g = fake({ ses_a: chain(node("ses_a", null, { idleSince: T - 13 * 60_000 })) });
   await expect(waitForTurn(early, { supplied: B }, 90_000, () => {}, tick.r, undefined, new QueueReach(g.reach, true, () => {}, tick.r))).rejects.toMatchObject({ code: "LOCKED" });
   expect(releases(await from(early))).toHaveLength(0);
+});
+
+test("idle release counts 15 minutes from the later of idle-since and the claim's start (AC79)", async () => {
+  // Must keep: the holder's session has been idle since T−20 while its own background wait ran; it was granted at T−1.
+  const keep = await fixture(...grantedAt(-1)), c = clock(), f = fake();
+  const kept = await waitForTurn(keep, { supplied: B }, 180_000, () => {}, c.r, undefined, new QueueReach(f.reach, true, () => {}, c.r)).catch((e) => e);
+  expect(kept.code).toBe("LOCKED"); expect(releases(await from(keep))).toHaveLength(0); expect(f.deliveries()).toHaveLength(0);
+  expect(kept.message).toContain(`holder idle: idle since ${at(-20)}; last check under 15 minutes after its start at ${at(-1)}`);
+  // Must release: the same idle session granted at T−16. Unchanged: started at T−20 and idle since T−16, where idle-since decides.
+  for (const [start, idleSince] of [[-16, -20], [-20, -16]] as const) {
+    const dir = await fixture(...grantedAt(start)), tick = clock();
+    const g = fake({ ses_a: chain(node("ses_a", null, { idleSince: T + idleSince * 60_000 })) });
+    const result = await waitForTurn(dir, { supplied: B }, 180_000, () => {}, tick.r, undefined, new QueueReach(g.reach, true, () => {}, tick.r));
+    expect(result.result, `start ${start}`).toBe("granted"); expect(tick.r.monotonic()).toBe(60_000);
+    expect(result.warning?.release.reason).toBe(idleReleaseReason("ses_a", at(idleSince)));
+    expect(releases(await from(dir))).toHaveLength(1);
+  }
+  // Confusable: both under 15 minutes, but idle-since (T−3) is later than the start (T−5), so idle-since is what kept the claim.
+  const late = await fixture(...grantedAt(-5)), t2 = clock(), h = fake({ ses_a: chain(node("ses_a", null, { idleSince: T - 3 * 60_000 })) });
+  const kept2 = await waitForTurn(late, { supplied: B }, 180_000, () => {}, t2.r, undefined, new QueueReach(h.reach, true, () => {}, t2.r)).catch((e) => e);
+  expect(kept2.code).toBe("LOCKED"); expect(releases(await from(late))).toHaveLength(0);
+  expect(kept2.message).toContain(`holder idle: idle since ${at(-3)}`); expect(kept2.message).not.toContain("after its start");
+});
+
+test("15 minutes from the start is inclusive: a pair ending 14:59.999 after it keeps the claim, 15:00 releases it (AC79)", async () => {
+  // Each waiter's pair completes at T+60 s, 60 s after its first answer and 40 s before its wait ends; idle since T−20.
+  for (const [offset, released] of [[1, false], [0, true]] as const) {
+    const start = nowTs(new Date(T + 60_000 - 15 * 60_000 + offset));
+    const dir = await fixture(claim(A, { ts: at(-20) }), claim(B, { ts: at(-19) }), { kind: "start", claim: 6, ts: start } as Input);
+    const c = clock(), f = fake();
+    const result = await waitForTurn(dir, { supplied: B }, 100_000, () => {}, c.r, undefined, new QueueReach(f.reach, true, () => {}, c.r)).catch((e) => e);
+    expect(releases(await from(dir)), `offset ${offset}`).toHaveLength(released ? 1 : 0);
+    if (released) expect(result.result).toBe("granted");
+    else { expect(result.code).toBe("LOCKED"); expect(result.message).toContain(`last check under 15 minutes after its start at ${start}`); }
+  }
 });
 
 test("locked idle recheck rejects randomized stale release/reclaim schedules without losing another grant", async () => {

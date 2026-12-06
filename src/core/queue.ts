@@ -210,8 +210,14 @@ export class QueueReach {
     // Both observations must come from one named service incarnation; a restart starts a fresh pair.
     const pair = prior && prior.claim === next.claim && prior.by === next.by && prior.idle === next.idle
       && typeof next.incarnation === "string" && prior.incarnation === next.incarnation && answered - prior.answered >= 60_000;
-    this.idleReport = `idle since ${nowTs(new Date(next.idle))}${pair ? "" : "; insufficient observation window"}`;
-    if (pair && this.runtime.now() - next.idle >= 15 * 60_000) return next;
+    // Fifteen idle minutes count from the claim's accepted start at the earliest: a claimant whose
+    // session went idle while it waited (a background wait) keeps a fresh grant for fifteen minutes.
+    const now = this.runtime.now(), started = tsToInstant(holder.start.ts), since = Math.max(next.idle, started);
+    // Name the start only when it, not idle-since, is what kept a complete pair from releasing.
+    const early = pair && started > next.idle && now - started < 15 * 60_000;
+    this.idleReport = `idle since ${nowTs(new Date(next.idle))}${pair ? "" : "; insufficient observation window"}`
+      + (early ? `; last check under 15 minutes after its start at ${holder.start.ts}` : "");
+    if (pair && now - since >= 15 * 60_000) return next;
   }
   async released(dir: string, holder: { claim: number; by: string; idle: number }, actor: string, remaining: number) {
     try {
