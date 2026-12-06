@@ -84,7 +84,7 @@ Address sessions that must act with `--to <session>[,…]` (full ISC UUIDs also 
 
 Each of these can prompt an addressee; which to use is your choice:
 
-- **`--wake` on the post**, given as you write it: it cannot be added afterwards. `--wake` covers every `--to` addressee; `--wake <list> -- <body>` only those listed. ISC reports one line per addressee saying what it did; act on it. A running addressee still in the job gets no pointer, so ISC relies on its ordinary notice; an idle top-level session is woken; an idle subagent is never woken itself: ISC tells its caller, or the top-level session above it.
+- **`--wake` on the post**, given as you write it: it cannot be added afterwards. `--wake` covers every `--to` addressee; `--wake <list> -- <body>` only those listed. ISC reports one line per addressee saying what it did; act on it. A running addressee still in the job gets no pointer, so ISC relies on its ordinary notice; an idle top-level session is woken (if it is archived, ISC tries to unarchive it first and reports the outcome); an idle subagent is never woken itself: ISC tells its caller, or the top-level session above it.
 - **An Interlink message.** Where the native `interlink` tool is enabled, it carries messages and tasks between top-level sessions on one service, as its description defines. Where installed, `/sub-instance-interlink` reaches the sessions its description names.
 - **The subagent tool.** Through it a parent resumes its own subagent or adds to its open Task; the subagent answers by its return. A subagent is reached through its parent, so from outside its tree, through the top-level session it runs under.
 
