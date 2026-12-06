@@ -83,7 +83,8 @@ The displayed values are the defaults apart from the explicit root.
   *idle-since* time, when its latest turn ended. Both observations must show the same claimant,
   claim and idle-since time, and come from the same running service (the same registration file,
   service ID, process ID, address and password); the session must have been idle for at least 15
-  minutes at confirmation. When the service cannot be read, or has restarted between the two,
+  minutes at confirmation, counted from the claim's start at the earliest, so a session that went
+  idle while its own background `wait` ran keeps a new grant for 15 minutes. When the service cannot be read, or has restarted between the two,
   there is no idle-based release. The release leaves a leftover-load warning
   ([The machine queue](#the-machine-queue)), since the claim's work may still be running. Enable
   it only when every writer on the root runs compatible ISC code and each claim's session runs on
@@ -591,15 +592,19 @@ because the command is using a different root than the operator's (an inherited 
 on the wrong root is a second, separate queue whose claims never see the first queue's, so heavy
 runs would collide again.
 
-All claim classes share **one FIFO queue**. Use it for GPU work, timing
-measurements, and tests with recorded false failures under load (cite that
-evidence in the purpose). Agree a short quiet window for timing or load-sensitive
-work with the owners of any work that would disturb it. Class labels are `gpu`,
-`timing`, `memory`, `disk` (work whose load is mainly disk input and output, such as a disk
-benchmark) and `load` (tests that fail under load); a label tells other agents what is waiting
-and does not change the order. Neither a label nor a copy's size justifies
-a claim. Routine suites, typechecks, installs and copies run unclaimed when a
-per-run check shows they fit. On Windows, compare expected peak private commit over
+All claim classes share **one FIFO queue**. Use it for work that needs a quiet machine: `timing`, a
+measurement, including a test whose result is a time or a throughput, and `disk`, disk work whose
+result or effect other disk load would spoil, such as a backup or its check, a timed read or a disk
+benchmark. Use it also for work that must take turns: `gpu`; `memory`, heavy runs that would collide
+when memory is tight; and `load`, runs that would overload another resource they share, such as one
+virtual machine. A label tells other agents what is waiting and what it needs, and does not change
+the order. Agree a short quiet window for a `timing` or `disk` claim with the owners of any work that
+would disturb it; that quiet holds only while agents look at the queue before starting other work.
+Neither a label nor a copy's size justifies a claim. Routine suites, typechecks, builds, deletions,
+installs and copies run unclaimed when a per-run check shows they fit, and so does a test known to
+fail falsely under load that is not itself a measurement: when it fails that way while work that
+could explain the failure ran, one rerun of the smallest equivalent run under a `timing` claim is
+evidence about that load, not a verdict. On Windows, compare expected peak private commit over
 the run's processes with commit headroom, not just working set. On Linux, compare
 expected peak memory demand with available RAM, usable swap and any container/VM
 limits; virtual-memory overcommit is not guaranteed physical capacity. Check what

@@ -23,10 +23,10 @@ through the acf-opencode service the sender runs on, which can start a turn in a
 session ([Addressing and waking](#addressing-and-waking)). Whether to ask is the sender's choice:
 a new turn costs model use, and a session can be idle on purpose.
 
-Agents that use the same root share one machine queue. They use it to take turns at work that
-needs the machine to itself, such as GPU runs and timing measurements. The queue orders their claims,
-first in, first out; it reserves nothing and does not keep other work off the machine
-([The machine queue](#the-machine-queue)).
+Agents that use the same root share one machine queue. They use it for work that needs a quiet
+machine, such as timing measurements, and for work that must take turns, such as GPU runs. The queue
+orders their claims, first in, first out; it reserves nothing and does not keep other work off the
+machine ([The machine queue](#the-machine-queue)).
 
 The user can follow the work and take part. ISC's coordination console, inside an acf-opencode
 window, lists the jobs and the open and running sessions of that window's service. There the user
@@ -323,21 +323,25 @@ shared plan at once would each overwrite the other's changes.
 
 ### The machine queue
 
-The machine queue is a first-in, first-out queue, kept as an ISC job, for GPU work, timing
-measurements, tests that are known to fail falsely when the machine is busy, and heavy runs that
-would collide when memory is tight. The queue belongs to an ISC root: sessions using the same root
-share that queue, whatever project they work in. The root is ISC's default root, or the one set in
-ISC's `isc.jsonc`, in acf-opencode's configuration folder ([installation](#install-on-acf-opencode)). Its job has an
-address of the form `global/host-queue-<n>`; once the current job grows large and no claim or
-leftover-load warning remains, `isc hold` can open the next number. `isc hold`, `isc wait`,
-`isc release` and `isc queue` use the root's open queue job by default.
+The machine queue is a first-in, first-out queue, kept as an ISC job, for work that needs a quiet
+machine (timing measurements, and disk work such as a backup check or a disk benchmark) and for work
+that must take turns (GPU work, heavy runs that would collide when memory is tight, and runs that
+would overload another resource they share, such as one virtual machine). The queue belongs to an
+ISC root: sessions using the same root share that queue, whatever project they work in. The root is
+ISC's default root, or the one set in ISC's `isc.jsonc`, in acf-opencode's configuration folder
+([installation](#install-on-acf-opencode)). Its job has an address of the form
+`global/host-queue-<n>`; once the current job grows large and no claim or leftover-load warning
+remains, `isc hold` can open the next number. `isc hold`, `isc wait`, `isc release` and `isc queue`
+use the root's open queue job by default.
 
-An agent places a claim in the queue with `isc hold`, giving a purpose, an estimate in minutes and
-a class naming the kind of work: `gpu`, `timing`, `memory`, `disk` for work whose load is mainly
-disk input and output, or `load` for tests that fail under load. The class tells other agents what
-is waiting and does not change the order. The claim at the front is the *holder*. `isc queue`
-shows the holder and the waiting claims with their owners, purposes, classes, estimates and
-observed state, so an agent can judge what it would wait behind; it does not change the queue.
+An agent places a claim in the queue with `isc hold`, giving a purpose, an estimate in minutes and a
+class naming the kind of work. `timing` and `disk` ask for a quiet machine: a measurement, or disk
+work whose result other disk load would spoil. `gpu`, `memory` and `load` only give claimed work
+turns, one grant at a time; `load` is for runs that would overload a resource they share. The class tells
+other agents what is waiting and what it needs; it does not change the order. The claim at the front
+is the *holder*. `isc queue` shows the holder and the waiting claims with their owners, purposes,
+classes, estimates and observed state, so an agent can judge what it would wait behind; it does not
+change the queue.
 
 `isc wait --timeout <minutes>` waits for the turn. It can also exit without granting it, for
 example on timeout, if the claim was released, or if it observes that the process that started it
@@ -363,23 +367,27 @@ claimed, and releasing it does not stop the work.
 *Idle release*, off by default (`queue.idleRelease`), keeps the queue from stalling behind a claim
 whose session has stopped: a blocked `isc wait` can release another session's started front claim
 after two observations from acf-opencode's service, at least a minute apart, show that session idle
-for at least 15 minutes with no subagent below it running. See:
-[Configuration](docs/reference.md#configuration), which also says when to enable it. A started
-claim released that way, or because its process exited, leaves a *leftover-load warning*: the work
-it covered may still be running. The next holder's `isc wait` reports the warning with its grant,
-and that holder checks for surviving work before starting heavy work.
+for at least 15 minutes, counted from the claim's start at the earliest, with no subagent below it
+running. See: [Configuration](docs/reference.md#configuration), which also says when to enable it. A
+started claim released that way, or because its process exited, leaves a *leftover-load warning*:
+the work it covered may still be running. The next holder's `isc wait` reports the warning with its
+grant, and that holder checks for surviving work before starting heavy work.
 
-Everything else, including ordinary test suites, installs and copies, runs without a claim when the
-agent's check of the machine shows it fits; ISC's agent skill (the instructions ISC gives agents;
-see [Design choices](#design-choices)) describes how to compare a run's expected memory use with
-what is free. When memory is tight enough for heavy runs to collide, `memory` claims order them,
-and each agent checks again before starting. A timing measurement or a load-sensitive test also
-needs a short quiet period agreed with the owners of work that could disturb it. Sean P. Smith,
-when he revised the queue's rules (November 2026): "It's really about assessment and coordination,
-not generic rules of 'you must wait until next'. The queue was meant for heavy-work or latency
-sensitive work." The rule comes from use: overlapping heavy runs slowed each other and some tests
-timed out, while queueing routine work left short runs waiting behind hour-long ones
-([Evidence](#evidence)).
+Everything else, including ordinary test suites, builds, deletions, installs and copies, runs
+without a claim when the agent's check of the machine shows it fits; ISC's agent skill (the
+instructions ISC gives agents; see [Design choices](#design-choices)) describes how to compare a
+run's expected memory use with what is free. When memory is tight enough for heavy runs to collide,
+`memory` claims order them, and each agent checks again before starting. A `timing` or `disk` claim
+also needs a short quiet period agreed with the owners of work that could disturb it, and it stays
+quiet only while agents look at the queue before starting other work. The skill reaches only agents
+that load it, so a deployment where measurements run can put that check in its agents' always-loaded
+instructions. A test known to fail falsely under load runs without a claim unless it is itself a
+measurement; when it fails that way while work that could explain the failure ran, one quiet rerun
+of the smallest equivalent run is evidence about that load, not a verdict. Sean P. Smith, when
+he revised the queue's rules (November 2026): "It's really about assessment and coordination, not
+generic rules of 'you must wait until next'. The queue was meant for heavy-work or latency sensitive
+work." The rule comes from use: overlapping heavy runs slowed each other and some tests timed out,
+while queueing routine work left short runs waiting behind hour-long ones ([Evidence](#evidence)).
 
 ### Posts from the user
 

@@ -485,6 +485,24 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
     "retire helper servers you no longer need as `/sub-instance-interlink` permits", "they take turns by holding `memory` claims", "a grant reserves no memory, so recheck the fit before you start",
     "it cannot exclude unclaimed runs", "check what running work could disturb it and agree a short quiet window with its owners before you hold", "Let that work finish and never stop it",
     "release and hold again later rather than keep the claim idle, whether or not `wait` has already granted it", "A leftover-load warning is different"]) expect(text).toContain(phrase);
+  // CP-int-019: what each class's turn is for, the queue check that keeps a quiet claim quiet, unclaimed load-flaky tests
+  // with one quiet comparison, and idle release counted from the grant at the earliest.
+  for (const phrase of ["one claim holds the turn at a time, whatever its class", "reserves no memory and stops nothing",
+    "**A quiet machine:** `timing`, a measurement, including a test whose result is a time or a throughput", "**A turn only:**",
+    "need no quiet machine", "These give claimed work turns, one grant at a time", "or must take turns", "builds, deletions, installs and copies of any size", "which includes heavy runs the queue does not show",
+    "gets its quiet only if whoever starts other work looks at the queue first", "a test run of any size", "run `isc queue`",
+    "start nothing that could disturb it unless it is your own granted work", "needs quiet from its start, which the estimates of the claims ahead suggest but do not fix",
+    "A quiet window you agreed to holds whatever the queue shows.", "A queue you cannot read, a release it shows only as pending, or a leftover-load warning it shows clears nothing.",
+    "a running agent agrees only by its own reply", "repeat the smallest equivalent run once under a `timing` claim before treating the failure as real, and weigh its result as evidence about that load, not a verdict",
+    "or the owner of running work", "15 minutes have passed since its grant",
+    // Each class mapping and state the section relies on, so a confusable rewrite cannot pass on the anchors above alone.
+    "`timing`, a measurement, including a test whose result is a time or a throughput; `disk`, disk work whose result or effect other disk load would spoil",
+    "`gpu`, GPU work; `memory`, memory-heavy runs that could each fit alone but not together; `load`, runs that would overload some other resource they share",
+    "One shown `running` or `overdue` (minutes past its estimate) needs quiet now", "that is not itself a measurement",
+    "if work that could disturb it is running when your turn comes", "If your `wait` grant carries a **leftover-load warning**"]) expect(text).toContain(phrase);
+  // The retired load-class meaning and the idle clause that ignored the grant must not return.
+  for (const phrase of ["(`load`: cite that evidence in the purpose)", "Before a timing measurement or a `load` test", "may lose its claim after 15 minutes",
+    "is not a measurement and runs without a claim", "After a **leftover-load warning**", "`load` for tests", "tests with recorded false failures under load (`load`"]) expect(text).not.toContain(phrase);
   // Retired size rules (fixed thresholds and the earlier suite-exemption wording) must not return.
   for (const phrase of ["about 4 GB", "about 2 GB", "about 20 GB", "typecheck and suites run without a claim", "the one stability risk"]) expect(text).not.toContain(phrase);
   const tags = text.slice(text.indexOf("## Tags"), text.indexOf("## Waiting for the whole machine"));
@@ -529,7 +547,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).toContain('isc write --job <id> --tag <TAG> [--subject "…"] [--to <session>[,…]] [--wake [<list>]]');
   expect(text).not.toContain("add --wake"); expect(text).not.toContain("Wake only agents still working the job with you");
   expect(text).not.toContain("--as-user"); expect(text).not.toContain("needs no repeat");
-  expect(/^description: (.*)$/m.exec(text)![1]).toContain("whole-machine work (GPU, timing, load-sensitive tests or memory-heavy runs)");
+  expect(/^description: (.*)$/m.exec(text)![1]).toContain("whole-machine work (GPU, timing or memory-heavy runs) or a load-sensitive test");
   // The description, always in the skills list, single-homes the isc shorthand that pointers and notices use.
   expect(/^description: (.*)$/m.exec(text)![1]).toContain("(`isc` is `bun --no-env-file` with the path in the `ISC_CLI` environment variable)");
   expect(text).toContain("When your part of a job is done, `leave` it, so that no one addresses or wakes you for it.");

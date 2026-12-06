@@ -62,7 +62,7 @@ const COMMANDS: Record<string, CmdSpec> = {
   restore: { purpose: "Make an archived job readable again.", flags: { "--job": true } },
   edit: { purpose: "Claim a protocol markdown file and announce it.", flags: { "--job": true, "--file": true, "--reason": true, "--uuid": true } },
   "edit-done": { purpose: "Release a claim, announce completion, then recovery-commit.", flags: { "--job": true, "--file": true, "--uuid": true, "--force": false, "--reason": true } },
-  hold: { purpose: "Queue whole-machine work; load class needs a false-failure evidence pointer in the purpose.", flags: { "--job": true, "--uuid": true, "--class": true, "--eta": true, "--director": true, "--json": false }, positional: "<purpose>" },
+  hold: { purpose: "Queue work that needs a quiet machine (timing, disk) or must take turns (gpu, memory, load).", flags: { "--job": true, "--uuid": true, "--class": true, "--eta": true, "--director": true, "--json": false }, positional: "<purpose>" },
   wait: { purpose: "Block for your turn; only a grant exits successfully.", flags: { "--job": true, "--uuid": true, "--timeout": true, "--json": false } },
   release: { purpose: "Release your turn, or another claim with --force --reason.", flags: { "--job": true, "--uuid": true, "--claim": true, "--force": false, "--reason": true, "--json": false } },
   queue: { purpose: "Inspect the whole-machine queue without changing it.", flags: { "--job": true, "--json": false } },
