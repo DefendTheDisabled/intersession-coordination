@@ -26,7 +26,9 @@ export interface Context {
   session: {
     hook<K extends keyof SessionEvents>(name: K, callback: (event: SessionEvents[K]) => Promise<void>): Promise<Registration>;
     synthetic(input: SyntheticNotice): Promise<unknown>;
-    context(input: { sessionID: string }): Promise<readonly { id: string; type: string }[]>;
+    context(input: { sessionID: string }): Promise<readonly { id: string; type: string; status?: string }[]>;
+    /** acf-opencode only: stored rows of one type, newest first, in pages. */
+    messages?(input: CompactionPage): Promise<readonly { id: string; type: string; status?: string }[]>;
   };
   shell: {
     hook(name: "create.before", callback: (event: { env: Record<string, string | undefined> }) => Promise<void>): Promise<Registration>;
@@ -34,6 +36,41 @@ export interface Context {
   event: {
     subscribe(options?: { signal?: AbortSignal }): AsyncIterable<{ type: string; data?: { sessionID?: string } }>;
   };
+}
+
+interface CompactionPage {
+  sessionID: string; type: "compaction"; order: "desc"; limit: number; cursor?: { id: string; direction: "next" };
+}
+const PAGE = 8, PAGES = 16;
+
+/**
+ * The session's compaction boundary: its latest completed compaction's ID, or "" when it has none. Where the host
+ * offers `session.messages`, read only compaction rows, newest first; elsewhere, or when that answer cannot be
+ * trusted, read `session.context`, which loads the whole history after the boundary and starts with it. Either way
+ * an unfinished compaction is not a boundary, even when it opens a history that has no completed one.
+ */
+export async function compactionBoundary(ctx: Context, sessionID: string): Promise<string> {
+  const whole = async () => {
+    const [first] = await ctx.session.context({ sessionID });
+    return first?.type === "compaction" && (first.status === undefined || first.status === "completed") ? first.id : "";
+  };
+  if (typeof ctx.session.messages !== "function") return whole();
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < PAGES; page++) {
+    const rows = await ctx.session.messages({ sessionID, type: "compaction", order: "desc", limit: PAGE,
+      ...(cursor === undefined ? {} : { cursor: { id: cursor, direction: "next" as const } }) });
+    // A host that ignores the type filter or the cursor gets the whole read instead: check the page before using it.
+    for (const row of rows) {
+      if (row?.type !== "compaction" || typeof row.id !== "string" || seen.has(row.id)) return whole();
+      seen.add(row.id);
+    }
+    const completed = rows.find((row) => row.status === "completed");
+    if (completed) return completed.id;
+    if (rows.length < PAGE) return "";
+    cursor = rows[rows.length - 1]!.id;
+  }
+  return whole();
 }
 
 export async function setup(ctx: Context): Promise<(() => Promise<void>) | void> {
@@ -73,7 +110,7 @@ export async function setup(ctx: Context): Promise<(() => Promise<void>) | void>
     let pending = boundaries.get(sessionID), boundary = "";
     try {
       if (!pending) {
-        pending = ctx.session.context({ sessionID }).then((rows) => rows[0]?.type === "compaction" ? rows[0].id : "");
+        pending = compactionBoundary(ctx, sessionID);
         boundaries.set(sessionID, pending);
       }
       boundary = await pending;
