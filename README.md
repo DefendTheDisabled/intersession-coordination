@@ -376,14 +376,16 @@ grant, and that holder checks for surviving work before starting heavy work.
 Everything else, including ordinary test suites, builds, deletions, installs and copies, runs
 without a claim when the agent's check of the machine shows it fits; ISC's agent skill (the
 instructions ISC gives agents; see [Design choices](#design-choices)) describes how to compare a
-run's expected memory use with what is free. When memory is tight enough for heavy runs to collide,
-`memory` claims order them, and each agent checks again before starting. A `timing` or `disk` claim
-also needs a short quiet period agreed with the owners of work that could disturb it, and it stays
-quiet only while agents look at the queue before starting other work. The skill reaches only agents
-that load it, so a deployment where measurements run can put that check in its agents' always-loaded
-instructions. A test known to fail falsely under load runs without a claim unless it is itself a
-measurement; when it fails that way while work that could explain the failure ran, one quiet rerun
-of the smallest equivalent run is evidence about that load, not a verdict. Sean P. Smith, when
+run's expected memory use with what is free (on Windows, free physical memory first and commit
+headroom second). When memory is tight enough for heavy runs to collide, `memory` claims order them,
+and each agent checks again before starting. A `timing` or `disk` claim also needs a short quiet
+period agreed with the owners of work that could disturb it, and it stays quiet only while agents
+look at the queue before starting other work. The skill reaches only agents that load it, and they
+load it for claims, so a deployment on a shared machine should put both checks, the queue look and
+the room check before a heavy run, in its agents' always-loaded instructions. A test known to fail
+falsely under load runs without a claim unless it is itself a measurement; when it fails that way
+while work that could explain the failure ran, one quiet rerun of the smallest equivalent run is
+evidence about that load, not a verdict. Sean P. Smith, when
 he revised the queue's rules (November 2026): "It's really about assessment and coordination, not
 generic rules of 'you must wait until next'. The queue was meant for heavy-work or latency sensitive
 work." The rule comes from use: overlapping heavy runs slowed each other and some tests timed out,

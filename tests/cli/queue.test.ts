@@ -480,8 +480,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   for (const phrase of ["whole-machine queue", "false failures", "Run work only after wait succeeds", "LOCKED", "NOT_FOUND", "Never poll", "ISC_HOST_PID = ''", "async subagent", "leftover-load warning"]) expect(text).toContain(phrase);
   // Queue criteria: queue only GPU and contention-sensitive work; assess memory per run, never by a size threshold.
   for (const phrase of ["Queue only work that needs the machine to itself", "installs and copies of any size",
-    "The exception is tight memory", "check that the machine has room for it, in proportion to its size", "Estimate an unfamiliar run from a comparable one", "expected peak commit", "summed over its processes", "not working set",
-    "with the current commit headroom", "in proportion to its size and what else is running", "If it fits with a sensible margin, run it",
+    "in proportion to its size and what else is running", "not working set",
     "retire helper servers you no longer need as `/sub-instance-interlink` permits", "they take turns by holding `memory` claims", "a grant reserves no memory, so recheck the fit before you start",
     "it cannot exclude unclaimed runs", "check what running work could disturb it and agree a short quiet window with its owners before you hold", "Let that work finish and never stop it",
     "release and hold again later rather than keep the claim idle, whether or not `wait` has already granted it", "A leftover-load warning is different"]) expect(text).toContain(phrase);
@@ -489,7 +488,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   // with one quiet comparison, and idle release counted from the grant at the earliest.
   for (const phrase of ["one claim holds the turn at a time, whatever its class", "reserves no memory and stops nothing",
     "**A quiet machine:** `timing`, a measurement, including a test whose result is a time or a throughput", "**A turn only:**",
-    "need no quiet machine", "These give claimed work turns, one grant at a time", "or must take turns", "builds, deletions, installs and copies of any size", "which includes heavy runs the queue does not show",
+    "need no quiet machine", "These give claimed work turns, one grant at a time", "or must take turns", "builds, deletions, installs and copies of any size",
     "gets its quiet only if whoever starts other work looks at the queue first", "a test run of any size", "run `isc queue`",
     "start nothing that could disturb it unless it is your own granted work", "needs quiet from its start, which the estimates of the claims ahead suggest but do not fix",
     "A quiet window you agreed to holds whatever the queue shows.", "A queue you cannot read, a release it shows only as pending, or a leftover-load warning it shows clears nothing.",
@@ -503,6 +502,28 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   // The retired load-class meaning and the idle clause that ignored the grant must not return.
   for (const phrase of ["(`load`: cite that evidence in the purpose)", "Before a timing measurement or a `load` test", "may lose its claim after 15 minutes",
     "is not a measurement and runs without a claim", "After a **leftover-load warning**", "`load` for tests", "tests with recorded false failures under load (`load`"]) expect(text).not.toContain(phrase);
+  // v0.17 (1.2.0): the room check comes before claim eligibility and holds claim or no claim; on Windows, free physical memory
+  // first and commit headroom second; the queue is read before launching; the claimant is chosen before `hold`; Core's
+  // attached-command rule; the leftover-load check judges ownership by a start-time-checked PID or a tag, never by ancestry.
+  // Short anchors pin each decision without freezing the explanatory prose around it.
+  const section = text.slice(text.indexOf("## Waiting for the whole machine"), text.indexOf("## Writing messages"));
+  for (const phrase of ["Whether or not a run takes a claim", "what else is running, claimed or not", "all its processes and any service or VM growth it causes",
+    "when the fit is unclear, first try a smaller part that clearly fits", "a start check cannot stop a run that keeps growing",
+    "private bytes, not working set", "free physical memory first, then commit headroom", "with slack for runs already growing",
+    "Everything else that fits runs without a claim", "run `isc queue` and read it before each launch",
+    "to an **async subagent** before `hold`", "as a subagent inside its live Task, in the background with `attach: true`",
+    "idle for 15 minutes and 15 minutes have passed since its grant", "while the work goes on",
+    "by the claim's purpose and owner", "a recorded process ID checked against its start time, or a unique tag, never by ancestry",
+    "An empty list or a quiet GPU is not clearance."]) expect(section).toContain(phrase);
+  expect(section.indexOf("Whether or not a run takes a claim")).toBeGreaterThan(0);
+  expect(section.indexOf("Whether or not a run takes a claim")).toBeLessThan(section.indexOf("Queue only work that needs the machine to itself"));
+  // 1.1.0's commit-only measure, descendant walk and idle clause, the held 1.2.0 candidate's room section and census, and
+  // the site's own tool must not return: the skill is public, and DTD's optional cap is named, if anywhere, in its site note.
+  for (const phrase of ["The exception is tight memory", "expected peak commit", "with the current commit headroom", "If it fits with a sensible margin",
+    "CPU contention only slows", "inspect descendants of the warning's `host_pid`", "ParentProcessId", "empty descendant list", "pgrep -P",
+    "a top-level session that ends its turn while a background command works looks idle", "or in an attached subagent holding its own claim",
+    "whole-machine work (GPU, timing or memory-heavy runs)", "Room for a heavy run", "Win32_Process", "half of the room", "under a Task that stays open",
+    "capped-run"]) expect(text).not.toContain(phrase);
   // Retired size rules (fixed thresholds and the earlier suite-exemption wording) must not return.
   for (const phrase of ["about 4 GB", "about 2 GB", "about 20 GB", "typecheck and suites run without a claim", "the one stability risk"]) expect(text).not.toContain(phrase);
   const tags = text.slice(text.indexOf("## Tags"), text.indexOf("## Waiting for the whole machine"));
@@ -510,16 +531,11 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).not.toContain("## Contending for the host");
   expect(text).toContain("as its own shell call"); expect(text).toContain("separate call with its own timeout");
   for (const phrase of ["longer than the CLI wait, in milliseconds", "2100000", "Directors give their session ID",
-    "release ends the record, not the work", "keep the turn, do not start heavy work", "ParentProcessId",
-    "empty descendant list alone is not clearance", "append lock is held", "repeated lock error",
+    "release ends the record, not the work", "keep the turn, do not start heavy work", "append lock is held", "repeated lock error",
     "Do not post messages in the queue job", "Release before leaving"]) expect(text).toContain(phrase);
-  // Host portability: queue commands run in the host's own OS and PID namespace; the leftover-load descendant walk is recursive
-  // with a Windows and a Linux form; the manual ISC_HOST_PID clear has a PowerShell and a POSIX form.
+  // Host portability: queue commands run in the host's own OS and PID namespace; the memory check has a Linux form;
+  // the manual ISC_HOST_PID clear has a PowerShell and a POSIX form.
   for (const phrase of ["Run queue commands in the host's OS and PID namespace; on a Windows host, not from WSL: claims record host PIDs.",
-    "on Windows inspect descendants of the warning's `host_pid` with `Get-CimInstance Win32_Process` / `ParentProcessId` recursively",
-    "on Linux, only while the original host is confirmed still running, recursively follow `pgrep -P PID` and inspect the selected PIDs with `ps -p PID -o pid,ppid,args`",
-    "After a Linux parent exits its children are reparented", "a reused PID identifies unrelated work", "that walk cannot recover their ownership",
-    "Use known worker identities or handles plus GPU or memory use",
     "On Linux, compare expected peak memory demand with available RAM, usable swap and any container or VM limits",
     "`$env:ISC_HOST_PID = ''` in PowerShell, or `unset ISC_HOST_PID` in a POSIX shell"]) expect(text).toContain(phrase);
   // Invocation on the one remaining host: the session comes from OPENCODE_SESSION_ID, with a PowerShell form of the CLI path.
@@ -547,7 +563,8 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).toContain('isc write --job <id> --tag <TAG> [--subject "…"] [--to <session>[,…]] [--wake [<list>]]');
   expect(text).not.toContain("add --wake"); expect(text).not.toContain("Wake only agents still working the job with you");
   expect(text).not.toContain("--as-user"); expect(text).not.toContain("needs no repeat");
-  expect(/^description: (.*)$/m.exec(text)![1]).toContain("whole-machine work (GPU, timing or memory-heavy runs) or a load-sensitive test");
+  // The description triggers on claims, not on an ordinary run's room check, which a site's always-loaded instructions carry.
+  expect(/^description: (.*)$/m.exec(text)![1]).toContain("or before a load-sensitive test or work that takes a machine-queue claim.");
   // The description, always in the skills list, single-homes the isc shorthand that pointers and notices use.
   expect(/^description: (.*)$/m.exec(text)![1]).toContain("(`isc` is `bun --no-env-file` with the path in the `ISC_CLI` environment variable)");
   expect(text).toContain("When your part of a job is done, `leave` it, so that no one addresses or wakes you for it.");

@@ -604,8 +604,10 @@ Neither a label nor a copy's size justifies a claim. Routine suites, typechecks,
 installs and copies run unclaimed when a per-run check shows they fit, and so does a test known to
 fail falsely under load that is not itself a measurement: when it fails that way while work that
 could explain the failure ran, one rerun of the smallest equivalent run under a `timing` claim is
-evidence about that load, not a verdict. On Windows, compare expected peak private commit over
-the run's processes with commit headroom, not just working set. On Linux, compare
+evidence about that load, not a verdict. On Windows, compare the private bytes the run is expected
+to add over all its processes, not just working set, with free physical memory first and then
+with commit headroom, which a growing pagefile can keep large while physical memory runs short. On
+Linux, compare
 expected peak memory demand with available RAM, usable swap and any container/VM
 limits; virtual-memory overcommit is not guaranteed physical capacity. Check what
 other work is running on either system. If tight memory would make heavy runs
