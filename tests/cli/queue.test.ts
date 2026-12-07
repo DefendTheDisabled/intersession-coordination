@@ -518,9 +518,10 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
     "An empty list or a quiet GPU is not clearance."]) expect(section).toContain(phrase);
   expect(section.indexOf("Whether or not a run takes a claim")).toBeGreaterThan(0);
   expect(section.indexOf("Whether or not a run takes a claim")).toBeLessThan(section.indexOf("Queue only work that needs the machine to itself"));
-  // 1.1.0's commit-only measure, descendant walk and idle clause, the held 1.2.0 candidate's room section and census, and
-  // the site's own tool must not return: the skill is public, and DTD's optional cap is named, if anywhere, in its site note.
-  // Nor 1.2.0's attached path limited to a subagent's live Task, which idle release's activity read widened.
+  // Rules the skill no longer holds must not return: room measured by commit headroom alone, a walk of a warning's process
+  // descendants, the clause on sessions that look idle, a separate room section with a process listing, a run-capping
+  // tool, and an attached command keeping its claim only inside a subagent's live Task. A machine's own limits belong in
+  // that machine's instructions, not in this public skill.
   for (const phrase of ["The exception is tight memory", "expected peak commit", "with the current commit headroom", "If it fits with a sensible margin",
     "CPU contention only slows", "inspect descendants of the warning's `host_pid`", "ParentProcessId", "empty descendant list", "pgrep -P",
     "a top-level session that ends its turn while a background command works looks idle", "or in an attached subagent holding its own claim",
