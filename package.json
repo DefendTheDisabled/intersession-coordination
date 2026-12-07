@@ -1,6 +1,6 @@
 {
   "name": "intersession-coordination",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Shared plans, messages and a machine queue for cooperating acf-opencode sessions.",
   "type": "module",
   "main": "src/v2/plugin-entry.ts",
