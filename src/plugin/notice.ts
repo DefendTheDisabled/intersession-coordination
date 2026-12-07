@@ -58,9 +58,33 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>();
+/**
+ * The refreshes in flight per job, one per file version. Sessions whose hooks miss the cache together, as after a
+ * service start, share one instead of each replaying the job, which held the service thread for seconds.
+ */
+const loading = new Map<string, { stamp: BigIntStats; entry: Promise<CacheEntry | undefined> }[]>();
+/** Per job, the latest observation whose refresh has updated the cache: an earlier one never overwrites it. */
+const published = new Map<string, number>();
+let observations = 0;
 
 /** Test seam only; the plugin never clears the cache itself. */
-export const resetCache = (): void => void cache.clear();
+export const resetCache = (): void => { cache.clear(); loading.clear(); published.clear(); };
+
+async function refresh(dir: string, s: BigIntStats, seen: number, prior: NoticePrefix | undefined, log: (m: string) => void) {
+  const { check, prefix } = await checkNoticeJob(dir, s, prior);
+  const latest = seen > (published.get(dir) ?? 0);
+  if (latest) published.set(dir, seen);
+  if (!check.ok) {
+    log(`isc: skipping invalid job directory ${dir}: ${check.reason}`);
+    // A job that could not be read this time is looked at again next time, not remembered as invalid.
+    if (latest && check.unknown) cache.delete(dir);
+    else if (latest) cache.set(dir, { stamp: s, live: false });
+    return;
+  }
+  const entry: CacheEntry = { stamp: s, live: true, state: check.state, terminal: isTerminal(check.state), prefix };
+  if (latest) cache.set(dir, entry);
+  return entry;
+}
 
 /**
  * Enumerate the root and compute this session's unread per job.
@@ -77,28 +101,31 @@ export async function scanRoot(root: string, sessionID: string, log: (m: string)
 
   for (const ref of refs) {
     seen.add(ref.dir);
-    let s;
+    let s, observed;
     try {
       s = await stat(join(ref.dir, "events.jsonl"), { bigint: true });
+      observed = ++observations;
     } catch {
       log(`isc: skipping invalid job directory ${ref.dir}: events.jsonl is missing or unreadable`);
       cache.delete(ref.dir);
       continue;
     }
 
-    const hit = cache.get(ref.dir);
-    let entry = hit;
+    let entry = cache.get(ref.dir);
     if (!entry || !sameEventVersion(entry.stamp, s)) {
-      const { check, prefix } = await checkNoticeJob(ref.dir, s, hit?.prefix);
-      if (!check.ok) {
-        log(`isc: skipping invalid job directory ${ref.dir}: ${check.reason}`);
-        // A job that could not be read this time is looked at again next time, not remembered as invalid.
-        if (check.unknown) cache.delete(ref.dir);
-        else cache.set(ref.dir, { stamp: s, live: false });
-        continue;
+      const flights = loading.get(ref.dir) ?? [];
+      let flight = flights.find((f) => sameEventVersion(f.stamp, s!));
+      if (!flight) {
+        const mine = { stamp: s, entry: refresh(ref.dir, s, observed!, entry?.prefix, log) };
+        const done = () => {
+          const rest = (loading.get(ref.dir) ?? []).filter((f) => f !== mine);
+          if (rest.length > 0) loading.set(ref.dir, rest); else loading.delete(ref.dir);
+        };
+        mine.entry.then(done, done);
+        loading.set(ref.dir, [...flights, flight = mine]);
       }
-      entry = { stamp: s, live: true, state: check.state, terminal: isTerminal(check.state), prefix };
-      cache.set(ref.dir, entry);
+      entry = await flight.entry;
+      if (!entry) continue;
     }
 
     if (!entry.live || !entry.state) continue;
@@ -126,6 +153,7 @@ export async function scanRoot(root: string, sessionID: string, log: (m: string)
   }
 
   for (const key of [...cache.keys()]) if (!seen.has(key)) cache.delete(key);
+  for (const key of [...published.keys()]) if (!seen.has(key)) published.delete(key);
   for (const j of results) if (j.queueLine?.kind === "released" && /^global\/host-queue-/.test(j.canonical)
     && Number(j.canonical.split("-").at(-1)) < newestOwnQueue) delete j.queueLine;
   return results.filter((j) => j.unread.length || j.queueLine);
