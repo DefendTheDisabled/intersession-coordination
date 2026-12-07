@@ -19,6 +19,14 @@ export interface Chain { complete: boolean; reason?: string; sessions: ReachSess
  */
 export interface Unarchive { result: "done" | "failed" | "unknown"; archived: true | null; detail?: string }
 export interface Delivery { result: "delivered" | "refused" | "unknown" | "failed"; messageId?: string; detail: string; unarchive?: Unarchive }
+/**
+ * Work that goes on while a session reads idle, as acf-opencode's activity read reports it (CP-ocp-130): `read` with
+ * whether the session has a run open, the attached commands still owed to it and the live subagent jobs it is the
+ * parent of; `absent` when the service has no such read; `unknown` when no usable answer came. `incarnation` is the
+ * binding's key, as on a chain.
+ */
+export type Work = { result: "read"; open: boolean; commands: number; subagents: number; incarnation: string }
+  | { result: "absent"; incarnation: string } | { result: "unknown"; reason: string };
 const object = (v: any) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v: any) => typeof v === "string" && v.length > 0;
 const number = (v: any) => typeof v === "number" && Number.isFinite(v);
@@ -47,6 +55,10 @@ const unknownChain = (reason: string): Chain => ({ complete: false, reason, sess
 const unarchiveShape = (u: any): u is Unarchive => object(u) && ["done", "failed", "unknown"].includes(u.result)
   && (u.archived === true || u.archived === null) && (u.detail === undefined || typeof u.detail === "string")
   && (u.result === "done" || typeof u.detail === "string");
+const tally = (v: any) => Number.isSafeInteger(v) && v >= 0;
+const workShape = (w: any): w is Work => object(w) && (w.result === "unknown" ? typeof w.reason === "string"
+  : text(w.incarnation) && (w.result === "absent"
+    || (w.result === "read" && typeof w.open === "boolean" && tally(w.commands) && tally(w.subagents))));
 /**
  * What became of bringing `target` back from the archive, as the end of its report line; empty when nothing was asked.
  * An error answer or none says nothing certain about the session's state afterwards, so neither claims one.
@@ -116,6 +128,13 @@ export class Reach {
       return { ...rest, ...(prepared ? { messageId: prepared } : {}), ...outcome() };
     } catch (e) { return { result: called ? "unknown" : "failed", ...(prepared ? { messageId: prepared } : {}),
       detail: `${called ? "admission unknown: do not resend; " : ""}${errorDetail(e)}`, ...outcome() }; }
+  }
+  /** The host's activity read for one session, within the chain's budget; anything malformed is `unknown`. */
+  async work(session: string, deadline = Infinity): Promise<Work> {
+    try {
+      const v = await this.bounded((signal, end) => this.host.work(session, { signal, deadline: end }), this.limits.chain, deadline);
+      return workShape(v) ? v : { result: "unknown", reason: "malformed activity" };
+    } catch (e) { return { result: "unknown", reason: errorDetail(e) }; }
   }
 }
 

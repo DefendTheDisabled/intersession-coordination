@@ -80,7 +80,14 @@ The displayed values are the defaults apart from the explicit root.
   only after two complete observations of that claim's session at least one minute apart. An
   observation is complete when the service returns the session's whole chain of sessions up to
   its top-level session, shows the session idle with no session below it running, and gives its
-  *idle-since* time, when its latest turn ended. Both observations must show the same claimant,
+  *idle-since* time, when its latest turn ended. Where the service has acf-opencode's session
+  activity read (`GET /api/experimental/acf/activity/sessions`), the observation also needs that
+  read to report, from the same running service, no run open (`run.open`), no attached command
+  still owed to the session (`owed.commands`) and no subagent job of it running
+  (`subagents.running`). A background command started without `attach: true` does not count, so a
+  session whose only work is such a command can still be released. A service without the read
+  answers 404 and is judged without it; any other answer that is not the session's record, an
+  empty success included, makes the observation incomplete. Both observations must show the same claimant,
   claim and idle-since time, and come from the same running service (the same registration file,
   service ID, process ID, address and password); the session must have been idle for at least 15
   minutes at confirmation, counted from the claim's start at the earliest, so a session that went
@@ -416,7 +423,7 @@ The coordination console's message box makes the same post. See:
 acf-opencode service its sessions run on. Only the command-line tool uses it; the
 plugin never does. The client reads which sessions are running or idle. `--wake` and the turn
 pointer request a pointer, routed as this section's [routing](#routing-and-the-report) describes;
-idle release reads the state of the front claim's session and, when it releases that claim, routes
+idle release reads the state and activity of the front claim's session and, when it releases that claim, routes
 a pointer to its owner saying so. The client finds the service through its *registration*, the
 file acf-opencode writes when its managed service starts, which records the service's ID, its
 process ID, its local address and, when present, its version and the password its clients use. It

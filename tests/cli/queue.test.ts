@@ -511,7 +511,8 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
     "when the fit is unclear, first try a smaller part that clearly fits", "a start check cannot stop a run that keeps growing",
     "private bytes, not working set", "free physical memory first, then commit headroom", "with slack for runs already growing",
     "Everything else that fits runs without a claim", "run `isc queue` and read it before each launch",
-    "to an **async subagent** before `hold`", "as a subagent inside its live Task, in the background with `attach: true`",
+    "to an **async subagent** before `hold`", "or in the background with `attach: true`",
+    "an attached command keeps the claim wherever the service reports session activity", "elsewhere only inside a subagent's live Task",
     "idle for 15 minutes and 15 minutes have passed since its grant", "while the work goes on",
     "by the claim's purpose and owner", "a recorded process ID checked against its start time, or a unique tag, never by ancestry",
     "An empty list or a quiet GPU is not clearance."]) expect(section).toContain(phrase);
@@ -519,11 +520,12 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(section.indexOf("Whether or not a run takes a claim")).toBeLessThan(section.indexOf("Queue only work that needs the machine to itself"));
   // 1.1.0's commit-only measure, descendant walk and idle clause, the held 1.2.0 candidate's room section and census, and
   // the site's own tool must not return: the skill is public, and DTD's optional cap is named, if anywhere, in its site note.
+  // Nor 1.2.0's attached path limited to a subagent's live Task, which idle release's activity read widened.
   for (const phrase of ["The exception is tight memory", "expected peak commit", "with the current commit headroom", "If it fits with a sensible margin",
     "CPU contention only slows", "inspect descendants of the warning's `host_pid`", "ParentProcessId", "empty descendant list", "pgrep -P",
     "a top-level session that ends its turn while a background command works looks idle", "or in an attached subagent holding its own claim",
     "whole-machine work (GPU, timing or memory-heavy runs)", "Room for a heavy run", "Win32_Process", "half of the room", "under a Task that stays open",
-    "capped-run"]) expect(text).not.toContain(phrase);
+    "capped-run", "or, as a subagent inside its live Task, in the background with `attach: true`"]) expect(text).not.toContain(phrase);
   // Retired size rules (fixed thresholds and the earlier suite-exemption wording) must not return.
   for (const phrase of ["about 4 GB", "about 2 GB", "about 20 GB", "typecheck and suites run without a claim", "the one stability risk"]) expect(text).not.toContain(phrase);
   const tags = text.slice(text.indexOf("## Tags"), text.indexOf("## Waiting for the whole machine"));

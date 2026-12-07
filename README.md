@@ -368,7 +368,8 @@ claimed, and releasing it does not stop the work.
 whose session has stopped: a blocked `isc wait` can release another session's started front claim
 after two observations from acf-opencode's service, at least a minute apart, show that session idle
 for at least 15 minutes, counted from the claim's start at the earliest, with no subagent below it
-running. See: [Configuration](docs/reference.md#configuration), which also says when to enable it. A
+running and, where the service reports it, no attached command or subagent job of that session
+still going. See: [Configuration](docs/reference.md#configuration), which also says when to enable it. A
 started claim released that way, or because its process exited, leaves a *leftover-load warning*:
 the work it covered may still be running. The next holder's `isc wait` reports the warning with its
 grant, and that holder checks for surviving work before starting heavy work.

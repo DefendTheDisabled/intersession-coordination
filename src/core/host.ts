@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import type { Chain, Delivery, ReachSession, Unarchive } from "./reach.js";
+import type { Chain, Delivery, ReachSession, Unarchive, Work } from "./reach.js";
 import { declaredRegistration, loopbackHost, shellRegistration } from "./service-location.js";
 
 /**
@@ -29,6 +29,8 @@ export interface HostCall { signal: AbortSignal; deadline: number; description?:
 export interface Host {
   chain(session: string, call: HostCall): Promise<Chain>;
   deliver(session: string, text: string, mode: "turn" | "store", onPrepared: (messageId: string) => void, call: HostCall): Promise<Delivery>;
+  /** acf-opencode's activity facts for one session, which idle release reads (CP-ocp-130); nothing is sent. */
+  work(session: string, call: HostCall): Promise<Work>;
 }
 /** Filesystem reads the selection makes; injectable so tests can count them. */
 /** File access, injectable for tests. `lstat` describes the path itself, never what a link there leads to. */
@@ -71,6 +73,7 @@ const SYSTEM_FILES: HostFiles = {
 const record = (v: unknown): Bag | undefined => typeof v === "object" && v !== null && !Array.isArray(v) ? v as Bag : undefined;
 /** A millisecond time a `Date` can represent: the only times ISC formats or ages. */
 const when = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && !Number.isNaN(new Date(v).getTime());
+const count = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const validTime = (v: unknown) => { const t = record(v); return !!t && when(t.created) && ["completed", "streamed", "ran"].every((k) => t[k] === undefined || when(t[k])); };
 const mid = (v: unknown): v is string => typeof v === "string" && v.startsWith("msg_");
 /** An exact enum member: a string equal to one listed value, never a coerced number, array or object. */
@@ -356,6 +359,31 @@ export function createHost(env: NodeJS.ProcessEnv = process.env, options: { file
         live(b); // the final check itself must finish inside the budget
         return { complete: true, sessions, incarnation: b.key };
       } catch (e) { return { complete: false, reason: detail(e), sessions: [] }; }
+    },
+
+    // CP-ocp-130's read of the named sessions: `run.open` is whether the session has a run open now; `owed.commands`
+    // counts attached commands whose results the session is owed and has not yet received; `subagents.running` counts
+    // live subagent jobs it is the parent of. A service without the route answers 404, and only that reads as
+    // `absent`; any other answer, an empty success included, that is not exactly this session's record is `unknown`.
+    async work(session, call) {
+      try {
+        const b = await bind(call);
+        let missing = false;
+        const body = await request(b, "GET", "/api/experimental/acf/activity/sessions", { query: { sessionID: session } })
+          .catch((e) => { if (e instanceof HttpFailure && e.status === 404) { missing = true; return undefined; } throw e; });
+        let work: Work = { result: "absent", incarnation: b.key };
+        if (!missing) {
+          const page = record(body), rows = page?.sessions;
+          const row = Array.isArray(rows) && rows.length === 1 ? record(rows[0]) : undefined;
+          const run = record(row?.run), owed = record(row?.owed), subagents = record(row?.subagents);
+          if (!page || !Array.isArray(page.missing) || page.missing.length !== 0 || row?.sessionID !== session
+            || typeof run?.open !== "boolean" || !count(owed?.commands) || !count(subagents?.running)) throw new Error(`malformed activity of ${session}`);
+          work = { result: "read", open: run.open, commands: owed!.commands as number, subagents: subagents!.running as number, incarnation: b.key };
+        }
+        if (!(await sameIncarnation(b))) throw new Changed("service changed during lookup");
+        live(b);
+        return work;
+      } catch (e) { return { result: "unknown", reason: detail(e) }; }
     },
 
     async deliver(session, text, mode, onPrepared, call) {
