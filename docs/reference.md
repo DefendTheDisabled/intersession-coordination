@@ -787,8 +787,9 @@ created it then finds the restored job there; no partial job is visible either w
 extract directly into the job directory, rather than staging, do not give this guarantee, so a root
 shared with them does not get it from their restores. Do not edit a closed job's plan behind the
 protocol: a closed job refuses edit claims, so reopen it first. When automatic archiving is
-enabled, the plugin makes one pass per activation, not a continuous sweep; `isc archive` runs on
-demand and `--check` previews eligibility.
+enabled, the plugin makes one pass per activation, not a continuous sweep, and activations that
+start while a pass of the same root is running wait for that pass rather than run their own;
+`isc archive` runs on demand and `--check` previews eligibility.
 
 Git snapshots at `edit-done` and `close` are recovery aids, not coordination
 authority or an attribution of every included byte to the triggering session.

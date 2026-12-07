@@ -1547,6 +1547,89 @@ describe("initialization archive selection (§10.4)", () => {
   });
 });
 
+describe("one shared pass per root (§10.4)", () => {
+  const cfgOf = (root: string, minDormantDays = 1) => ({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays } });
+  const tick = () => new Promise<void>((r) => setTimeout(r, 25));
+  // Holds each archiveJob call at its own gate, in call order, then runs the real transition.
+  const gated = () => {
+    const original = archiveModule.archiveJob;
+    const calls: string[] = [], gates: (() => void)[] = [];
+    const spy = spyOn(archiveModule, "archiveJob").mockImplementation(async (...a: Parameters<typeof original>) => {
+      const held = new Promise<void>((r) => { gates.push(r); });
+      calls.push(a[0]);
+      await held;
+      return original(...a);
+    });
+    return {
+      calls,
+      reached: async (n: number) => { for (let i = 0; i < 200 && calls.length < n; i++) await tick(); return calls.length; },
+      release: (i: number) => gates[i]!(),
+      releaseAll: () => { for (const g of gates) g(); },
+      restore: () => spy.mockRestore(),
+    };
+  };
+  const settledFlag = (p: Promise<unknown>) => { const s = { done: false }; void p.then(() => { s.done = true; }); return s; };
+
+  test("a pass started while another of the same root runs is that pass: each job archived once, the second caller logs nothing and returns when it ends", async () => {
+    const root = await newRoot(), a = await makeJob(root, terminalLog(20), "job-a"), b = await makeJob(root, terminalLog(10), "job-b");
+    const g = gated(), log1: string[] = [], log2: string[] = [];
+    try {
+      const p1 = initializationArchivePass(cfgOf(root), collect(log1));
+      expect(await g.reached(1)).toBe(1);
+      // The same root, spelled with a trailing separator.
+      const p2 = initializationArchivePass(cfgOf(`${root}${process.platform === "win32" ? "\\" : "/"}`), collect(log2));
+      const second = settledFlag(p2);
+      await tick(); await tick();
+      expect(second.done).toBe(false);
+      expect(g.calls).toHaveLength(1);
+      g.release(0);
+      expect(await g.reached(2)).toBe(2);
+      expect(second.done).toBe(false);
+      g.releaseAll();
+      await Promise.all([p1, p2]);
+    } finally { g.releaseAll(); g.restore(); }
+    expect(g.calls).toEqual([a, b]);
+    expect(log1).toEqual([`isc: archived ${archivePathOf(a)}`, `isc: archived ${archivePathOf(b)}`]);
+    expect(log2).toEqual([]);
+    expect(await exists(a)).toBe(false);
+    expect(await exists(b)).toBe(false);
+  });
+
+  test("passes of different roots, or of one root under a different dormancy, do not wait for each other", async () => {
+    const r1 = await newRoot(), r2 = await newRoot();
+    const j1 = await makeJob(r1, terminalLog(20), "job-a"), j2 = await makeJob(r2, terminalLog(20), "job-a");
+    const g = gated(), log1: string[] = [], log2: string[] = [], log3: string[] = [];
+    try {
+      const p1 = initializationArchivePass(cfgOf(r1), collect(log1));
+      expect(await g.reached(1)).toBe(1);
+      const p2 = initializationArchivePass(cfgOf(r2), collect(log2));
+      const p3 = initializationArchivePass(cfgOf(r1, 2), collect(log3));
+      // Each reached its own transition while the first was still held.
+      expect(await g.reached(3)).toBe(3);
+      expect([...g.calls].sort()).toEqual([j1, j1, j2].sort());
+      // The first root's two passes are kept apart by the transition alone: release the first, then the other.
+      g.release(0);
+      g.release(g.calls.indexOf(j2));
+      await Promise.all([p1, p2]);
+      g.releaseAll();
+      await p3;
+    } finally { g.releaseAll(); g.restore(); }
+    expect(log1).toEqual([`isc: archived ${archivePathOf(j1)}`]);
+    expect(log2).toEqual([`isc: archived ${archivePathOf(j2)}`]);
+    expect(log3).toEqual(["isc: skipping proj/job-a: already archived by a concurrent pass"]);
+  });
+
+  test("a call after the pass ended starts a new one", async () => {
+    const root = await newRoot(), first = await makeJob(root, terminalLog(20), "job-a");
+    const logs1: string[] = [], logs2: string[] = [];
+    await initializationArchivePass(cfgOf(root), collect(logs1));
+    expect(logs1).toEqual([`isc: archived ${archivePathOf(first)}`]);
+    const later = await makeJob(root, terminalLog(10), "job-b");
+    await initializationArchivePass(cfgOf(root), collect(logs2));
+    expect(logs2).toEqual([`isc: archived ${archivePathOf(later)}`]);
+  });
+});
+
 describe("U-9 positive acquisition absence", () => {
   test("U-9 confirmed-absent job is NOT_FOUND with exact details and no callback (R-4)", async () => {
     const root = await newRoot(), dir = await makeJob(root, terminalLog(5));

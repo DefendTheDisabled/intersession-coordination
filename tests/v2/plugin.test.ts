@@ -8,6 +8,8 @@ import { DEFAULT_VALUES } from "../../src/core/config.js";
 import { resolveParticipant } from "../../src/core/identity.js";
 import { checkLiveJob } from "../../src/core/paths.js";
 import { renderNotice, resetCache, scanRoot } from "../../src/plugin/notice.js";
+import * as startupModule from "../../src/plugin/startup.js";
+import { archivePass } from "../../src/plugin/startup.js";
 import { noticeKey, unreadSet } from "../../src/plugin/stored-notice.js";
 import entry from "../../src/v2/plugin-entry.js";
 import { type Context, setup, type SkillInfo, type SyntheticNotice } from "../../src/v2/plugin.js";
@@ -349,7 +351,7 @@ async function within<T>(wait: Promise<T>, ms: number, what: string): Promise<T>
 describe("T-6 co-tenant archive startup", () => {
   const terminal = OPENED + line({ seq: 4, kind: "job_close", by: A }) +
     line({ seq: 5, kind: "leave", by: A }) + line({ seq: 6, kind: "leave", by: B });
-  test("two setup activations race one eligible job: the acquisition loser skips, not stops", async () => {
+  test("an activation and a pass of its own, as another process or module instance runs one, race one eligible job: the acquisition loser skips, not stops", async () => {
     await config({ archive: { enabled: true, minDormantDays: 1 } });
     await makeJob("j1", terminal);
     // Both compressions finish before either lock open. Release the loser only after
@@ -380,7 +382,8 @@ describe("T-6 co-tenant archive startup", () => {
       return true;
     });
     try {
-      await Promise.all([activate(), activate()]);
+      const own = archivePass({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays: 1 } }, (m) => void process.stderr.write(`${m}\n`));
+      await Promise.all([activate(), own]);
       const lines = stderr.mock.calls.map((call) => String(call[0]));
       expect(lines.filter((text) => text.startsWith("isc: archived "))).toHaveLength(1);
       expect(lines.filter((text) => text.includes("already archived by a concurrent pass"))).toHaveLength(1);
@@ -393,6 +396,39 @@ describe("T-6 co-tenant archive startup", () => {
     expect(await readdir(join(root, "demo", "_archive"))).toEqual(["j1.tar.gz"]);
     await expect(stat(dir())).rejects.toMatchObject({ code: "ENOENT" });
     await expect(stat(join(dir(), ".lock"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+  test("two setup activations of one module share one pass: one lock taken, one archive, nothing skipped", async () => {
+    await config({ archive: { enabled: true, minDormantDays: 1 } });
+    await makeJob("j1", terminal);
+    const realOpen = fs.open;
+    let opens = 0;
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => { unblock = resolve; });
+    const lockOpens = spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      if (String(args[0]) === join(dir(), ".lock") && args[1] === "wx" && ++opens === 1) await gate;
+      return realOpen(...args);
+    });
+    const original = startupModule.initializationArchivePass;
+    const passes = spyOn(startupModule, "initializationArchivePass").mockImplementation((...a: Parameters<typeof original>) => original(...a));
+    const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const first = activate();
+      for (let i = 0; i < 400 && opens === 0; i++) await Bun.sleep(25);
+      expect(opens).toBe(1);
+      const second = activate();
+      for (let i = 0; i < 400 && passes.mock.calls.length < 2; i++) await Bun.sleep(25);
+      expect(passes.mock.calls).toHaveLength(2);
+      // The second activation's pass is the first's, still held at its lock.
+      expect(passes.mock.results[1]!.value).toBe(passes.mock.results[0]!.value);
+      unblock();
+      await Promise.all([first, second]);
+      const lines = stderr.mock.calls.map((call) => String(call[0]));
+      expect(lines.filter((text) => text.startsWith("isc: archived "))).toHaveLength(1);
+      expect(lines.filter((text) => text.includes("skipping") || text.includes("archive pass stopped"))).toEqual([]);
+      expect(opens).toBe(1);
+    } finally { unblock(); lockOpens.mockRestore(); passes.mockRestore(); stderr.mockRestore(); }
+    expect(await readdir(join(root, "demo"))).toEqual(["_archive"]);
+    expect(await readdir(join(root, "demo", "_archive"))).toEqual(["j1.tar.gz"]);
   });
   test("even an old lock naming this live PID is never broken", async () => {
     await config({ archive: { enabled: true, minDormantDays: 1 } });

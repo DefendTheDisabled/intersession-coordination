@@ -156,7 +156,7 @@ async function rmdir(...args: Parameters<typeof real.rmdir>) {
 await mock.module("node:fs/promises", () => ({ ...real, link, open, readFile, rename, rm, rmdir }));
 ({ withJobLock } = await import("../../src/core/store.js"));
 const { archiveJob } = await import("../../src/core/archive.js");
-const { initializationArchivePass } = await import("../../src/plugin/startup.js");
+const { archivePass, initializationArchivePass } = await import("../../src/plugin/startup.js");
 const { DEFAULT_VALUES } = await import("../../src/core/config.js");
 const cfg: IscConfig = { root, ...DEFAULT_VALUES, archive: { enabled: true, minDormantDays: 1 } };
 const log1: string[] = [], log2: string[] = [], running: Promise<unknown>[] = [], faults: string[] = [];
@@ -173,9 +173,10 @@ async function parked(i: number, pass: Promise<unknown>, label: string): Promise
   const first = await within(Promise.race([slots[i]!.arrived.promise.then(() => "arrived"), pass.then(() => "finished")]), GATE_MS, label);
   if (first !== "arrived") throw new Error(`${label} finished before lock open: ${JSON.stringify({ log1, log2 })}`);
 }
+// Two passes of their own, as two processes or module instances run them: one module instance's activations share one pass.
 async function race(): Promise<void> {
-  const p1 = initializationArchivePass(cfg, warnTo(log1)); running.push(p1); await parked(0, p1, "pass 1");
-  const p2 = initializationArchivePass(cfg, warnTo(log2)); running.push(p2); await parked(1, p2, "pass 2");
+  const p1 = archivePass(cfg, warnTo(log1)); running.push(p1); await parked(0, p1, "pass 1");
+  const p2 = archivePass(cfg, warnTo(log2)); running.push(p2); await parked(1, p2, "pass 2");
   facts.atGate = await snapshot(); slots[0]!.release.resolve();
   facts.status1 = await within(settle(p1), PASS_MS, "first batch"); facts.afterFirst = await snapshot();
   slots[1]!.release.resolve(); facts.status2 = await within(settle(p2), PASS_MS, "second batch"); facts.final = await snapshot();

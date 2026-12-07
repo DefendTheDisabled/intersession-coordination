@@ -1,4 +1,5 @@
 /** Shared configuration startup and initialization archive pass. */
+import { resolve } from "node:path";
 import { archivedMeanwhile, archiveJob, goneWithoutArchive, evaluateEligibility, refusedKeptLive, withCollision } from "../core/archive.js";
 import { type IscConfig, loadConfig } from "../core/config.js";
 import { entryAt } from "../core/entry.js";
@@ -23,8 +24,28 @@ export async function resolveConfig(log: (m: string) => void): Promise<IscConfig
   return cfg;
 }
 
-/** One root-wide automatic pass per plugin-service initialization (§10.4). */
-export async function initializationArchivePass(cfg: IscConfig, log: (m: string) => void): Promise<void> {
+/** The passes running in this module instance, by root and dormancy; an entry lives only while its pass runs. */
+const running = new Map<string, Promise<void>>();
+
+/**
+ * The automatic pass of one location activation (§10.4). Activations of this module instance that start while a pass of
+ * the same root runs wait for that pass instead of running their own; a call after it ends starts a new one. The pass logs
+ * to the activation that started it.
+ */
+export function initializationArchivePass(cfg: IscConfig, log: (m: string) => void): Promise<void> {
+  const key = `${resolve(cfg.root)}\n${cfg.archive.minDormantDays}`;
+  const current = running.get(key);
+  if (current) return current;
+  const pass: Promise<void> = archivePass(cfg, log).finally(() => { if (running.get(key) === pass) running.delete(key); });
+  running.set(key, pass);
+  return pass;
+}
+
+/**
+ * One root-wide pass of its own. Passes that are not shared, in other processes or module instances, are kept apart only
+ * by §10.2's lock and rechecks: one archives a job, the other finds it archived and skips it.
+ */
+export async function archivePass(cfg: IscConfig, log: (m: string) => void): Promise<void> {
   try {
     // An absent root is an empty successful no-op that creates nothing; one that cannot be examined is reported below.
     if (!(await entryAt(cfg.root))) return;
