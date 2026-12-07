@@ -20,6 +20,11 @@ const memory: host.Host = {
   async deliver(session, line, mode, prepared) {
     print({ kind: "deliver", session, line, mode }); prepared("msg_memory"); return { result: "delivered", messageId: "msg_memory", detail: "admitted" };
   },
+  // No owed work, from the incarnation this session's chain names.
+  async work(session) {
+    print({ kind: "work", session });
+    return script.work?.[session] ?? { result: "read", open: false, commands: 0, subagents: 0, incarnation: (script.chains?.[session] ?? chain(node(session))).incarnation };
+  },
 };
 mock.module("../../src/core/host.js", () => ({ ...host, createHost: () => { print({ kind: "host" }); return memory; } }));
 const realReach = { ...reach };

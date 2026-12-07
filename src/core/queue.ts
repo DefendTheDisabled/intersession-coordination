@@ -196,12 +196,26 @@ export class QueueReach {
     if (!holder?.start || sessionOf(holder.record.by) === sessionOf(actor)) { this.candidate = undefined; return; }
     if (old && (old.claim !== holder.record.seq || old.by !== holder.record.by)) this.candidate = undefined;
     if (!this.idleRelease || remaining < 30_000 || this.runtime.monotonic() < this.due) return;
-    const chain = await this.reach.chain(sessionOf(holder.record.by), Date.now() + remaining);
-    const s = chain.sessions[0], answered = this.runtime.monotonic();
-    this.due = answered + 60_000;
+    const end = Date.now() + remaining, chain = await this.reach.chain(sessionOf(holder.record.by), end);
+    const s = chain.sessions[0];
     const positive = chain.complete && s?.state === "idle" && s.busyUnder === 0 && typeof s.idleSince === "number";
+    // An idle session can still have work going on: an attached command whose result it is owed, or a subagent job it
+    // started (CP-ocp-130). A service without that read keeps the rule above; an answer that cannot be used releases nothing.
+    const work = positive ? await this.reach.work(s.session, end) : undefined;
+    // The observation completes with its last answer, and the next is due a minute after that.
+    const answered = this.runtime.monotonic();
+    this.due = answered + 60_000;
     if (!positive) {
       this.idleReport = chain.complete && s && s.state !== "unknown" && s.busyUnder !== null ? "not idle" : `unknown (service: ${chain.reason ?? "state or work under holder unknown"})`;
+      this.candidate = undefined; return;
+    }
+    if (!work || work.result === "unknown" || work.incarnation !== chain.incarnation) {
+      this.idleReport = `unknown (service: ${work?.result === "unknown" ? work.reason : "service changed during lookup"})`;
+      this.candidate = undefined; return;
+    }
+    if (work.result === "read" && (work.open || work.commands > 0 || work.subagents > 0)) {
+      this.idleReport = `not idle: ${[work.open ? "a run is open" : "", work.commands ? `${work.commands} attached command(s) owed` : "",
+        work.subagents ? `${work.subagents} subagent(s) running` : ""].filter(Boolean).join(", ")}`;
       this.candidate = undefined; return;
     }
     const prior = this.candidate;

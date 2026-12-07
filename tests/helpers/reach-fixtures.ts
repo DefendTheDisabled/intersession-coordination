@@ -11,16 +11,28 @@ export const node = (session: string, parent: string | null = null, fields: Part
 });
 /** A complete chain names its service incarnation, as the built-in host's always does. */
 export const chain = (...sessions: ReachSession[]): Chain => ({ complete: true, sessions, incarnation: "fixture-incarnation" });
-/** An in-memory host: no registration, file or request is ever touched. */
+/**
+ * An in-memory host: no registration, file or request is ever touched. Its activity read reports no owed work, from
+ * the incarnation its last chain for that session named, as a current service does.
+ */
 export function fake(docs: Record<string, Chain> = {}, changes: Partial<Host> = {}, ms = 25) {
   const calls: { kind: string; session: string; options: HostCall; line?: string; mode?: string }[] = [];
+  const named = new Map<string, string | undefined>(), { chain: changedChain, ...rest } = changes;
   const host: Host = {
-    async chain(session, options) { calls.push({ kind: "chain", session, options }); return docs[session] ?? chain(node(session)); },
+    async chain(session, options) {
+      calls.push({ kind: "chain", session, options });
+      const v = await (changedChain?.(session, options) ?? docs[session] ?? chain(node(session)));
+      named.set(session, v.incarnation); return v;
+    },
+    async work(session, options) {
+      calls.push({ kind: "work", session, options });
+      return { result: "read", open: false, commands: 0, subagents: 0, incarnation: named.get(session) ?? "fixture-incarnation" };
+    },
     async deliver(session, line, mode, prepared, options) {
       calls.push({ kind: "deliver", session, line, mode, options }); prepared(`msg_${session}`);
       return { result: "delivered", messageId: `msg_${session}`, detail: "admitted" };
     },
-    ...changes,
+    ...rest,
   };
   const reach = new Reach(host, { chain: ms, deliver: ms });
   return { reach, host, calls, deliveries: () => calls.filter((c) => c.kind === "deliver") };
