@@ -71,10 +71,13 @@ The displayed values are the defaults apart from the explicit root.
   itself are not held to them. Every limit counts Unicode code points. A command whose input exceeds a limit is
   refused with a validation error (exit 5); nothing is shortened. The limits apply to new command
   input; they do not invalidate older stored records.
-- Archiving requires a closed job with no unread messages owed to any active participant and the
+- Archiving requires a closed job, no unread messages owed to the user's active membership, and the
   configured dormancy (at least one day) since the log's last accepted record of any kind: a post,
-  read, dismissal, join, leave, close or claim. Commands that only inspect a job, such as `list`,
-  `status` and `view`, write no record and so do not restart the dormancy.
+  read, dismissal, join, leave, close or claim. Unread messages owed to agent sessions do not keep a
+  closed job live: the archive keeps every record, and `reopen` restores each member's cursor.
+  Commands that only inspect a job, such as `list`, `status`, `view` and `read` with `--seq`, `--ids`,
+  `--group` or `--no-advance`, write no record and so do not restart the dormancy; nor does a
+  `dismiss` that leaves the cursor where it was, or a `leave` by a member already departed.
 - `queue.idleRelease` is opt-in and reads session state from the acf-opencode service
   ([Waking](#waking)). A blocked `wait` can release another session's started front claim, and
   only after two complete observations of that claim's session at least one minute apart. An

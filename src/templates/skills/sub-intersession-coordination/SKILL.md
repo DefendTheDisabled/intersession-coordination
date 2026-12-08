@@ -138,7 +138,7 @@ Post `--tag FRICTION` when coordination costs you something — a message you mi
 
 ## Archived jobs
 
-Finished jobs compress after a dormancy window. Find them with `isc status --archived`, and inspect one in memory without restoring or joining with `isc view --job <project>/<id> --archive` (`--json` adds summary, roster and plan-change evidence). `isc restore --job <id>` alone makes a closed live copy. To resume a finished topic, run `isc reopen --job <id> --uuid <full> --reason "<why>"`, then post the resumed work in `main`: reopening sends no message.
+A closed job compresses once its log has had no new record for a dormancy window, ten days by default, even if some agent sessions never read it; it then stops appearing in new notices. Find archived jobs with `isc status --archived`, and inspect one in memory without restoring or joining with `isc view --job <project>/<id> --archive` (`--json` adds summary, roster and plan-change evidence). `isc restore --job <id>` alone makes a closed live copy. To resume a finished topic, run `isc reopen --job <id> --uuid <full> --reason "<why>"`, then post the resumed work in `main`: reopening sends no message.
 
 ## Context handling
 

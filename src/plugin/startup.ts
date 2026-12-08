@@ -29,7 +29,8 @@ export async function resolveConfig(log: (m: string) => void): Promise<IscConfig
  * The eligibility rule a pass applies (§10). Activations join only a pass that applies the same rule, so after a hot
  * reload a build with another rule never takes an older build's pass for its own. Change it when the rule changes.
  */
-export const ARCHIVE_RULE = "terminal-dormant";
+// 1.3.0: a closed job archives once dormant, whatever agent sessions never read (CP-int-021).
+export const ARCHIVE_RULE = "closed-dormant";
 
 /**
  * The passes running in this service process, by physical root, dormancy and rule; an entry lives only while its pass

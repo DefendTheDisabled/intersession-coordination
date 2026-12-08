@@ -16,10 +16,11 @@ import { archiveJob, evaluateEligibility, plainTree, publishExclusive, readArchi
 import { DEFAULT_VALUES } from "../../src/core/config.js";
 import { IscError } from "../../src/core/errors.js";
 import { commitBoundary, initJobRepo } from "../../src/core/git.js";
-import { nowTs } from "../../src/core/model.js";
+import { nowTs, tsToInstant } from "../../src/core/model.js";
 import { archivePathOf, checkLiveJob } from "../../src/core/paths.js";
-import { replay } from "../../src/core/replay.js";
+import { replay, unreadFor } from "../../src/core/replay.js";
 import { withJobLock } from "../../src/core/store.js";
+import { resetCache, scanRoot } from "../../src/plugin/notice.js";
 import { ARCHIVE_RULE, archivePassKey, initializationArchivePass } from "../../src/plugin/startup.js";
 
 const A = "Writer-Primary@proj:ses_a";
@@ -75,6 +76,26 @@ function owedLog(days: number): string {
     L({ seq: 3, kind: "join", ts: t, by: B, groups: ["main"], start_at: 3 }) +
     L({ seq: 4, kind: "message", ts: t, by: A, group: "main", tag: "NOTE", body: "hello" }) +
     L({ seq: 5, kind: "job_close", ts: t, by: A })
+  );
+}
+
+const USER = "user@human:user";
+
+/**
+ * Closed with the user's console membership still active and owed — an interrupted post (§6.3.3) — and B owed too.
+ * `user` "read" drains the user's unread before the close; `user` "left" departs it instead.
+ */
+function userLog(days: number, user: "owed" | "read" | "left" = "owed"): string {
+  const t = tsDaysAgo(days);
+  return (
+    L({ seq: 1, kind: "job_open", ts: t, by: A, title: "coordination" }) +
+    L({ seq: 2, kind: "join", ts: t, by: A, groups: ["main"], start_at: 1 }) +
+    L({ seq: 3, kind: "join", ts: t, by: B, groups: ["main"], start_at: 3 }) +
+    L({ seq: 4, kind: "join", ts: t, by: USER, groups: ["main"], start_at: 4 }) +
+    L({ seq: 5, kind: "message", ts: t, by: A, group: "main", tag: "NOTE", body: "hello" }) +
+    (user === "read" ? L({ seq: 6, kind: "read", ts: t, by: USER, through: 5 }) : "") +
+    (user === "left" ? L({ seq: 6, kind: "leave", ts: t, by: USER }) : "") +
+    L({ seq: user === "owed" ? 6 : 7, kind: "job_close", ts: t, by: A })
   );
 }
 
@@ -187,10 +208,64 @@ describe("terminal archive eligibility (§10, AC17)", () => {
     expect(r.reason).toBe("the job is open");
   });
 
-  test("a closed job whose active participant is still owed a message is not terminal", () => {
+  test("a closed, dormant job still owed to an agent session is eligible (CP-int-021)", () => {
     const r = evaluateEligibility(replay(owedLog(500)), 1);
+    expect(r.eligible).toBe(true);
+    expect(r.reason).toMatch(/^closed with 1 active participant\(s\) still owed and dormant for 500\.00 day\(s\) since /);
+    expect(evaluateEligibility(replay(owedLog(10.5)), 10).eligible).toBe(true);
+  });
+
+  test("an agent's unread does not shorten the quiet period", () => {
+    const r = evaluateEligibility(replay(owedLog(9.5)), 10);
     expect(r.eligible).toBe(false);
-    expect(r.reason).toMatch(/still owed 1 message/);
+    expect(r.reason).toMatch(/^closed with 1 active participant\(s\) still owed, but dormant for only 9\.50 of the required 10 day\(s\) since /);
+  });
+
+  test("the quiet period ends exactly minDormantDays after the last record, owed agents or not", () => {
+    for (const log of [owedLog(0), terminalLog(0)]) {
+      const state = replay(log), last = tsToInstant(state.lastActivityTs as string);
+      expect(evaluateEligibility(state, 10, last + 10 * DAY - 1).eligible).toBe(false);
+      expect(evaluateEligibility(state, 10, last + 10 * DAY).eligible).toBe(true);
+    }
+  });
+
+  test("a record inside the quiet period keeps an owed job live: one owed reader's receipt", () => {
+    // B and a third session C are owed; C's consuming read lands today, B stays owed.
+    const C = "Writer-Third@proj:ses_c", t = tsDaysAgo(30);
+    const log =
+      L({ seq: 1, kind: "job_open", ts: t, by: A, title: "c" }) +
+      L({ seq: 2, kind: "join", ts: t, by: A, groups: ["main"], start_at: 1 }) +
+      L({ seq: 3, kind: "join", ts: t, by: B, groups: ["main"], start_at: 3 }) +
+      L({ seq: 4, kind: "join", ts: t, by: C, groups: ["main"], start_at: 4 }) +
+      L({ seq: 5, kind: "message", ts: t, by: A, group: "main", tag: "NOTE", body: "hello" }) +
+      L({ seq: 6, kind: "job_close", ts: t, by: A });
+    expect(evaluateEligibility(replay(log), 10).eligible).toBe(true);
+    const later = log + L({ seq: 7, kind: "read", ts: tsDaysAgo(0), by: C, through: 5 });
+    const r = evaluateEligibility(replay(later), 10);
+    expect(r.eligible).toBe(false);
+    expect(r.reason).toMatch(/^closed with 1 active participant\(s\) still owed, but dormant for only 0\.00 /);
+  });
+
+  test("unread owed to the user's active membership keeps a closed job live, however old", () => {
+    const r = evaluateEligibility(replay(userLog(500)), 1);
+    expect(r.eligible).toBe(false);
+    expect(r.reason).toBe("closed, but the user is still owed 1 message(s)");
+  });
+
+  test("the user's active membership with nothing unread, or a departed one, does not keep it live", () => {
+    for (const user of ["read", "left"] as const) {
+      const r = evaluateEligibility(replay(userLog(20, user)), 10);
+      expect(r.eligible).toBe(true);
+      expect(r.reason).toMatch(/^closed with 1 active participant\(s\) still owed and dormant for 20\.00 /); // B, not the user
+    }
+  });
+
+  test("an older log's session named 'user' under another identity is treated as the user", () => {
+    const state = replay(userLog(500));
+    const legacy = state.participants.map((p) => (p.sessionId === "user" ? { ...p, by: "Old-Agent@proj:user" } : p));
+    const r = evaluateEligibility({ ...state, participants: legacy }, 1);
+    expect(r.eligible).toBe(false);
+    expect(r.reason).toMatch(/the user is still owed 1 message/);
   });
 
   test("a closed job with an empty active roster is vacuously terminal", () => {
@@ -1258,7 +1333,7 @@ test.if(process.platform !== "win32")("under a 022 umask, the _archive folder IS
 describe("archive transition gates (§10.2, AC17)", () => {
   test("a mutating archive of an ineligible job is VALIDATION and touches nothing", async () => {
     const root = await newRoot();
-    const dir = await makeJob(root, owedLog(500));
+    const dir = await makeJob(root, userLog(500));
     const err = await archiveJob(dir, 1, noop).catch((e) => e);
     expect((err as IscError).code).toBe("VALIDATION");
     expect((err as IscError).message).toMatch(/not eligible/);
@@ -1523,7 +1598,7 @@ describe("initialization archive selection (§10.4)", () => {
     const later = await makeJob(root, terminalLog(10), "job-b");
     const ineligible = await Promise.all([
       makeJob(root, openLog(30), "open"),
-      makeJob(root, owedLog(30), "owed"),
+      makeJob(root, userLog(30), "owed"),
       makeJob(root, terminalLog(0), "recent"),
     ]);
     const logs: string[] = [];
@@ -1544,6 +1619,51 @@ describe("initialization archive selection (§10.4)", () => {
       expect(await exists(dir)).toBe(true);
       expect(await exists(archivePathOf(dir))).toBe(false);
     }
+  });
+
+  test("startup archives a quiet closed job still owed to agents, keeping its unread, and leaves the user's owed job live (CP-int-021)", async () => {
+    const root = await newRoot();
+    const agents = await makeJob(root, owedLog(20), "agents-owed");
+    const user = await makeJob(root, userLog(20), "user-owed");
+    const recent = await makeJob(root, owedLog(5), "agents-recent");
+    const logs: string[] = [];
+    await initializationArchivePass({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays: 10 } }, collect(logs));
+
+    expect(logs).toEqual([`isc: archived ${archivePathOf(agents)}`]);
+    expect(await exists(agents)).toBe(false);
+    const archived = (await readArchive(agents)).state;
+    expect(archived.closed).toBe(true);
+    expect(unreadFor(archived, archived.bySession.get("ses_b")!).map((m) => m.seq)).toEqual([4]); // B's unread is kept
+    for (const dir of [user, recent]) {
+      expect((await checkLiveJob(dir)).ok).toBe(true);
+      expect(await exists(archivePathOf(dir))).toBe(false);
+    }
+  });
+
+  test("a restored closed job still owed to agents is not archived again while its archive remains", async () => {
+    const root = await newRoot();
+    const dir = await makeJob(root, owedLog(20), "agents-owed");
+    const archive = await archiveJob(dir, 10, noop);
+    const before = await readFile(archive);
+    await restoreJob(dir, noop);
+    const logs: string[] = [];
+    await initializationArchivePass({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays: 10 } }, collect(logs));
+    expect(logs).toEqual([`isc: skipping proj/agents-owed: a final archive already exists at ${archive}`]);
+    expect((await checkLiveJob(dir)).ok).toBe(true);
+    expect(await readFile(archive)).toEqual(before);
+  });
+
+  test("an owed session's notice: present while the closed job is live, gone once it archives, back with its unread after restore", async () => {
+    resetCache();
+    const root = await newRoot();
+    const dir = await makeJob(root, owedLog(20), "agents-owed");
+    const unreadOf = async () => (await scanRoot(root, "ses_b", noop)).map((j) => [j.canonical, j.unread.map((m) => m.seq)]);
+    expect(await unreadOf()).toEqual([["proj/agents-owed", [4]]]);
+    await initializationArchivePass({ ...DEFAULT_VALUES, root, archive: { enabled: true, minDormantDays: 10 } }, noop);
+    expect(await exists(dir)).toBe(false);
+    expect(await unreadOf()).toEqual([]);
+    await restoreJob(dir, noop);
+    expect(await unreadOf()).toEqual([["proj/agents-owed", [4]]]);
   });
 });
 
@@ -1632,7 +1752,7 @@ describe("one shared pass per root (§10.4)", () => {
   // The host evaluates a fresh copy of ISC's modules for each location; the passes are shared through the process.
   const passSlot = () => (globalThis as unknown as Record<symbol, Map<string, Promise<void>>>)[Symbol.for("intersession-coordination.archive-passes.v1")]!;
 
-  test("a pass another copy of ISC's modules runs under the same key is joined; one under another rule is not", async () => {
+  test("a pass another copy of ISC's modules runs under the same key is joined; one under 1.2.2's rule is not", async () => {
     const root = await newRoot(), job = await makeJob(root, terminalLog(20), "job-a"), cfg = cfgOf(root);
     const key = await archivePassKey(cfg);
     expect(key).toBe(`${await realpath(root)}\n1\n${ARCHIVE_RULE}`);
@@ -1653,10 +1773,11 @@ describe("one shared pass per root (§10.4)", () => {
       // The other copy's pass did the work (here, none): this call ran no pass of its own.
       expect(await exists(job)).toBe(true);
       slot.delete(key);
-      slot.set(key.replace(`\n${ARCHIVE_RULE}`, "\nanother-rule"), new Promise<void>(() => {}));
+      // ISC 1.2.2's rule tag: a 1.3.0 activation after a hot reload must not join a pass of the earlier rule.
+      slot.set(key.replace(`\n${ARCHIVE_RULE}`, "\nterminal-dormant"), new Promise<void>(() => {}));
       await initializationArchivePass(cfg, collect(logs2));
       expect(logs2).toEqual([`isc: archived ${archivePathOf(job)}`]);
-    } finally { finish(); slot.delete(key); slot.delete(key.replace(`\n${ARCHIVE_RULE}`, "\nanother-rule")); }
+    } finally { finish(); slot.delete(key); slot.delete(key.replace(`\n${ARCHIVE_RULE}`, "\nterminal-dormant")); }
     expect(await exists(job)).toBe(false);
   });
 

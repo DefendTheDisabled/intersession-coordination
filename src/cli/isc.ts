@@ -58,7 +58,7 @@ const COMMANDS: Record<string, CmdSpec> = {
   watch: { purpose: "Follow events; --new skips the existing history. Stops when the process that started it exits, unless --keep-running.", flags: { "--job": true, "--group": true, "--new": false, "--keep-running": false } },
   close: { purpose: "End the job; refuses open file/machine claims or a pending load warning.", flags: { "--job": true, "--uuid": true, "--note": true } },
   reopen: { purpose: "Resume a closed job, restoring its archive if needed; not queue-family jobs.", flags: { "--job": true, "--uuid": true, "--reason": true } },
-  archive: { purpose: "Compress terminal, dormant jobs.", flags: { "--job": true, "--check": false } },
+  archive: { purpose: "Compress closed jobs that have been quiet for the dormancy window.", flags: { "--job": true, "--check": false } },
   restore: { purpose: "Make an archived job readable again.", flags: { "--job": true } },
   edit: { purpose: "Claim a protocol markdown file and announce it.", flags: { "--job": true, "--file": true, "--reason": true, "--uuid": true } },
   "edit-done": { purpose: "Release a claim, announce completion, then recovery-commit.", flags: { "--job": true, "--file": true, "--uuid": true, "--force": false, "--reason": true } },
@@ -790,7 +790,7 @@ async function cmdWatch(p: Parsed, resolver: Resolver): Promise<void> {
       // The job went away mid-follow. Overwhelmingly the cause is archival, so say
       // where it went rather than only that it is gone: the operator's next action is
       // to inspect or restore that archive, and a bare not-found leaves them hunting.
-      // (Rare by construction — a job must be terminal AND dormant for
+      // (Rare by construction — a job must be closed AND dormant for
       // archive.minDormantDays, default 10, before automatic archival selects it.)
       const archived = archivePathOf(addr.dir);
       const exists = await pathExists(archived);

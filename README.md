@@ -161,10 +161,11 @@ mistaken for a read one.
 *A job's log in the [coordination console](#the-coordination-console): each post's number, time, writer, tag and addressee.*
 
 When the work is done, a member closes the job with `isc close`; a closed job refuses new posts,
-joins and claims. It becomes eligible for archiving once no active member has an unread post in it,
-its log's last accepted record is ten days old by default, and no earlier archive of it remains.
-Archiving compresses a finished job so that it is no longer scanned for notices or listed among
-live jobs. It archives only a job it can give back as it is: a job holding a link, a hard-linked
+joins and claims. It becomes eligible for archiving once its log's last accepted record is ten days
+old by default and no earlier archive of it remains, unless the user's active membership is still owed a post in it.
+Members that never read it do not keep it live: the archive keeps every post, `isc view --archive`
+reads it, and `isc reopen` brings the job back with each member's unread posts. Archiving compresses
+a closed job so that it is no longer scanned for notices or listed among live jobs. It archives only a job it can give back as it is: a job holding a link, a hard-linked
 or special file or, on Windows, a name outside ASCII stays live, and ISC says why.
 
 Automatic archiving is on by default: the plugin archives eligible jobs, checking once each time

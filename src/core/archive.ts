@@ -1,8 +1,10 @@
 /**
  * Archive, restore and read-only archive inspection.
  *
- * Terminality — closed with an empty unread set for every active participant — supplies
- * the "finished versus merely old" guarantee age alone cannot. That is why no
+ * Archive eligibility is a chosen policy, not proof that every recipient's work is done: a
+ * closed job that nobody has written in for the dormancy period, with no unread owed to the
+ * user's active membership, archives whatever agent sessions never read; the archive keeps
+ * every record readable, and reopen brings the job back. Closing keeps open work live. That is why no
  * accumulation threshold, size trigger, archive-until-satisfied loop or
  * candidate-preference heuristic exists here, and why none should be added.
  *
@@ -30,7 +32,8 @@ import { entryAt, lstatOrAbsent, realpathOrAbsent } from "./entry.js";
 import { DIR_MODE, FILE_MODE, POSIX } from "./modes.js";
 import { fullyQualified } from "./service-location.js";
 import { archiveDirOf, archivePathOf, checkLiveJob } from "./paths.js";
-import { type JobState, isTerminal, replay, replayFile, unreadFor } from "./replay.js";
+import { USER_UUID } from "./identity.js";
+import { type JobState, type Participant, replay, replayFile, unreadFor } from "./replay.js";
 import { type Warn, isPositivelyDead, stillMine, withJobLock } from "./store.js";
 
 /**
@@ -292,11 +295,15 @@ export interface Eligibility {
   reason: string;
 }
 
+/** The user's console membership (§6.3.3): its record identity, or the reserved session name an older log may hold. */
+const isUser = (p: Participant): boolean => p.by === USER_UUID || p.sessionId === "user";
+
 /**
- * Terminal AND dormant for at least `minDormantDays` × 24 elapsed hours (§10).
+ * Closed AND dormant for at least `minDormantDays` × 24 elapsed hours, with no unread owed to the user (§10).
  *
- * Terminality is evaluated FIRST and short-circuits, because it is the complete
- * eligibility precondition before dormancy: age alone never qualifies a job.
+ * A closed job's unread owed to agent sessions does not keep it live: a session that never reads it would hold it forever,
+ * and the archive keeps every record readable (`view --archive`) and restorable with its cursors (`reopen`). Unread owed
+ * to an active user membership does keep it live.
  *
  * Dormancy is measured from §5.4 `Last activity` — the `ts` of the highest-sequence
  * VALID record, which deliberately includes post-close `read`, `dismiss` and `leave`
@@ -307,13 +314,13 @@ export interface Eligibility {
 export function evaluateEligibility(state: JobState, minDormantDays: number, now = Date.now()): Eligibility {
   if (!state.closed) return { eligible: false, reason: "the job is open" };
 
-  const owed = state.participants.find((p) => p.active && unreadFor(state, p).length > 0);
-  if (owed) {
-    const n = unreadFor(state, owed).length;
-    return { eligible: false, reason: `closed, but active participant ${owed.sessionId} is still owed ${n} message(s)` };
+  const user = state.participants.find((p) => p.active && isUser(p) && unreadFor(state, p).length > 0);
+  if (user) {
+    const n = unreadFor(state, user).length;
+    return { eligible: false, reason: `closed, but the user is still owed ${n} message(s)` };
   }
-  // `isTerminal` remains the authority; the search above only supplies a specific reason.
-  if (!isTerminal(state)) return { eligible: false, reason: "the job is not terminal" };
+  const owed = state.participants.filter((p) => p.active && unreadFor(state, p).length > 0).length;
+  const how = owed ? `closed with ${owed} active participant(s) still owed` : "terminal";
 
   if (state.lastActivityTs === null) {
     return { eligible: false, reason: "the log has no valid record to date last activity from" };
@@ -327,12 +334,12 @@ export function evaluateEligibility(state: JobState, minDormantDays: number, now
   if (elapsedDays < minDormantDays) {
     return {
       eligible: false,
-      reason: `terminal, but dormant for only ${elapsedDays.toFixed(2)} of the required ${minDormantDays} day(s) since ${state.lastActivityTs}`,
+      reason: `${how}, but dormant for only ${elapsedDays.toFixed(2)} of the required ${minDormantDays} day(s) since ${state.lastActivityTs}`,
     };
   }
   return {
     eligible: true,
-    reason: `terminal and dormant for ${elapsedDays.toFixed(2)} day(s) since ${state.lastActivityTs}`,
+    reason: `${how} and dormant for ${elapsedDays.toFixed(2)} day(s) since ${state.lastActivityTs}`,
   };
 }
 
@@ -341,7 +348,7 @@ const pathExists = entryAt;
 
 /**
  * §10.2 step 1 makes an existing final archive a hard `VALIDATION` failure, so a job
- * whose archive is already present cannot be archived however terminal and dormant it
+ * whose archive is already present cannot be archived however closed and dormant it
  * is. `--check` is a preview of what a mutating run would do (§6.3.12), and reporting
  * such a job as "eligible" would be actively misleading — it would fail immediately.
  */
