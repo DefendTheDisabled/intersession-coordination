@@ -9,6 +9,7 @@ export interface ReachSession {
   session: string; parent: string | null; isRoot: boolean; agent?: string;
   state: "running" | "idle" | "unknown"; idleSince: number | null; busyUnder: number | null;
   activity: { tools: { name: string; sinceMs: number; basis: "call" }[] } | null;
+  archived?: boolean | null;
 }
 /** `incarnation` is the host's in-memory binding key for a complete chain; it is compared, never printed. */
 export interface Chain { complete: boolean; reason?: string; sessions: ReachSession[]; incarnation?: string }
@@ -43,6 +44,7 @@ function chainShape(v: any, asked: string): v is Chain {
       && (s.parent === null || (typeof s.parent === "string" && isValidSession(s.parent)))
       && typeof s.isRoot === "boolean" && s.isRoot === (s.parent === null)
       && (s.agent === undefined || typeof s.agent === "string")
+      && (s.archived === undefined || s.archived === null || typeof s.archived === "boolean")
       && ["running", "idle", "unknown"].includes(s.state) && (s.idleSince === null || number(s.idleSince))
       && (s.busyUnder === null || (Number.isSafeInteger(s.busyUnder) && s.busyUnder >= 0))
       && (i === v.sessions.length - 1 || s.parent === v.sessions[i + 1]?.session)
@@ -83,9 +85,10 @@ export class Reach {
   constructor(private host: Host = createHost(), private limits = { chain: 10_000, deliver: 45_000 }) {}
   private async bounded<T>(action: (signal: AbortSignal, end: number) => Promise<T>, ms: number, deadline: number): Promise<T> {
     if (this.unsettled) throw new Error("previous service call still unsettled");
-    const remaining = Math.min(ms, deadline - Date.now());
+    const now = Date.now(), end = Math.min(deadline, now + ms);
+    const remaining = end - now;
     if (remaining <= 0) throw new Error("budget exhausted");
-    const controller = new AbortController(), end = Date.now() + remaining;
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     this.unsettled = true;
     const pending = Promise.resolve().then(() => action(controller.signal, end));
@@ -96,9 +99,10 @@ export class Reach {
       })]);
     } finally { clearTimeout(timer); }
   }
-  async chain(session: string, deadline = Infinity): Promise<Chain> {
+  async chain(session: string, deadline = Infinity, requireUnarchived = false): Promise<Chain> {
     try {
-      const v = await this.bounded((signal, end) => this.host.chain(session, { signal, deadline: end }), this.limits.chain, deadline);
+      const v = await this.bounded((signal, end) => this.host.chain(session, { signal, deadline: end,
+        ...(requireUnarchived ? { requireUnarchived: true } : {}) }), this.limits.chain, deadline);
       return chainShape(v, session) ? v : unknownChain("malformed chain");
     } catch (e) { return unknownChain(errorDetail(e)); }
   }
@@ -107,7 +111,8 @@ export class Reach {
    * pointer first bring its session back from the archive; the last outcome the host reported is returned whatever
    * becomes of the pointer, since that request is made before the pointer is prepared.
    */
-  async deliver(session: string, line: string, mode: "turn" | "store", deadline = Infinity, description?: string, incarnation?: string, unarchive = false): Promise<Delivery> {
+  async deliver(session: string, line: string, mode: "turn" | "store", deadline = Infinity, description?: string,
+    incarnation?: string, unarchive = false, requireUnarchived = false): Promise<Delivery> {
     let prepared: string | undefined;
     let called = false;
     let restored: Unarchive | undefined;
@@ -118,7 +123,7 @@ export class Reach {
         called = true;
         if (text(id) && prepared === undefined) prepared = id;
       }, { signal, deadline: end, ...(description === undefined ? {} : { description }), ...(incarnation === undefined ? {} : { incarnation }),
-        ...(unarchive && mode === "turn" ? { onUnarchive } : {}) }),
+        ...(requireUnarchived ? { requireUnarchived: true } : unarchive && mode === "turn" ? { onUnarchive } : {}) }),
       this.limits.deliver, deadline);
       if (!object(v) || !["delivered", "refused", "unknown", "failed"].includes(v.result) || typeof v.detail !== "string"
         || (v.messageId !== undefined && !text(v.messageId)) || (v.result === "delivered" && !prepared)

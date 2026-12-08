@@ -4,6 +4,7 @@ import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeF
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import * as fs from "node:fs/promises";
+import { PassThrough } from "node:stream";
 import { DEFAULT_VALUES } from "../../src/core/config.js";
 import { resolveParticipant } from "../../src/core/identity.js";
 import { checkLiveJob } from "../../src/core/paths.js";
@@ -13,6 +14,7 @@ import { archivePass } from "../../src/plugin/startup.js";
 import { noticeKey, unreadSet } from "../../src/plugin/stored-notice.js";
 import entry from "../../src/v2/plugin-entry.js";
 import { type Context, setup, type SkillInfo, type SyntheticNotice } from "../../src/v2/plugin.js";
+import { Monitor } from "../../src/monitor/holder.js";
 
 const A = "a@demo:ses_a";
 const B = "b@demo:ses_b";
@@ -191,6 +193,100 @@ afterEach(async () => {
   else process.env.XDG_CONFIG_HOME = previousXdg;
   resetCache();
   await rm(scratch, { recursive: true, force: true });
+});
+
+test("the actual plugin does not try to start its monitor at the default off setting", async () => {
+  const key = Symbol.for("intersession-coordination.memory-monitor.v1");
+  const globals = globalThis as typeof globalThis & { [key]?: Monitor };
+  const prior = globals[key], priorState = process.env.XDG_STATE_HOME;
+  const lines: string[] = [];
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+    if (String(chunk).startsWith("isc memory monitor: ")) lines.push(String(chunk));
+    return true;
+  });
+  async function checkFresh() {
+    delete globals[key];
+    const cleanup = await setup(new FakeHost(root).ctx);
+    try { expect(globals[key]).toBeInstanceOf(Monitor); }
+    finally { await cleanup?.(); }
+    return lines.splice(0);
+  }
+  try {
+    // Explicit ISC root remains valid. A monitor incorrectly turned on reaches a known
+    // refusal before it can build or spawn anything, even under the forced-on mutant.
+    process.env.XDG_STATE_HOME = "relative-monitor-state";
+    expect(await checkFresh()).toEqual([]);
+    await config({ queue: { memoryMonitor: true } });
+    const supported = process.platform === "linux" || (process.platform === "win32" && process.arch === "x64");
+    expect(await checkFresh()).toEqual([`isc memory monitor: ${supported ? "no default home location" : "unsupported platform"}\n`]);
+  } finally {
+    if (priorState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = priorState;
+    if (prior === undefined) delete globals[key]; else globals[key] = prior;
+    stderr.mockRestore();
+  }
+});
+
+test("monitor default is inert on the actual shell hook; a stalled monitor does not delay any hook", async () => {
+  // Core's platform-neutral hook callback is the same one used on Windows. The child is a
+  // held pipe + exit promise, so no compiler, service or process is launched by this check.
+  const key = Symbol.for("intersession-coordination.memory-monitor.v1");
+  const globals = globalThis as typeof globalThis & { [key]?: Monitor };
+  const prior = globals[key], report = new PassThrough();
+  let finish!: (code: number) => void, startCount = 0, closeCount = 0, buildCount = 0;
+  let built!: (path: string) => void;
+  const shouldClose = () => {};
+  const delayed = new Promise<string>((done) => { built = done; });
+  const stopped = new Promise<number>((done) => { finish = done; });
+  const offEvent = { env: { WSLENV: "OLD/p:" } };
+  let offCleanup: (() => Promise<void>) | void = undefined, onCleanup: (() => Promise<void>) | void = undefined;
+  let secondCleanup: (() => Promise<void>) | void = undefined;
+  try {
+    delete globals[key];
+    const off = new FakeHost(root);
+    offCleanup = await setup(off.ctx);
+    const holder = globals[key];
+    expect(holder).toBeInstanceOf(Monitor); // AC 45: precisely this singleton is allowed, even when off.
+    const second = new FakeHost(root);
+    secondCleanup = await setup(second.ctx);
+    expect(globals[key]).toBe(holder);
+    await off.shellHook!(offEvent);
+    expect(offEvent.env.WSLENV).toBe("OLD/p:");
+    await secondCleanup?.(); secondCleanup = undefined;
+    await offCleanup?.(); offCleanup = undefined;
+
+    if (process.platform !== "win32") return;
+    await config({ queue: { memoryMonitor: true, memoryLineMiB: 1024 } });
+    await makeJob();
+    const settings = { enabled: true, line: 1024, root };
+    globals[key] = new Monitor(settings, shouldClose, {
+      child: () => { startCount++; return { pid: 123, output: report, close: () => { closeCount++; }, exited: stopped }; },
+      windowsHelper: () => { buildCount++; return delayed; },
+      discardOldHelpers: async () => {}, registeredInstance: async () => undefined,
+    }, { XDG_STATE_HOME: xdg });
+    const on = new FakeHost(root);
+    onCleanup = await setup(on.ctx);
+    expect(buildCount).toBe(1); expect(startCount).toBe(0);
+    expect((await on.prompt()).length).toBe(1);
+    built(join(scratch, "helper-final.exe"));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(startCount).toBe(1);
+    report.write('{"status":"ready","line":1073741824}\n');
+    for (const names of [{}, { WSLENV: "OLD/p:" }, { wslenv: "OPENCODE_SESSION_ID/w:OTHER/u" }]) {
+      const env: Record<string, string | undefined> = { ...names };
+      await on.shellHook!({ env });
+      expect(Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() === "WSLENV"))).toEqual(names);
+    }
+    await on.context(); await on.sessionHooks.get("compaction")!({ sessionID: "ses_b" });
+    expect(on.calls).toHaveLength(1);
+    await onCleanup?.(); onCleanup = undefined;
+    expect(closeCount).toBe(1); // The exit promise has not resolved. Disposal still returned.
+  } finally {
+    await secondCleanup?.(); await offCleanup?.(); await onCleanup?.();
+    built(join(scratch, "unused.exe")); finish(0);
+    if (prior === undefined) delete globals[key]; else globals[key] = prior;
+    report.destroy();
+  }
 });
 
 describe("T-1 stored notice", () => {

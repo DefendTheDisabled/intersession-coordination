@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { renderNotice, scanRoot } from "../plugin/notice.js";
 import { initializationArchivePass, resolveConfig } from "../plugin/startup.js";
 import { isCovered, noticeKey, noticeSet } from "../plugin/stored-notice.js";
+import { acquireMonitor } from "../monitor/holder.js";
 
 interface Marker { producer: string; key: string; kind: "event" }
 interface Admission { text: string; stored_notice: Marker }
@@ -169,5 +170,6 @@ export async function setup(ctx: Context): Promise<(() => Promise<void>) | void>
       if (!controller.signal.aborted) log(`isc: session event subscription failed: ${(err as Error).message}`);
     }
   })();
-  return async () => { controller.abort(); await consumer; };
+  const stopMonitor = acquireMonitor({ enabled: cfg.queue.memoryMonitor, line: cfg.queue.memoryLineMiB, root: cfg.root }, log);
+  return async () => { stopMonitor(); controller.abort(); await consumer; };
 }

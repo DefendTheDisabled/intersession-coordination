@@ -21,7 +21,7 @@ export interface IscConfig {
   notice: NoticeConfig;
   message: MessageConfig;
   archive: ArchiveConfig;
-  queue: { idleRelease: boolean };
+  queue: { idleRelease: boolean; memoryMonitor: boolean; memoryLineMiB: number };
 }
 
 export type ConfigValues = Omit<IscConfig, "root">;
@@ -37,7 +37,7 @@ export const DEFAULT_VALUES: ConfigValues = {
   notice: { enabled: true, maxItems: 5, maxSubjectChars: 80 },
   message: { maxBodyChars: 8000, maxSubjectChars: 120 },
   archive: { enabled: true, minDormantDays: 10 },
-  queue: { idleRelease: false },
+  queue: { idleRelease: false, memoryMonitor: false, memoryLineMiB: 0 },
 };
 
 /**
@@ -119,7 +119,10 @@ const SPEC: Record<string, Record<string, LeafSpec>> = {
   // A cap of 0 would refuse every post; the body's upper bound is what one command line can carry.
   message: { maxBodyChars: { min: 1, max: 8000 }, maxSubjectChars: { min: 1 } },
   archive: { enabled: { bool: true }, minDormantDays: { min: 1 } },
-  queue: { idleRelease: { bool: true } },
+  // Bound the conversion to exact byte counts. This settings reader is also used by the window
+  // part; reading ISC's settings must not load any part of the monitor there.
+  queue: { idleRelease: { bool: true }, memoryMonitor: { bool: true },
+    memoryLineMiB: { min: 0, max: Math.floor(Number.MAX_SAFE_INTEGER / 2 ** 20) } },
 };
 
 /**

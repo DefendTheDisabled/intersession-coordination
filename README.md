@@ -375,6 +375,12 @@ started claim released that way, or because its process exited, leaves a *leftov
 the work it covered may still be running. The next holder's `isc wait` reports the warning with its
 grant, and that holder checks for surviving work before starting heavy work.
 
+The optional [memory monitor](docs/reference.md#memory-monitor) watches for a single command
+growing after it starts. It samples every five seconds, warns the likely owner once, and posts
+`MEMORY` to the open machine queue if it can. It stops nothing. It is off by default and supports
+Windows x64 and native Linux. On Windows it can advise about the WSL VM as a whole, not identify
+which Linux job used the memory. Nothing is installed inside WSL.
+
 Everything else, including ordinary test suites, builds, deletions, installs and copies, runs
 without a claim when the agent's check of the machine shows it fits; ISC's agent skill (the
 instructions ISC gives agents; see [Design choices](#design-choices)) describes how to compare a

@@ -17,7 +17,7 @@ import { type ConfigValues, loadConfig } from "../core/config.js";
 import { entryAt, realpathOrAbsent } from "../core/entry.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
-import { addressedTo, consoleParticipant, parseAddressees, requireFullUuid, resolveParticipant, USER_UUID } from "../core/identity.js";
+import { consoleParticipant, parseAddressees, requireFullUuid, resolveParticipant, USER_UUID } from "../core/identity.js";
 import {
   CLAIM_CLASSES, type ClaimClass, cpLength, type IscEvent, isSafeSeq, isValidGroupValue, isValidJobId, isValidSession, isValidTs, isValidUuid, nowTs, sessionOf, tsToInstant,
 } from "../core/model.js";
@@ -31,6 +31,7 @@ import { appendQueue, joinQueue, nextQueue, observeQueue, queueActor, queueCanRo
 import { Reach, routePointers } from "../core/reach.js";
 import { starterWatch } from "../core/starter.js";
 import { type LockedJob, withJobLock } from "../core/store.js";
+import { joinMember, leaveMember, writeMessage } from "../monitor/core/job-actions.js";
 
 // ---------------------------------------------------------------------------
 // Command surface — exactly twenty, plus universal --help
@@ -359,7 +360,6 @@ async function cmdInit(p: Parsed, resolver: Resolver, cfg: ConfigValues, quiet =
 
 async function cmdJoin(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
   const uuid = requireFullUuid(opt(p, "--uuid"), "join");
-  const session = sessionOf(uuid);
   const groupsRaw = opt(p, "--groups");
   const startRaw = opt(p, "--start");
   const { addr } = await liveJob(resolver, p);
@@ -377,25 +377,9 @@ async function cmdJoin(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promis
   }
 
   await withJobLock(addr.dir, warn, async (job) => {
-    const st = job.state;
-    if (st.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed and rejects joins`, { job: addr.canonical });
-    const prior = st.bySession.get(session);
-    let startAt: number;
-    if (prior) {
-      if (startRaw !== null) throw fail("VALIDATION", "--start is rejected on a repeat join; the first join's start_at is preserved");
-      startAt = prior.firstStartAt;
-    } else {
-      const n = st.highWater;
-      if (startRaw === null || startRaw === "now") startAt = n + 1;
-      else {
-        startAt = intArg(startRaw, "--start");
-        if (startAt > n + 1) throw fail("VALIDATION", `--start ${startAt} exceeds the next sequence ${n + 1}`, { value: startAt, limit: n + 1 });
-      }
-    }
-    const [res] = await job.append((seq) => ({ seq, kind: "join", ts: nowTs(), by: uuid, groups, start_at: startAt }));
-    const now = job.state.bySession.get(session)!;
-    const mode = !prior ? "first join" : prior.active ? "group replacement" : "reactivation";
-    emit(`joined ${addr.canonical} (${mode}) at seq ${res!.seq}`);
+    const { seq, mode, member: now } = await joinMember(job, addr.canonical, uuid, groups,
+      startRaw === null || startRaw === "now" ? startRaw : () => intArg(startRaw, "--start"));
+    emit(`joined ${addr.canonical} (${mode}) at seq ${seq}`);
     emit(`groups: ${now.groups.join(", ")}`);
     emit(`cursor: ${now.cursor}, unread: ${unreadFor(job.state, now).length}`);
   });
@@ -430,26 +414,15 @@ async function cmdWrite(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   const { addr } = await liveJob(resolver, p);
   if (user && addr.project === "global" && QUEUE_ID.test(addr.id)) throw fail("VALIDATION", "--as-user cannot post to queue-family jobs");
   const written = await withJobLock(addr.dir, warn, async (job) => {
-    if (job.state.closed) throw fail("VALIDATION", `job ${addr.canonical} is closed and rejects writes`, { job: addr.canonical });
-    const me = user ? consoleParticipant(job.state) ?? { by: USER_UUID, sessionId: "user" }
-      : resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, true, process.env.OPENCODE_SESSION_ID);
-    const addressees = addressedTo(job.state, sessions, me.sessionId, group);
-    const makers: Parameters<LockedJob["append"]> = [];
-    if (user && !job.state.bySession.get("user")?.active)
-      makers.push((seq) => ({ seq, kind: "join", ts: nowTs(), by: USER_UUID, groups: ["main"], start_at: seq }));
-    const messageIndex = makers.length;
-    makers.push((seq) => ({
-      seq, kind: "message", ts: nowTs(), by: me.by, group, tag,
-      ...(subject !== null ? { subject } : {}), body, ...(to !== null ? { to: addressees.map((x) => x.by) } : {}),
-    }));
-    if (user) makers.push((seq) => ({ seq, kind: "leave", ts: nowTs(), by: USER_UUID }));
-    const res = (await job.append(...makers))[messageIndex]!;
-    const recipients = activeOthers(job.state, me.sessionId).filter((x) => x.groups.includes(group)).length;
+    const result = (await writeMessage(job, addr.canonical, { user, sessions, to: to !== null, group, tag, subject, body,
+      uuid: opt(p, "--uuid"), envSession: process.env.ISC_SESSION, hostSession: process.env.OPENCODE_SESSION_ID }))!;
+    const { res, addressees, sender } = result;
+    const recipients = activeOthers(job.state, sender).filter((x) => x.groups.includes(group)).length;
     emit(`wrote seq ${res!.seq} (file line ${res!.line}) to ${addr.canonical}`);
     // An unaddressed agent post gets no per-addressee line, so the prompting fact rides on the count.
     const unprompted = !user && !has(p, "--wake") && addressees.length === 0 ? `; ${UNPROMPTED_POST}` : "";
     emit(`unread for ${recipients} other active participant(s)${unprompted}`);
-    return { addressees, sender: me.sessionId, message: job.state.messages.find((m) => m.seq === res!.seq)! };
+    return result;
   });
   const selected = written.addressees.filter((x) => waking.includes(sessionOf(x.by)));
   if (user) for (const x of written.addressees)
@@ -625,17 +598,14 @@ async function cmdLeave(p: Parsed, resolver: Resolver): Promise<void> {
   const user = asConsoleUser(p);
   const { addr } = await liveJob(resolver, p);
   await withJobLock(addr.dir, warn, async (job) => {
-    const me = user ? consoleParticipant(job.state)
-      : resolveParticipant(job.state, opt(p, "--uuid"), process.env.ISC_SESSION, false, process.env.OPENCODE_SESSION_ID);
-    if (!me) throw fail("NOT_FOUND", "user has never joined this job; no user membership to clear");
-    if (ownClaim(job.state, me.sessionId)) throw fail("LOCKED", `open machine claim; run isc release --job ${addr.canonical} before leaving`);
-    if (!me.participant.active) {
+    const { seq, session } = await leaveMember(job, addr.canonical, { user, uuid: opt(p, "--uuid"),
+      envSession: process.env.ISC_SESSION, hostSession: process.env.OPENCODE_SESSION_ID });
+    if (seq === null) {
       emit(`already departed; nothing appended`);
-      emit(`${activeOthers(job.state, me.sessionId).length} active participant(s) remain`);
+      emit(`${activeOthers(job.state, session).length} active participant(s) remain`);
       return;
     }
-    const [res] = await job.append((seq) => ({ seq, kind: "leave", ts: nowTs(), by: me.by }));
-    emit(`left ${addr.canonical} at seq ${res!.seq}`);
+    emit(`left ${addr.canonical} at seq ${seq}`);
     emit(`${job.state.participants.filter((x) => x.active).length} active participant(s) remain`);
   });
 }

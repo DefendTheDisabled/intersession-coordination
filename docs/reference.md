@@ -50,7 +50,7 @@ the file, as does one that cannot be read or a path on a volume that is not conn
   "notice": { "enabled": true, "maxItems": 5, "maxSubjectChars": 80 },
   "message": { "maxBodyChars": 8000, "maxSubjectChars": 120 },
   "archive": { "enabled": true, "minDormantDays": 10 },
-  "queue": { "idleRelease": false }
+  "queue": { "idleRelease": false, "memoryMonitor": false, "memoryLineMiB": 0 }
 }
 ```
 
@@ -684,6 +684,82 @@ queue. A claim orders claimants; it cannot exclude unclaimed workloads or reserv
 resources. Releasing a record never stops the work. Observe the same OS/PID namespace as the
 hosting service: a Windows host's PIDs must not be interpreted as WSL/Linux PIDs. Outside an
 agent shell, clear an accidentally inherited `ISC_HOST_PID` before `hold`.
+
+## Memory monitor
+
+Set `queue.memoryMonitor: true` in the service home's `isc.jsonc` and restart the
+service to turn on this optional monitor. Turning it off takes effect at the next
+service start. The monitor
+has no public CLI command, never delays a claim and never stops a process other
+than ending its own sampling on disposal. An alert in progress is not interrupted.
+
+The sampler checks each command's processes every five seconds. It compares their
+summed private memory with **45% of total physical memory**, not 45% of the commit
+limit. Windows measures private committed bytes; Linux estimates private memory
+with anonymous resident plus swapped bytes, which can overcount shared pages.
+The optional `queue.memoryLineMiB` is an integer from `0` to `8,589,934,591`
+(inclusive), so its byte count can be represented exactly; `0` means use 45%.
+A crossing is not proof of a leak.
+
+The sampler inspects process IDs, start times, base names, memory and three
+OpenCode environment labels (home registration, session and command). It does
+not read command-line arguments or report raw environments or registration paths.
+A command ID of up to 256 UTF-8 bytes groups processes; one outside the display
+grammar is shown only as a short digest. Oversize or incomplete ownership labels
+cannot prompt a session. An allowed ID or image name can itself contain sensitive
+text; do not put secrets there.
+
+When a run crosses, ISC makes one best-effort attempt to notify its likely owner,
+using only its own default local service registration. The labels are evidence to
+check against one's work, not authentication. Archived or unknown sessions are
+not knowingly notified. A running session sees the stored warning on its next
+step. For a finished subagent, the alert goes to a still-active caller or the
+root, never to a new turn in the child. An unowned process over the line or a run
+belonging to another home gets a queue post only. Posts are tagged `MEMORY` and
+do not wake queue members. Nothing is resent; service restarts clear the
+once-per-run set. If the host is too short on memory to dispatch, the alert and
+post may be lost. A large collection of runs below the line is not detected.
+
+**Windows x64.** The service runs an isolated helper, built on a cache miss with
+Windows' system .NET Framework compiler. It keeps the completed helper below
+the home's OpenCode state directory at `isc-memory-helper/`. The cache key covers
+source, compiler bytes and build recipe, not framework assemblies loaded at
+runtime. If the compiler or compatible helper cannot run, the service continues
+without monitoring and reports why in its existing output log. There is no
+fallback or security-policy change. Native Linux instead uses the service's Bun
+to run the Linux sampler.
+
+**WSL on Windows.** There is no guest scanner, extra Linux permission, `WSLENV`
+change, or call into WSL. The existing Windows snapshot selects a sole `VmmemWSL`
+process even beside a generic `vmmem`. With no `VmmemWSL`, it selects a sole
+`vmmem` only while `wslservice.exe` has a live, birth-consistent `wslrelay.exe`
+or `wslhost.exe` child. This rule can select another machine's process. Ambiguous
+candidates are ordinary unowned processes and cannot wake an agent.
+
+When the selected process rises above the host's line, ISC posts its sampled
+private commit. If the process is WSL, that covers the **whole VM**, including
+Linux file cache and work in other distributions. If exactly one labelled agent command across homes is running
+`wsl.exe` and belongs to this service's own home, ISC also tries one advisory to
+that session. A command running Docker Desktop's processes is not a candidate.
+The command may have nothing to do with the rise. An advised agent may check only
+its own known WSL work that's still running; the advisory gives no reason to start
+WSL or inspect or act on anyone else's work. Unlabelled work, Docker and cache can
+account for growth; a guest job can run out of memory before the VM reaches the line.
+
+The first valid reading after a sampler starts counts as a rise if it is above the line.
+Missing or ambiguous readings do not count as a fall. Within a service run there is
+at most one post attempt with no session chosen and one advisory/post attempt per
+chosen session, keyed to the selected process's PID and start time. A refused or
+expired advisory can still get its own post. The wake must be prepared within 60
+seconds of the reading and of the alert process's start; if already prepared but
+not proved admitted, its outcome is unknown and it is never resent. If a sampler is replaced while the
+VM stays above the line, an as-yet-unadvised session can get an advisory at the
+new sampler's first reading. A session that starts using WSL while the VM remains above the line
+does not get another advisory from the same sampler.
+
+The monitor creates no growing log of its own. It reports starts, stops and
+bounded diagnostics in the service's existing output and records crossings in
+the open queue's ordinary history.
 
 ## Archives, recovery and limits
 

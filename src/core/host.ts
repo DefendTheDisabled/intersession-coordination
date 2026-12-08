@@ -3,7 +3,7 @@
  * session state and delivers ISC's own one-line pointers, so `--wake`, queue turn pointers and
  * idle release need no external module.
  *
- * Reached only through `Reach` calls from the CLI: nothing here runs at import, and the
+ * Reached through `Reach` from the CLI and the monitor's separate alert process: nothing here runs at import, and the
  * plugin never imports this file. It reads the service's registration, never starts,
  * stops or retries a service, persists nothing and sends at most one POST per delivery.
  * Before a pointer that asks an idle session to start a turn, it sends at most one PATCH,
@@ -25,7 +25,10 @@ import { declaredRegistration, loopbackHost, shellRegistration } from "./service
  * with the outcome unknown, and again with the outcome; it is not called when the service reports the
  * session not archived, and nothing is then sent for it.
  */
-export interface HostCall { signal: AbortSignal; deadline: number; description?: string; incarnation?: string; onUnarchive?: (outcome: Unarchive) => void }
+export interface HostCall {
+  signal: AbortSignal; deadline: number; description?: string; incarnation?: string;
+  onUnarchive?: (outcome: Unarchive) => void; requireUnarchived?: true;
+}
 export interface Host {
   chain(session: string, call: HostCall): Promise<Chain>;
   deliver(session: string, text: string, mode: "turn" | "store", onPrepared: (messageId: string) => void, call: HostCall): Promise<Delivery>;
@@ -52,7 +55,10 @@ type Bag = Record<string, unknown>;
 interface Registration { file: string; physical: string; id: string; pid: number; url: string; version?: string; password?: string }
 interface Binding { reg: Registration; key: string; signal: AbortSignal; deadline: number; files: HostFiles; fetcher: Fetcher }
 /** `archived`: false when the service reports no archive time, true for a valid one, null when its value is not a time. */
-interface Session { id: string; parentID?: string; agent?: string; revert?: unknown; directory: string; archived: boolean | null }
+interface Session {
+  id: string; parentID?: string; agent?: string; revert?: unknown; directory: string;
+  archived: boolean | null; strictArchive: boolean | null;
+}
 
 /** Refused before any POST: nothing was sent. */
 class Refusal extends Error {}
@@ -162,7 +168,7 @@ async function checkedPath(files: HostFiles, file: string): Promise<string> {
  * channel's file in the caller's state home. A file name alone never chooses the route, and neither route falls back
  * to the other, so a stale inherited value cannot point a send at another service.
  */
-async function select(env: NodeJS.ProcessEnv, files: HostFiles, home: () => string): Promise<Registration> {
+async function select(env: NodeJS.ProcessEnv, files: HostFiles, home: () => string, expectedInstance?: string): Promise<Registration> {
   const raw = env.ISC_HOST_PID;
   if (raw !== undefined && raw !== "") {
     if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new Refusal("malformed ISC_HOST_PID");
@@ -174,8 +180,10 @@ async function select(env: NodeJS.ProcessEnv, files: HostFiles, home: () => stri
     const reg = await files.readFile(physical).then((text) => decodeRegistration(text, file, physical), () => undefined);
     if (!reg) throw new Refusal(`the service registration at ${file} is unreadable or malformed`);
     if (reg.pid !== pid) throw new Refusal(`the service registration at ${file} is not this shell's service (PID ${pid}); it may have restarted`);
+    if (expectedInstance !== undefined && reg.id !== expectedInstance) throw new Refusal("the service instance changed");
     return reg;
   }
+  if (expectedInstance !== undefined) throw new Refusal("expected service instance requires its PID and registration");
   let file: string;
   try { file = declaredRegistration(env, home); } catch (e) { throw new Refusal(detail(e)); }
   const physical = await checkedPath(files, file);
@@ -238,9 +246,12 @@ async function getSession(b: Binding, id: string): Promise<Session> {
     || (item.agent !== undefined && typeof item.agent !== "string")
     || (item.revert !== undefined && typeof record(item.revert)?.messageID !== "string")) throw new Error(`malformed ${what}`);
   // The service omits the archive time of a session that is not archived. Any other value than a time leaves it unknown.
-  const stamp = record(item.time)?.archived;
+  const time = record(item.time), stamp = time?.archived;
   const archived = stamp === undefined || stamp === null ? false : when(stamp) ? true : null;
-  return { id, directory: location.directory, archived, ...(item.parentID ? { parentID: item.parentID as string } : {}),
+  // Monitor delivery needs affirmative archive evidence, including the native time object that carries absence.
+  const strictArchive = time && when(time.created) && when(time.updated)
+    ? stamp === undefined ? false : when(stamp) ? true : null : null;
+  return { id, directory: location.directory, archived, strictArchive, ...(item.parentID ? { parentID: item.parentID as string } : {}),
     ...(item.agent ? { agent: item.agent as string } : {}), ...(item.revert === undefined ? {} : { revert: item.revert }) };
 }
 /** The latest row of one type. An empty page is absence; a malformed page or row, or a row of another type, is not. */
@@ -299,15 +310,18 @@ async function admitted(b: Binding, session: string, id: string, directory: stri
   return exact?.id === id && exact.type === "synthetic";
 }
 
-export function createHost(env: NodeJS.ProcessEnv = process.env, options: { files?: HostFiles; fetcher?: Fetcher; home?: () => string } = {}): Host {
+export function createHost(env: NodeJS.ProcessEnv = process.env, options: {
+  files?: HostFiles; fetcher?: Fetcher; home?: () => string; expectedInstance?: string; onBound?: () => void;
+} = {}): Host {
   const files = options.files ?? SYSTEM_FILES, fetcher = options.fetcher ?? fetch, home = options.home ?? homedir;
   const bind = async (call: HostCall): Promise<Binding> => {
-    const reg = await select(env, files, home);
+    const reg = await select(env, files, home, options.expectedInstance);
     const b: Binding = { reg, key: incarnation(reg, loopback(reg)), signal: call.signal, deadline: call.deadline, files, fetcher };
     await verifyInfo(b).catch((e) => {
       throw new Refusal(e instanceof HttpFailure && e.status === undefined
         ? `no answer from the service registered at ${reg.file}: it may be busy or restarting; ISC never starts a service` : detail(e));
     });
+    options.onBound?.();
     return b;
   };
   return {
@@ -353,7 +367,8 @@ export function createHost(env: NodeJS.ProcessEnv = process.env, options: { file
           const idle = running ? undefined : await latest(b, info.id, "idle");
           sessions.push({ session: info.id, parent: info.parentID ?? null, isRoot: !info.parentID, ...(info.agent ? { agent: info.agent } : {}),
             state: running ? "running" : "idle", idleSince: idle ? record(idle.time)!.created as number : null,
-            busyUnder: count, activity: running ? activityOf(await latest(b, info.id, "assistant")) : null });
+            busyUnder: count, activity: running ? activityOf(await latest(b, info.id, "assistant")) : null,
+            ...(call.requireUnarchived ? { archived: info.strictArchive } : {}) });
         }
         if (!(await sameIncarnation(b))) throw new Changed("service changed during lookup");
         live(b); // the final check itself must finish inside the budget
@@ -398,6 +413,7 @@ export function createHost(env: NodeJS.ProcessEnv = process.env, options: { file
         const b = await bind(call);
         if (call.incarnation !== undefined && call.incarnation !== b.key) throw new Refusal("service changed since the route was read; nothing was sent");
         const info = await getSession(b, session);
+        if (call.requireUnarchived && info.strictArchive !== false) throw new Refusal("target is archived or its archive state is unknown");
         if (mode === "turn" && info.parentID) throw new Refusal("a subagent can receive only a stored pointer");
         if (info.revert !== undefined) throw new Refusal(`session ${info.id} has a staged undo: a new prompt would make it permanent. Nothing was sent; its user must finish or clear the undo first.`);
         // The same registration, confirmed again by the service: before each request that changes anything.
