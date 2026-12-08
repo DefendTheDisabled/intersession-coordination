@@ -458,6 +458,16 @@ and never starts a service:
   `ISC_ROOT`) chooses where jobs are, not which service is reached. Without a matched file and
   process ID, only the source-run registration name `service-local.json` is looked for.
 
+Before its first request, which carries the service's password, and again around the confirming
+request before each request that changes anything, ISC asks the operating system whether the
+registered process ID still exists: a service that stopped without removing its registration
+leaves its port free for another program. When the system reports no such process before the
+first request, ISC refuses and sends nothing. When it reports it later in a call, ISC refuses
+before the change: reads already made stay made, and after an unarchive request only the pointer
+is not sent. This is a sampled check, not proof of who answers: only "no such process" counts as
+gone, so a process ISC may not signal, such as one under another account, is not proved gone, and
+a process ID the system has already reused for another program is not detected.
+
 ISC refuses a registration that is itself a link to another file: the service renames each new
 registration into place, so a link there was put by someone else and can name another home's
 service. The folders above it may be links or junctions (a state folder kept on another disk, for

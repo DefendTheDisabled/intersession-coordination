@@ -25,9 +25,12 @@ export const idleRow = (id: string, created: number): Row => ({ id, type: "idle"
 export const pendingRow = (id: string, session: string, fields: Row = {}): Row =>
   ({ id, sessionID: session, type: "synthetic", payload: { text: "pointer" }, delivery: "steer", time: { created: 1 }, ...fields });
 
-/** `hostname`: the loopback address it listens on (127.0.0.1 unless a test names another). */
+/**
+ * `hostname`: the loopback address it listens on (127.0.0.1 unless a test names another). `pid`: the process ID it
+ * reports, by default this test process's own, so the client's check that a registered service is running passes.
+ */
 export function serve(options: { pid?: number; version?: string; password?: string; hostname?: string } = {}): Service {
-  const s: Service = { url: "", pid: options.pid ?? 4242, version: options.version ?? "local", ...(options.password ? { password: options.password } : {}),
+  const s: Service = { url: "", pid: options.pid ?? process.pid, version: options.version ?? "local", ...(options.password ? { password: options.password } : {}),
     requests: [], sessions: new Map(), active: new Set(), rows: new Map(), inbox: new Map(), failing: new Set(), admit: "inbox", stop: () => {} };
   const hostname = options.hostname ?? "127.0.0.1";
   const server = Bun.serve({ hostname, port: 0, async fetch(req) {

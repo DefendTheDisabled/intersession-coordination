@@ -14,7 +14,7 @@ import { CLI, iscRoot, type Root } from "./helpers/isc-root.ts"
 // reached, every refusal as failed, an uncertain admission as not confirmed and never as reached, a cut-off last line
 // as unknown, and an early refusal as not sent.
 
-const PID = 4242
+const PID = process.pid // a running process: the CLI refuses a registration whose process is gone
 const JOB = "proj/console-wake"
 const members = ["ses_idle1", "ses_run1", "ses_dep1", "ses_undo", "ses_unk", "ses_gone"]
 const uuid = (session: string) => `agent-${session.slice(4)}@proj:${session}`

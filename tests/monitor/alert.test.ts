@@ -234,6 +234,30 @@ test("alert entry checks agent, stdin and matching home before new effects", asy
   expect(memoryNotice(own.crossing!, false, false).length).toBeLessThanOrEqual(800);
 });
 
+test("a matched registration whose process the OS reports gone gets no request; the warning still posts, not bound", async () => {
+  const { s, file, named } = await native(), root = await tempHome(), dir = await queue(root);
+  session(s, rootID);
+  const home = homeDigest(file, process.platform === "win32" ? "win32" : "linux")!;
+  const c = make(rootID);
+  const own: Dispatch = { home, crossing: { ...c, owner: { ...c.owner, home } } };
+  const child = Bun.spawn([process.execPath, "-e", "0"], { stdout: "ignore", stderr: "ignore", windowsHide: true });
+  await child.exited;
+  const dead = child.pid;
+  expect(isPositivelyDead(dead)).toBe(true);
+  const env = { ...minEnv(), ISC_ROOT: root, ISC_MONITOR_INSTANCE: originalID };
+  const run = (scope: Record<string, string>) => exec(alert, [], Buffer.from(JSON.stringify(own)), { ...env, ...scope });
+  // The same instance and the same PID in the file and the alert's pin: only the OS's answer differs.
+  await register(s, file, { id: originalID, pid: dead });
+  expect(await run(boundEnv(file, dead))).toEqual({ exit: 3, stdout: "", stderr: "" });
+  expect(s.requests).toHaveLength(0);
+  await register(s, file, { id: originalID });
+  expect((await run(named)).exit).toBe(0);
+  expect(posts(s)).toHaveLength(1);
+  expect((await state(dir)).messages.map((r) => r.body)).toEqual([
+    expect.stringContaining("not sent (registration not bound)"), expect.stringContaining("turn admitted"),
+  ]);
+});
+
 test("WSL advisory reports the likely machine but only notifies the matched and unarchived command session", async () => {
   const { s, file, named } = await native(), root = await tempHome(), dir = await queue(root);
   const home = homeDigest(file, process.platform === "win32" ? "win32" : "linux")!;

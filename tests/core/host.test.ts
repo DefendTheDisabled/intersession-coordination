@@ -28,7 +28,7 @@ const posts = (s: Service) => s.requests.filter((r) => r.method === "POST");
 // ---------------------------------------------------------------------------
 
 test("console or terminal caller (no PID): exactly service-local.json in the declared state home; an unrelated service.json gets nothing", async () => {
-  const s = serve(), other = serve({ pid: 9 }), { state } = await sourceHome(s);
+  const s = serve(), other = serve(), { state } = await sourceHome(s);
   await register(other, join(state, "opencode", "service.json"));
   add(s, "ses_b");
   const chain = await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call());
@@ -36,7 +36,7 @@ test("console or terminal caller (no PID): exactly service-local.json in the dec
 });
 
 test("console or terminal caller (no PID): an inherited OPENCODE_SERVICE_FILE or hint is ignored, and a cleared PID counts as absent", async () => {
-  const s = serve(), stale = serve({ pid: 4242 }), { state } = await sourceHome(s), staleFile = await register(stale, join(await home(), "service.json"));
+  const s = serve(), stale = serve(), { state } = await sourceHome(s), staleFile = await register(stale, join(await home(), "service.json"));
   add(s, "ses_b"); add(stale, "ses_b");
   for (const extra of [{ OPENCODE_SERVICE_FILE: staleFile }, { ISC_HOST_STATE: dirname(dirname(staleFile)) }, { ISC_HOST_PID: "", OPENCODE_SERVICE_FILE: staleFile }]) {
     expect((await createHost({ XDG_STATE_HOME: state, ...extra }).chain("ses_b", call())).complete).toBe(true);
@@ -45,7 +45,7 @@ test("console or terminal caller (no PID): an inherited OPENCODE_SERVICE_FILE or
 });
 
 test("a console that proved its service by PID passes that file with that PID: the same route as an agent shell, over its declared home", async () => {
-  const s = serve(), declared = serve({ pid: 9 }), proven = await register(s, join(await home(), "state", "opencode", "service-local.json"));
+  const s = serve(), declared = serve(), proven = await register(s, join(await home(), "state", "opencode", "service-local.json"));
   const { state } = await sourceHome(declared);
   add(s, "ses_b"); add(declared, "ses_b");
   const env = { XDG_STATE_HOME: state, ISC_HOST_PID: String(s.pid), OPENCODE_SERVICE_FILE: proven };
@@ -78,10 +78,11 @@ test("unset and empty XDG_STATE_HOME use the host's default under the home direc
 
 test("agent shell (PID and Core's file): the host-named file whose PID matches; a wrong PID or a missing or relative name refuses before any request", async () => {
   const s = serve(), file = await register(s, join(await home(), "state", "opencode", "service-local.json")); add(s, "ses_b");
-  expect((await createHost({ ISC_HOST_PID: "4242", OPENCODE_SERVICE_FILE: file }).chain("ses_b", call())).complete).toBe(true);
+  expect((await createHost({ ISC_HOST_PID: String(s.pid), OPENCODE_SERVICE_FILE: file }).chain("ses_b", call())).complete).toBe(true);
   const before = s.requests.length;
-  const wrong = await createHost({ ISC_HOST_PID: "4243", OPENCODE_SERVICE_FILE: file }).chain("ses_b", call());
-  expect(wrong.reason).toBe(`the service registration at ${file} is not this shell's service (PID 4243); it may have restarted`);
+  const other = s.pid + 4; // never the registration's PID
+  const wrong = await createHost({ ISC_HOST_PID: String(other), OPENCODE_SERVICE_FILE: file }).chain("ses_b", call());
+  expect(wrong.reason).toBe(`the service registration at ${file} is not this shell's service (PID ${other}); it may have restarted`);
   for (const [named, reason] of [[undefined, "this shell's service did not say where it registers"], ["", "this shell's service did not say where it registers"],
     ["relative/service.json", fullPathRefusal("OPENCODE_SERVICE_FILE", "relative/service.json")]] as const) {
     const c = counting();
@@ -114,7 +115,7 @@ test("missing, unreadable, malformed and redirected registrations refuse; ISC ne
 
 test("a state home kept through a folder link binds on both routes; a registration that is itself a link to another home's refuses", async () => {
   const { symlink } = await import("node:fs/promises");
-  const s = serve(), other = serve({ pid: 9 }), physical = await home(), alias = join(await home(), "state-link");
+  const s = serve(), other = serve(), physical = await home(), alias = join(await home(), "state-link");
   await register(s, join(physical, "opencode", "service-local.json")); add(s, "ses_b");
   // A junction needs no privilege on Windows; elsewhere a directory symlink.
   await symlink(physical, alias, process.platform === "win32" ? "junction" : "dir");
@@ -168,7 +169,7 @@ test("a regular registration whose real path differs only in letter case is the 
 });
 
 test("a state folder link moved while the registration is checked: the file is checked and read in the folder resolved first, never in the link's later target", async () => {
-  const s = serve(), other = serve({ pid: 9 }), a = await home(), b = await home();
+  const s = serve(), other = serve(), a = await home(), b = await home();
   await register(s, join(a, "opencode", "service-local.json")); add(s, "ses_b");
   await register(other, join(b, "opencode", "service-local.json")); add(other, "ses_b");
   // Never created: these operations stand for a link that leads to A until it is first resolved or examined, then to B.
@@ -196,9 +197,13 @@ test("only a credential-free loopback HTTP endpoint is contacted, and the servic
     expect((await createHost({ XDG_STATE_HOME: state }, { fetcher }).chain("ses_b", call())).reason).toBe(`the service registration at ${file} names no loopback HTTP endpoint`);
   }
   expect(fetches).toBe(0);
-  for (const fields of [{ pid: 4243 }, { version: "other" }]) {
+  // Another PID that the liveness check passes (injected) but the service does not confirm, or another version:
+  // exactly one confirming request each, and nothing after it.
+  for (const fields of [{ pid: s.pid + 4 }, { version: "other" }]) {
     await register(s, file, fields);
-    expect((await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call())).reason).toBe(`the service at ${file} did not confirm its registration`);
+    const before = s.requests.length;
+    expect((await createHost({ XDG_STATE_HOME: state }, { dead: () => false }).chain("ses_b", call())).reason).toBe(`the service at ${file} did not confirm its registration`);
+    expect(s.requests.length).toBe(before + 1);
   }
   expect(s.requests.every((r) => r.path === "/api/info")).toBe(true);
   await register(s, file, { version: undefined });
@@ -221,9 +226,9 @@ test("a service on another loopback address (127.0.0.2) is local and reached wit
   expect(fetches).toBe(0);
   // The right address with another PID is another service.
   const before = s.requests.length;
-  await register(s, file, { pid: 4243 });
-  expect((await createHost({ XDG_STATE_HOME: state }).chain("ses_b", call())).reason).toBe(`the service at ${file} did not confirm its registration`);
-  expect(s.requests.slice(before).every((q) => q.path === "/api/info")).toBe(true);
+  await register(s, file, { pid: s.pid + 4 });
+  expect((await createHost({ XDG_STATE_HOME: state }, { dead: () => false }).chain("ses_b", call())).reason).toBe(`the service at ${file} did not confirm its registration`);
+  expect(s.requests.slice(before).map((q) => q.path)).toEqual(["/api/info"]);
 });
 
 test("loopback is 127.0.0.0/8, ::1 however written, and localhost, as the URL parser spells them", () => {

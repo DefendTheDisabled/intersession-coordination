@@ -10,7 +10,9 @@
  * which brings that session back from the archive (`archived: false`) unless the service
  * reported it not archived.
  * Each call binds afresh: an incarnation is the registration's file, id, PID, endpoint and
- * a digest of its password, compared in memory and never printed.
+ * a digest of its password, compared in memory and never printed. A registration whose
+ * process the OS reports gone gets no request at all, so its password never reaches whatever
+ * now listens on its port.
  */
 import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
@@ -18,6 +20,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Chain, Delivery, ReachSession, Unarchive, Work } from "./reach.js";
 import { declaredRegistration, loopbackHost, shellRegistration } from "./service-location.js";
+import { isPositivelyDead } from "./store.js";
 
 /**
  * `onUnarchive`, given only for a turn pointer to a session that is not running, asks the host to bring the
@@ -310,12 +313,22 @@ async function admitted(b: Binding, session: string, id: string, directory: stri
   return exact?.id === id && exact.type === "synthetic";
 }
 
+/**
+ * The registration outlives a service that stops without removing it, and its port can then be another program's.
+ * Only the OS's "no such process" counts as gone (store.ts isPositivelyDead): a process it cannot signal, such as
+ * one under another account, is still running here, and a PID the OS has reused is not detected.
+ */
+const gone = (reg: Registration) => `the service registered at ${reg.file} is not running (PID ${reg.pid}); ISC never starts a service`;
+
+/** `dead`: whether the OS positively reports a PID gone; injectable for tests. */
 export function createHost(env: NodeJS.ProcessEnv = process.env, options: {
-  files?: HostFiles; fetcher?: Fetcher; home?: () => string; expectedInstance?: string; onBound?: () => void;
+  files?: HostFiles; fetcher?: Fetcher; home?: () => string; expectedInstance?: string; onBound?: () => void; dead?: (pid: number) => boolean;
 } = {}): Host {
-  const files = options.files ?? SYSTEM_FILES, fetcher = options.fetcher ?? fetch, home = options.home ?? homedir;
+  const files = options.files ?? SYSTEM_FILES, fetcher = options.fetcher ?? fetch, home = options.home ?? homedir, dead = options.dead ?? isPositivelyDead;
   const bind = async (call: HostCall): Promise<Binding> => {
     const reg = await select(env, files, home, options.expectedInstance);
+    // Before the first request, which carries the password.
+    if (dead(reg.pid)) throw new Refusal(gone(reg));
     const b: Binding = { reg, key: incarnation(reg, loopback(reg)), signal: call.signal, deadline: call.deadline, files, fetcher };
     await verifyInfo(b).catch((e) => {
       throw new Refusal(e instanceof HttpFailure && e.status === undefined
@@ -416,14 +429,25 @@ export function createHost(env: NodeJS.ProcessEnv = process.env, options: {
         if (call.requireUnarchived && info.strictArchive !== false) throw new Refusal("target is archived or its archive state is unknown");
         if (mode === "turn" && info.parentID) throw new Refusal("a subagent can receive only a stored pointer");
         if (info.revert !== undefined) throw new Refusal(`session ${info.id} has a staged undo: a new prompt would make it permanent. Nothing was sent; its user must finish or clear the undo first.`);
-        // The same registration, confirmed again by the service: before each request that changes anything.
-        const confirmed = async () => await sameIncarnation(b) && await verifyInfo(b).then(() => true, (e) => { if (e instanceof Changed) return false; throw e; });
+        // The same registration, its process still running and confirmed again by the service: before each request
+        // that changes anything. The process is checked before the file is re-read, before the confirming request
+        // (which carries the password) and once more after it, immediately before the change is attempted; this
+        // narrows the window, it does not close it. `after` says what a refusal here leaves unsent.
+        const confirmed = async (after: string) => {
+          const running = () => { if (dead(b.reg.pid)) throw new Refusal(`${gone(b.reg)}; ${after}`); };
+          running();
+          if (!(await sameIncarnation(b))) return false;
+          running();
+          const ok = await verifyInfo(b).then(() => true, (e) => { if (e instanceof Changed) return false; throw e; });
+          if (ok) running();
+          return ok;
+        };
         // A turn pointer to a session that is not running first brings it back from the archive, as a typed prompt
         // would; the service's synthetic route leaves an archived session archived even when it starts a turn. One
         // request, never repeated; its outcome is reported, and the pointer is then attempted under the usual checks.
         let unarchiveSent = false;
         if (mode === "turn" && call.onUnarchive && info.archived !== false) {
-          if (!(await confirmed())) throw new Refusal("service changed; nothing was sent");
+          if (!(await confirmed("nothing was sent"))) throw new Refusal("service changed; nothing was sent");
           live(b);
           const archived = info.archived === true ? true : null;
           call.onUnarchive({ result: "unknown", archived, detail: "no answer before the deadline" });
@@ -433,7 +457,8 @@ export function createHost(env: NodeJS.ProcessEnv = process.env, options: {
               (e): Unarchive => ({ result: e instanceof HttpFailure && e.status !== undefined ? "failed" : "unknown", archived, detail: detail(e) })));
         }
         // Immediately before preparing: confirmed again.
-        if (!(await confirmed())) throw new Refusal(unarchiveSent ? "service changed after the unarchive request; the pointer was not sent" : "service changed; nothing was sent");
+        if (!(await confirmed(unarchiveSent ? "the pointer was not sent" : "nothing was sent")))
+          throw new Refusal(unarchiveSent ? "service changed after the unarchive request; the pointer was not sent" : "service changed; nothing was sent");
         live(b);
         prepared = generateMessageId();
         onPrepared(prepared);
