@@ -73,10 +73,10 @@ afterEach(async () => {
 });
 
 describe("the public schema is loadable and compiles", () => {
-  test("it is Draft 2020-12 with the ten documented output shapes", async () => {
+  test("it is Draft 2020-12 with the eleven documented output shapes", async () => {
     const schema = JSON.parse(await readFile(SCHEMA, "utf8")) as Record<string, unknown>;
     expect(schema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
-    expect((schema.oneOf as unknown[])).toHaveLength(10);
+    expect((schema.oneOf as unknown[])).toHaveLength(11);
   });
 
   test("it rejects a payload that hand-written assertions would pass", () => {
@@ -182,6 +182,21 @@ describe("real CLI --json output conforms to §6.4", () => {
     const listed = await isc(args("list", "ses_beta")); expect(listed.code).toBe(0);
     const payload = JSON.parse(listed.stdout); conforms(payload);
     for (const kind of ["claim", "wait", "start", "release"]) expect(payload.events.some((e: { kind: string }) => e.kind === kind)).toBe(true);
+  });
+
+  test("the queue gate's success is a separate shape, with no holder if there is no job", async () => {
+    const gate = async () => {
+      const r = await isc(R("queue", "--gate", "--json"));
+      expect(r.code).toBe(0); const out = JSON.parse(r.stdout); conforms(out); return out;
+    };
+    const absent = await gate(); expect(absent).toMatchObject({ job: null, holder: null });
+    expect((await isc(R("init", "--job", "global/host-queue-1", "--uuid", A))).code).toBe(0);
+    const empty = await gate(); expect(empty.holder).toBeNull(); expect(empty.job).not.toBeNull();
+    expect((await isc(R("hold", "--class", "load", "--eta", "10", "--uuid", A, "schema gate"))).code).toBe(0);
+    const held = await gate(); expect(held.holder).not.toBeNull();
+    expect(() => conforms({ ...held, job: null })).toThrow();
+    expect(() => conforms({ ...held, gate: "locked" })).toThrow();
+    expect(() => conforms({ ...held, holder: { ...held.holder, purpose: "not in the gate shape" } })).toThrow();
   });
 
   test("releaseOutput pairs started with its timestamp for own and forced release", async () => {

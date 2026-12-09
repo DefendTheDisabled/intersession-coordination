@@ -33,6 +33,14 @@ const SYSTEM: QueueRuntime = {
 };
 
 export const QUEUE_ID = /^host-queue-([1-9][0-9]*)$/;
+
+/** Only the accepted log's head can make a quiet window; estimates, starts and pending releases do not move it. */
+export function quietWindow(state: JobState, sessionId: string | undefined) {
+  const holder = state.claims[0];
+  if (!holder || sessionOf(holder.record.by) === sessionId) return;
+  if (holder.record.class === "timing" || holder.record.class === "disk") return holder;
+}
+
 const relQueue = (folder: string, name: string) => (basename(folder) === "_archive" ? `global/_archive/${name}` : `global/${name}`);
 /** Names reserve ordinals even before validity; only valid open jobs can be current. */
 export async function queueFamily(root: string) {

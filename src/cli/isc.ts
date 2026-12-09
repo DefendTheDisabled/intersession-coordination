@@ -10,12 +10,12 @@
  * structured records, and arbitrating who wrote what and when. It does NOT
  * reimplement read, write, or edit; the harness already provides those.
  */
-import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, opendir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { archivedMeanwhile, archiveJob, clearLeftover, competingRestore, destinationOccupied, goneWithoutArchive, enumerateArchives, evaluateEligibility, refusedSinceSelection, leftoverLine, physicalJob, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, withCollision } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { entryAt, realpathOrAbsent } from "../core/entry.js";
-import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
+import { EXIT_CODE, type ExitSymbol, fail, internal, IscError } from "../core/errors.js";
 import { commitBoundary, headHasCloseSeq, initJobRepo } from "../core/git.js";
 import { consoleParticipant, parseAddressees, requireFullUuid, resolveParticipant, USER_UUID } from "../core/identity.js";
 import {
@@ -27,7 +27,7 @@ import {
 import { DIR_MODE, FILE_MODE } from "../core/modes.js";
 import { isEligibleName, parseBlock, renderAvailable, renderEditing, replaceSpan, resolveProtocolFile, unsupportedEncoding } from "../core/plan.js";
 import { type JobState, ownClaim, replay, unreadFor } from "../core/replay.js";
-import { appendQueue, joinQueue, nextQueue, observeQueue, queueActor, queueCanRoll, queueFamily, QueueReach, QUEUE_ID, queueView, waitForTurn } from "../core/queue.js";
+import { appendQueue, joinQueue, nextQueue, observeQueue, queueActor, queueCanRoll, queueFamily, type QueueIdentity, QueueReach, QUEUE_ID, queueView, quietWindow, waitForTurn } from "../core/queue.js";
 import { Reach, routePointers } from "../core/reach.js";
 import { starterWatch } from "../core/starter.js";
 import { type LockedJob, withJobLock } from "../core/store.js";
@@ -66,7 +66,7 @@ const COMMANDS: Record<string, CmdSpec> = {
   hold: { purpose: "Queue work that needs a quiet machine (timing, disk) or must take turns (gpu, memory, load).", flags: { "--job": true, "--uuid": true, "--class": true, "--eta": true, "--director": true, "--json": false }, positional: "<purpose>" },
   wait: { purpose: "Block for your turn; only a grant exits successfully.", flags: { "--job": true, "--uuid": true, "--timeout": true, "--json": false } },
   release: { purpose: "Release your turn, or another claim with --force --reason.", flags: { "--job": true, "--uuid": true, "--claim": true, "--force": false, "--reason": true, "--json": false } },
-  queue: { purpose: "Inspect the whole-machine queue without changing it.", flags: { "--job": true, "--json": false } },
+  queue: { purpose: "Inspect the whole-machine queue without changing it. --gate checks only the default family's current holder; exit 4 if another session's timing or disk claim has the turn.", flags: { "--job": true, "--json": false, "--gate": false, "--uuid": true } },
 };
 
 const USAGE_LINES: Record<string, string> = {
@@ -89,7 +89,7 @@ const USAGE_LINES: Record<string, string> = {
   hold: "hold [--job <addr>] --uuid <agent@project:session> --class gpu|timing|memory|disk|load --eta <minutes> [--director <uuid|session>] [--json] \"<purpose>\"",
   wait: "wait [--job <addr>] [--uuid <uuid|session>] --timeout <minutes> [--json]",
   release: "release [--job <addr>] [--uuid <uuid|session>] [--claim <job-id#seq|seq> --force --reason \"<why>\"] [--json]",
-  queue: "queue [--job <addr>] [--json]",
+  queue: "queue [--job <addr> | --gate [--uuid <uuid|session>]] [--json]",
 };
 
 // ---------------------------------------------------------------------------
@@ -1123,8 +1123,50 @@ async function cmdEditDone(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pr
 // Whole-machine queue commands
 // ---------------------------------------------------------------------------
 
+async function cmdQueueGate(p: Parsed, resolver: Resolver, { supplied, envSession, hostSession }: QueueIdentity) {
+  if (has(p, "--job")) throw fail("USAGE", "queue --gate uses the default machine queue; omit --job");
+  // §6.2 order, but a read-only comparison needs no roster identity.
+  const raw = supplied ?? (envSession?.trim() ? envSession : hostSession || undefined);
+  if (raw !== undefined && !isValidUuid(raw) && !isValidSession(raw))
+    throw fail("VALIDATION", "queue --gate identity must be a full ISC UUID or session ID");
+  const session = raw === undefined ? undefined : sessionOf(raw);
+  const root = await resolver.root();
+  const clear = (line: string, job: string | null = null, holder: { claimRef: string; class: ClaimClass; by: string } | null = null) =>
+    emit(has(p, "--json") ? JSON.stringify({ command: "queue", gate: "clear", job, holder }) : line);
+  try {
+    await (await opendir(root)).close();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOTDIR") throw fail("VALIDATION", `ISC root is not a directory: ${root}`, { root });
+    if (code === "ENOENT" && !(await entryAt(root))) {
+      if (has(p, "--root")) throw fail("NOT_FOUND", `ISC root does not exist: ${root}`, { root });
+      return clear("no machine queue");
+    }
+    throw internal(`reading ISC root ${root}`, err);
+  }
+  const { current, pending, existed } = await queueFamily(root);
+  if (!current) {
+    if (pending) throw fail("NOT_FOUND", "machine queue is being created or is incomplete", { job: pending.dir });
+    return clear(existed ? "no open machine queue" : "no machine queue");
+  }
+  const quiet = quietWindow(current.state, session);
+  if (quiet) {
+    const { seq, class: category, by, eta } = quiet.record;
+    const claimRef = `${current.id}#${seq}`, becameHolderAt = quiet.becameHolderAt!;
+    throw fail("LOCKED", `quiet window: ${category} claim ${claimRef} (${by}) has had the queue turn since ${becameHolderAt}, estimate ${eta}m`,
+      { job: current.dir, claimRef, class: category, by, becameHolderAt, eta, started: quiet.start !== null });
+  }
+  const head = current.state.claims[0]?.record;
+  const holder = head ? { claimRef: `${current.id}#${head.seq}`, class: head.class!, by: head.by } : null;
+  clear(holder ? `clear: ${holder.class} claim ${holder.claimRef} (${holder.by})` : "clear", current.dir, holder);
+}
+
 async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promise<void> {
   const identity = { supplied: opt(p, "--uuid"), envSession: process.env.ISC_SESSION, hostSession: process.env.OPENCODE_SESSION_ID };
+  if (p.command === "queue") {
+    if (has(p, "--gate")) return cmdQueueGate(p, resolver, identity);
+    if (identity.supplied !== null) throw fail("USAGE", "queue accepts --uuid only with --gate");
+  }
   const limit = cfg.message.maxSubjectChars;
   let fields: Partial<IscEvent> = {};
   let timeout = 0;

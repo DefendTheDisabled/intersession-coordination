@@ -11,7 +11,8 @@
     { "$ref": "#/$defs/holdOutput" },
     { "$ref": "#/$defs/waitOutput" },
     { "$ref": "#/$defs/releaseOutput" },
-    { "$ref": "#/$defs/queueOutput" }
+    { "$ref": "#/$defs/queueOutput" },
+    { "$ref": "#/$defs/queueGateOutput" }
   ],
   "$defs": {
     "safeSeq": {
@@ -476,6 +477,28 @@
         "rolloverDue": { "type": "boolean" },
         "warning": { "oneOf": [{ "$ref": "#/$defs/grantWarning" }, { "type": "null" }] }
       }
+    },
+    "queueGateOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "gate", "job", "holder"],
+      "properties": {
+        "command": { "const": "queue" },
+        "gate": { "const": "clear" },
+        "job": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] },
+        "holder": { "oneOf": [{ "type": "null" }, {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["claimRef", "class", "by"],
+          "properties": {
+            "claimRef": { "$ref": "#/$defs/claimRef" },
+            "class": { "enum": ["gpu", "timing", "memory", "disk", "load"] },
+            "by": { "$ref": "#/$defs/uuid" }
+          }
+        }] }
+      },
+      "if": { "properties": { "job": { "type": "null" } } },
+      "then": { "properties": { "holder": { "type": "null" } } }
     },
     "statusJobOutput": {
       "type": "object",

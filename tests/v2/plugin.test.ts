@@ -1,5 +1,6 @@
 /** Plugin cases T-1–T-17 — specification §8.6–§8.7, §9, §10.4, §13.1. */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -585,6 +586,20 @@ test("with no root configured, the plugin uses isc in the service's state folder
       await host.shellHook!(event);
       expect(event.env.ISC_ROOT).toBe(join(state, "opencode", "isc"));
       expect(await Bun.file(settings).exists()).toBe(withFile);
+      if (withFile) {
+        const gate = (...rootFlag: string[]) => spawnSync(process.execPath, ["--no-env-file", event.env.ISC_CLI!, ...rootFlag, "queue", "--gate", "--json"], {
+          cwd: scratch, windowsHide: true, encoding: "utf8",
+          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: tmpdir(),
+            XDG_CONFIG_HOME: xdg, XDG_STATE_HOME: state, OPENCODE_SESSION_ID: "ses_b", ...event.env },
+        });
+        const implicit = gate(), explicit = gate("--root", event.env.ISC_ROOT!);
+        expect(implicit.status).toBe(0); expect(implicit.stderr).toBe("");
+        expect(JSON.parse(implicit.stdout)).toEqual({ command: "queue", gate: "clear", job: null, holder: null });
+        expect(explicit.status).toBe(3); expect(explicit.stdout).toBe("");
+        expect(JSON.parse(explicit.stderr)).toEqual({ ok: false, error: { code: "NOT_FOUND",
+          message: `ISC root does not exist: ${event.env.ISC_ROOT}`, details: { root: event.env.ISC_ROOT } } });
+        expect(await stat(event.env.ISC_ROOT!).catch((e: NodeJS.ErrnoException) => e.code)).toBe("ENOENT");
+      }
     }
     // Relative: refused, so no notices, archive pass or shell exports, never a root that follows the service's folder.
     await rm(settings, { force: true });
