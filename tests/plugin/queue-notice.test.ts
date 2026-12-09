@@ -220,7 +220,9 @@ test("N3/N6: missed window, uncovered context write, prompt admission, covered s
   expect(original.text).not.toContain("quiet window:");
   await appendFile(queueLog(), quiet(5) + event(6, "release", { claim: 5 }, 1)); // neither hook sampled this window
   await host.context("ses_b"); expect(host.calls).toHaveLength(1);
-  expect((await host.prompt("ses_b"))[0]?.text).not.toContain("quiet window:");
+  const missed = await host.prompt("ses_b");
+  expect(missed).toHaveLength(1);
+  expect(missed[0]!.text).not.toContain("quiet window:");
   await appendFile(queueLog(), quiet(7, A, 2));
   await host.context("ses_b"); await host.context("ses_b");
   expect(host.calls).toHaveLength(2); expect(host.calls[1]!.text).toContain("quiet window:");
@@ -241,7 +243,9 @@ test("N3/N6: missed window, uncovered context write, prompt admission, covered s
   expect(host.calls[3]!.metadata.stored_notice.key).toBe(noticeKey(new Set(["global/host-queue-1#4", "global/host-queue-1#8", "global/host-queue-1#quiet:7"]), "msg_fixture_boundary"));
   await appendFile(queueLog(), event(9, "release", { claim: 7 }, 3));
   await host.context("ses_b"); expect(host.calls).toHaveLength(4); // strict covered subset; no end line
-  expect((await host.prompt("ses_b"))[0]!.text).not.toContain("quiet window:");
+  const released = await host.prompt("ses_b");
+  expect(released).toHaveLength(1);
+  expect(released[0]!.text).not.toContain("quiet window:");
 });
 
 test("N4: a successor repeats the sequence, not the notice identity", async () => {
