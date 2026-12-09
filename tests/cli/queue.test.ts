@@ -483,22 +483,26 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
     "in proportion to its size and what else is running", "not working set",
     "retire helper servers you no longer need as `/sub-instance-interlink` permits", "they take turns by holding `memory` claims", "a grant reserves no memory, so recheck the fit before you start",
     "it cannot exclude unclaimed runs", "check what running work could disturb it and agree a short quiet window with its owners before you hold", "Let that work finish and never stop it",
-    "release and hold again later rather than keep the claim idle, whether or not `wait` has already granted it", "A leftover-load warning is different"]) expect(text).toContain(phrase);
+    "if its length is unknown or long, ask its owner, or release and hold again later rather than keep the claim idle", "A leftover-load warning is different"]) expect(text).toContain(phrase);
   // CP-int-019: what each class's turn is for, the queue check that keeps a quiet claim quiet, unclaimed load-flaky tests
   // with one quiet comparison, and idle release counted from the grant at the earliest.
   for (const phrase of ["one claim holds the turn at a time, whatever its class", "reserves no memory and stops nothing",
     "**A quiet machine:** `timing`, a measurement, including a test whose result is a time or a throughput", "**A turn only:**",
     "need no quiet machine", "These give claimed work turns, one grant at a time", "or must take turns", "builds, deletions, installs and copies of any size",
-    "gets its quiet only if whoever starts other work looks at the queue first", "a test run of any size", "run `isc queue`",
-    "start nothing that could disturb it unless it is your own granted work", "needs quiet from its start, which the estimates of the claims ahead suggest but do not fix",
+    "gets its quiet only if whoever starts other work checks the queue first", "a test run of any size",
+    "run `isc queue --gate --root <root>`, naming the root your machine's shared queue lives in",
+    "that the confirmed claim still has the turn on that root and has started", "a script that starts such steps runs the check before each one",
+    "before long or hard-to-drain work that could still be running when the turn next changes, read `isc queue --root <root>`",
     "A quiet window you agreed to holds whatever the queue shows.", "A queue you cannot read, a release it shows only as pending, or a leftover-load warning it shows clears nothing.",
     "a running agent agrees only by its own reply", "repeat the smallest equivalent run once under a `timing` claim before treating the failure as real, and weigh its result as evidence about that load, not a verdict",
     "or the owner of running work", "15 minutes have passed since its grant",
     // Each class mapping and state the section relies on, so a confusable rewrite cannot pass on the anchors above alone.
     "`timing`, a measurement, including a test whose result is a time or a throughput; `disk`, disk work whose result or effect other disk load would spoil",
     "`gpu`, GPU work; `memory`, memory-heavy runs that could each fit alone but not together; `load`, runs that would overload some other resource they share",
-    "One shown `running` or `overdue` (minutes past its estimate) needs quiet now", "that is not itself a measurement",
-    "if work that could disturb it is running when your turn comes", "If your `wait` grant carries a **leftover-load warning**"]) expect(text).toContain(phrase);
+    "the note can come late or not at all, and an old one says nothing about now", "that is not itself a measurement",
+    "After `wait` grants and you have inspected its warning, check again in a separate call",
+    "If a known run that could disturb it will end within minutes, you may keep the turn while it finishes and check again just before you measure or start sensitive disk work",
+    "If your `wait` grant carries a **leftover-load warning**"]) expect(text).toContain(phrase);
   // The retired load-class meaning and the idle clause that ignored the grant must not return.
   for (const phrase of ["(`load`: cite that evidence in the purpose)", "Before a timing measurement or a `load` test", "may lose its claim after 15 minutes",
     "is not a measurement and runs without a claim", "After a **leftover-load warning**", "`load` for tests", "tests with recorded false failures under load (`load`"]) expect(text).not.toContain(phrase);
@@ -510,7 +514,8 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   for (const phrase of ["Whether or not a run takes a claim", "what else is running, claimed or not", "all its processes and any service or VM growth it causes",
     "when the fit is unclear, first try a smaller part that clearly fits", "a start check cannot stop a run that keeps growing",
     "private bytes, not working set", "free physical memory first, then commit headroom", "with slack for runs already growing",
-    "Everything else that fits runs without a claim", "run `isc queue` and read it before each launch",
+    "Everything else that fits runs without a claim", "before each launch", "Exit 0 is not a grant, a memory fit or a waiver of an agreement or warning.",
+    "Never poll `queue`, or `queue --gate`, in a loop: inspect once, or check once before each launch; to wait for your own turn, use `wait`.",
     "to an **async subagent** before `hold`", "or in the background with `attach: true`",
     "an attached command keeps the claim wherever the service reports session activity", "elsewhere only inside a subagent's live Task",
     "idle for 15 minutes and 15 minutes have passed since its grant", "while the work goes on",

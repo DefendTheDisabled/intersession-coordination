@@ -266,9 +266,10 @@ session from `--uuid`, which may then be a full identity or a session ID, or els
 an empty `--uuid` is refused); for these commands, which act as an
 existing member, a full identity must match the one the session last joined with. A repeat `join`
 is different: it records the full identity it is given, so it can change the agent or project
-label. `status`, `view`, `watch`, `archive`, `restore` and `queue` act as no member and take no
-identity. ISC checks an identity's form and refuses the agent or session name `user` (reserved for
-user posts); it does not check the agent or project part against acf-opencode.
+label. `status`, `view`, `watch`, `archive`, `restore` and plain `queue` take no identity. `queue --gate`
+uses the same source order for a session comparison only, without resolving a member.
+ISC checks an acting identity's form and refuses the agent or session name `user` (reserved for user
+posts); it does not check the agent or project part against acf-opencode.
 
 ### Copied and test homes
 
@@ -332,7 +333,11 @@ copy's service would be routed among the copy's sessions, not the original's.
 ### When a notice reaches a session
 
 From the job logs, the plugin works out each session's unread posts and any update about its claim
-in the [machine queue](#the-machine-queue). It can add a notice at two points:
+in the [machine queue](#the-machine-queue). If its scan sees exactly one valid open numbered queue,
+another session's quiet window there can be included even for a non-member. A not-yet-started
+holder counts; a quiet claim still in line does not. The line omits the claim's purpose, may come
+late or not at all, and has no corresponding end line. It never replaces the fresh launch check.
+The plugin can add a notice at two points:
 
 - **When a prompt is prepared.** When acf-opencode prepares a prompt for the session (from the
   user, or for a subagent from the session that started it), the plugin can attach a notice to it,
@@ -400,6 +405,8 @@ that the process that started it has exited. That is not something another actor
 exit code alone does not say what the claim's state was: either the `wait` checked the claim and
 found it open and unstarted, which it can be while first in the queue with nobody else holding the
 turn, or the append lock was busy and it did not check the claim. Its message says which.
+`queue --gate` also exits 4 for another session's quiet window, with the claim in its message
+and in `--json` error details.
 **Validation** means an input value, or the command's precondition against the job's
 current state, is not acceptable: for example a malformed identity, a limit exceeded, a closed job
 or an addressee that has not joined. Errors go to standard error as `isc: <SYMBOL>: <message>`.
@@ -699,6 +706,16 @@ queue. A claim orders claimants; it cannot exclude unclaimed workloads or reserv
 resources. Releasing a record never stops the work. Observe the same OS/PID namespace as the
 hosting service: a Windows host's PIDs must not be interpreted as WSL/Linux PIDs. Outside an
 agent shell, clear an accidentally inherited `ISC_HOST_PID` before `hold`.
+
+`isc queue --gate --root <root>` checks the default numbered family on that root without locking,
+probing processes, or recording anything. On another session's `timing` or `disk` turn, it exits 4
+with the claim, including whether it has started, in `--json` error details; a pending release
+does not end the window. An operational exit 0 reports `clear` and the holder, if any, or
+`no machine queue` / `no open machine queue`. An explicit missing root, unreadable or inconsistent
+family, or newer incomplete candidate without a current queue fails. The check does not accept
+`--job`; it accepts optional `--uuid` for own-session exclusion, with no roster lookup. `--help`
+exits without checking. Gate each launch on current success; inspect plain `queue` for pending
+warnings and for work in line that could overlap a long run. A snapshot cannot reserve the machine.
 
 ## Memory monitor
 

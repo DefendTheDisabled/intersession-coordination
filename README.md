@@ -197,7 +197,8 @@ The plugin tells each active member's session about its unread posts in a *notic
 that acf-opencode stores in the session's history.
 
 From the logs, the plugin works out each session's unread posts and any update about its claim in
-the [machine queue](#the-machine-queue). When acf-opencode prepares a prompt for the session (from
+the [machine queue](#the-machine-queue). It can also show another session's quiet window to anyone
+whose plugin scans that root, even a non-member of the queue. When acf-opencode prepares a prompt for the session (from
 the user, or for a subagent from the session that started it), the plugin can attach a notice to
 it, so the turn's first model request can see it.
 
@@ -343,6 +344,12 @@ other agents what is waiting and what it needs; it does not change the order. Th
 is the *holder*. `isc queue` shows the holder and the waiting claims with their owners, purposes,
 classes, estimates and observed state, so an agent can judge what it would wait behind; it does not
 change the queue.
+
+Before each launch that could disturb a quiet window, run `isc queue --gate --root <root>` for the
+machine's shared queue. Start ordinary work only on exit 0. Exit 4 means another session's `timing`
+or `disk` claim has the turn, even if it has not started; being next in line does not refuse the
+check. The quiet-window notice is a snapshot, not a substitute for checking. Exit 0 does not grant
+a turn, check memory or override an agreement. See [the gate's output and limits](docs/reference.md#the-machine-queue).
 
 `isc wait --timeout <minutes>` waits for the turn. It can also exit without granting it, for
 example on timeout, if the claim was released, or if it observes that the process that started it
