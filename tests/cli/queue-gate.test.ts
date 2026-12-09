@@ -130,7 +130,9 @@ test("G6/G12: gone shown pending, no gate probes, recorded release with warning 
   await writeFile(preload, 'process.kill = () => { console.error("PROCESS PROBE"); throw new Error("probe"); };\n');
   const instrumented = [`--preload=${preload}`];
   expect((await invoke(["--root", root, "queue", "--json"], {}, instrumented)).stderr).toContain("PROCESS PROBE");
-  locked(await gate([], {}, root, instrumented), 4, "timing", true);
+  const gated = await gate([], {}, root, instrumented);
+  expect(gated.stderr).not.toContain("PROCESS PROBE");
+  locked(gated, 4, "timing", true);
   await add(event(6, "release", B, { claim: 4, reason }));
   expect(replay(logs.get(log())!).pendingWarning?.release.reason).toBe(reason);
   clear(await gate());
