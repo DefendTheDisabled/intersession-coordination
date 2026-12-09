@@ -46,7 +46,7 @@ test("the launcher option is an argument list with {folder} and {session} once e
   }
   check(real); check(build())
   await killed(() => check(build(once(text, "argv.filter((a) => a === p).length !== 1", "argv.filter((a) => a === p).length < 1"))))
-  await killed(() => check(build(once(text, "if (argv.some((a) => !placeholder(a) && (a.includes(FOLDER) || a.includes(SESSION)))) return", "if (false) return"))))
+  await killed(() => check(build(once(text, "if (argv.some((a) => !placeholder(a) && (a.includes(FOLDER) || a.includes(SESSION) || a.includes(WINDOW)))) return", "if (false) return"))))
 })
 
 test("the launcher's home is the folder holding the console's state home, and the list must name it; Windows only; three mutations killed", async () => {
@@ -178,7 +178,7 @@ test("the exact argument list the console starts: the daily list byte for byte, 
   await killed(() => check(build(once(text, 'return launcher.cmd && CMD_META.test(sessionID) ? "the session', 'return false ? "the session'))))
   await killed(() => check(build(once(text, '"new-tab", "--reloadEnvironment", "--"', '"new-tab", "--"'))))
   // Joining the launcher's list into one string is how a folder stops being one argument: the exact lists must catch it.
-  await killed(() => check(build(once(text, '"--", ...launcher.argv.map((a) => a === FOLDER ? directory : a === SESSION ? input.sessionID : a)]', '"--", launcher.argv.map((a) => a === FOLDER ? directory : a === SESSION ? input.sessionID : a).join(" ")]'))))
+  await killed(() => check(build(once(text, '"--", ...launcher.argv.map((a) => a === FOLDER ? directory : a === SESSION ? input.sessionID : a === WINDOW ? name! : a)]', '"--", launcher.argv.map((a) => a === FOLDER ? directory : a === SESSION ? input.sessionID : a === WINDOW ? name! : a).join(" ")]'))))
   expect(text.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "")).not.toMatch(/EncodedCommand|-Command/) // code only: comments may name what is not used
 })
 

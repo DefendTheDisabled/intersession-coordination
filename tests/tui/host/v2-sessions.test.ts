@@ -17,6 +17,9 @@ const gate_ = gate
 import * as service from "../../../src/tui/core/service-v2.ts"
 import { folderRefusal, sessionRefusal } from "../../../src/tui/core/new-window.ts"
 import { Coalesce } from "../../../src/tui/core/flight.ts"
+import * as liveWindows from "../../../src/tui/core/live-windows.ts"
+import * as presentText from "../../../src/tui/core/present.ts"
+import { shortSession } from "../../../src/tui/core/model.ts"
 import { configOf } from "../../../src/tui/v2/binding.ts"
 import { run } from "../../../src/tui/core/run.ts"
 const source = (name: string) => readFileSync(join(SRC, name), "utf8")
@@ -45,7 +48,7 @@ test("enabled strip admission, deduplication and a second source do not change t
     expect(mod.nativeTree(none).map((n) => [n.id, n.place, n.state.label])).toEqual([["ses_b", null, "Running"]])
   }
   await check(build())
-  for (const [from, to] of [["for (const strip of strips) if (strip.enabled && ", "for (const strip of strips) if (true && "], ["if (r) mergeRoot(r, { places: [strip.place], sources: [strip.key] })", "if (r) mergeRoot(r, { places: [], sources: [] })"],
+  for (const [from, to] of [["for (const strip of strips) if (strip.enabled && ", "for (const strip of strips) if (true && "], ["if (r) mergeRoot(r, { places, sources: [strip.key] })", "if (r) mergeRoot(r, { places: [], sources: [] })"],
     ["let active: Set<string> | null = null", 'if (!roots.size && !sessions.has(inspect ?? "")) return { roots: [], sessions, active: null, errors, at }; let active: Set<string> | null = null']]) { // the old no-tab early return
     await diesByAssertionAsync(() => check(build(mutateOnce(nativeText, from, to))))
   }
@@ -170,6 +173,7 @@ test("native ranking, full structured identity, tree connectors and wrapped rows
 function root<T>(fn: () => T) { let value!: T, dispose!: () => void; solid.createRoot((d: () => void) => { dispose = d; value = fn() }); return { value, dispose } }
 const slice = (text: string, a: string, b?: string) => { const start = text.indexOf(a), end = b ? text.indexOf(b, start + a.length) : text.length; if (start < 0 || end < start) throw new Error("missing test boundary"); return text.slice(start, end) }
 const presence = source("v2/presence.ts")
+const shownRead = compile(slice(presence, "export const shownRead", "/** Every invocation"), ["shownRead"], { liveFence: native.liveFence }).shownRead
 function navApi() {
   const rows = new Map<string, native.NativeSession>(), remote = reader([s("ses_root"), s("ses_mid", "ses_root"), s("ses_leaf", "ses_mid")]), synced: string[] = [], nav: any[] = [], toast: any[] = []
   const api = { data: { session: { get: (id: string) => rows.get(id), sync: async (id: string) => { synced.push(id); rows.set(id, await remote.get(id)) } } }, client: { session: remote }, ui: { router: { navigate: (r: any) => { expect(rows.has("ses_root") && rows.has("ses_mid")).toBe(true); nav.push(r) } }, dialog: { clear() {} }, toast: { show: (t: any) => toast.push(t) } } }
@@ -205,10 +209,11 @@ function actionFixture(text = actionText, proc: Proc = WINDOWS) {
   const c: any = { api: { client, renderer: { widthMethod: "unicode", clearSelection() {} }, ui: { dialog: { clear() {}, select: async (o: any) => { menus.push(o); return undefined } }, router: { current: () => ({ type: "home" }) },
     tabs: { enabled: () => c.tabsOn ?? true, list: () => c.tabList ?? [] } } }, drafts: new Map(), wakes: new Set(), stopping: new Set(), stopPending: new Set(), stopUnknown: new Set(), interrupting: new Set(), opening: new Set(), launcher: () => "not configured", binding: () => null,
     bound: boundHome(), home: () => c.bound, root: 0, rootKey: () => c.root,
-    stopGate: () => c.gate, setStopGate: (g: any) => { c.gate = g }, ownStreamID: undefined, service: () => ({ kind: "shared" }), serviceOutcome: () => null, setServiceOutcome: (s: string) => { c.serviceOutcome = () => s }, notes: () => new Map(), note: (...args: any[]) => notes.push(args), closeMenu() {}, touchDrafts() {}, runner() {} }
+    stopGate: () => c.gate, setStopGate: (g: any) => { c.gate = g }, ownStreamID: undefined, live: { epoch: 0, membership: 0 }, openMembership: 0, liveRoots: () => c.liveList ?? [], liveSample: () => c.sample ?? null, goResult: () => c.line ?? null, setGoResult: (l: any) => { c.line = l }, going: new Set(), goSeq: 0, goLatest: null, goMount: null,
+    goFailures: () => c.failures ?? new Map(), setGoFailure: (id: string, f: any) => { c.failures = new Map(c.failures ?? []).set(id, f) }, openActive: () => c.counted !== undefined ? c.counted : c.openRead ? { rev: c.bound?.rev ?? null, active: c.openRead.active ?? null } : null, service: () => ({ kind: "shared" }), serviceOutcome: () => null, setServiceOutcome: (s: string) => { c.serviceOutcome = () => s }, notes: () => new Map(), note: (...args: any[]) => notes.push(args), closeMenu() {}, touchDrafts() {}, runner() {} }
   let answer: any = { kind: "sent", seq: 1, recipients: 1, wakes: [{ reached: true, text: "pointer admitted to root ses_x, asking it to start a turn" }] }, launched: any = { kind: "handed-off" }
-  const f = compile(text, ["sessionItems", "participantItems", "chooseParticipant", "showActions", "showSessionDetails", "mention", "wake", "stopServer", "serverItems", "stopDetails", "interruptSession", "interruptNotice", "openWindow", "newWindowReason"], { USER, folderRefusal, sessionRefusal, nativeRows: native.nativeRows, nativeTree: native.nativeTree, rootOf: native.rootOf, validSession: native.validSession, sessionGone: native.sessionGone, ...service, ...gate, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, STOP_NOT_STOPPED, STOP_UNCONFIRMED, interruptConfirm, INTERRUPT_TOAST,
-    existsSync: () => false, join, openInDefaultApp: async () => ({ ok: true }), process: proc, revOf: (h: any) => h?.rev ?? null, ...stamps, goToSession: async (_c: any, id: string) => { nav.push(id) }, fire: (fn: any) => void fn(),
+  const f = compile(text, ["sessionItems", "participantItems", "chooseParticipant", "showActions", "showSessionDetails", "mention", "wake", "stopServer", "serverItems", "stopDetails", "interruptSession", "interruptNotice", "openWindow", "newWindowReason", "goChoices", "goToWindow", "clearGo", "liveDetails", "goTarget"], { USER, folderRefusal, sessionRefusal, shownRead, nativeRows: native.nativeRows, nativeTree: native.nativeTree, rootOf: native.rootOf, validSession: native.validSession, sessionGone: native.sessionGone, ...service, ...gate, ...presentText, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, STOP_NOT_STOPPED, STOP_UNCONFIRMED, interruptConfirm, INTERRUPT_TOAST,
+    existsSync: () => false, join, openInDefaultApp: async () => ({ ok: true }), process: proc, ...liveWindows, shortSession, presenceOf: (api: any) => api.presence, outerRoute: (api: any) => api.ui.router.current(), revOf: (h: any) => h?.rev ?? null, ...stamps, goToSession: async (c2: any, id: string, current?: () => boolean) => { if (c2.hydrate) await c2.hydrate(); if (current && !current()) return false; nav.push(id); return true }, fire: (fn: any) => void fn(),
     launchWindow: async (...args: any[]) => { launches.push(args); if (launched instanceof Error) throw launched; return await launched },
     copyWith: async (_clipboard: unknown, value: string) => { copied.push(value); return { ok: true } }, showToast: (_api: any, t: any) => toast.push(t), showCursorMenu: (_c: any, at: any, items: any) => menus.push({ at, items }), copyRoute: (r: any) => r,
     navigate: (_api: any, name: string, data: any) => nav.push({ name, data }), openInTab: (_api: any, name: string, data: any) => tabs.push({ name, data }), ROUTES: { session: "details", job: "job" }, offsets: () => ({ offsetWidth }), postAsUser: async (...args: any[]) => { posted.push(args); return await answer }, oneToast, postToasts,
@@ -344,6 +349,19 @@ test("Enter on a row with nothing to open is Details, never Interrupt session or
   check(actionText)
   diesByAssertion(check, mutateOnce(actionText, 'const detailsFirst = node.state?.label === "Unknown" || !open.length', 'const detailsFirst = node.state?.label === "Unknown"'))
 })
+test("Participant Actions read the rows as the pages show them: a session only a withdrawn list of other windows gave lends its participant no session actions; one a saved layout also gives keeps them; mutation killed", () => {
+  const check = (text: string) => {
+    const a = actionFixture(text), top = (id: string, sources: string[]) => ({ id, place: "", places: [], sources })
+    a.c.openRead = { roots: [top("ses_far", ["live"]), top("ses_kept", ["live", "saved:global"])], sessions: new Map([["ses_far", s("ses_far")], ["ses_kept", s("ses_kept")]]), active: new Set(), errors: new Map(), at: 1 }
+    const open = (sid: string) => a.f.participantItems(a.c, "demo/job", `Builder-GPT@demo:${sid}`, view).some((i: any) => i.id === "open")
+    a.c.openMembership = 1; a.c.live.membership = 1; a.c.liveList = ["ses_far", "ses_kept"]
+    expect([open("ses_far"), open("ses_kept")]).toEqual([true, true]) // the list it was read under is current
+    a.c.live.membership = 2; a.c.liveList = [] // withdrawn while no page is mounted
+    expect([open("ses_far"), open("ses_kept")]).toEqual([false, true])
+  }
+  check(actionText)
+  diesByAssertion(check, mutateOnce(actionText, "read = shownRead(c), node = id && read ? nativeRows(nativeTree(read))", "read = c.openRead, node = id && read ? nativeRows(nativeTree(read))"))
+})
 test("Participant Actions: explicit Wake/Mention only in open jobs, user excluded, cursor/keyboard paths share items; two mutations killed", async () => {
   const check = (text: string) => {
     const a = actionFixture(text), by = "Builder-GPT@demo:ses_a"
@@ -464,8 +482,8 @@ hostTest("presence: serialized samples publish during continuing events; disposa
   const code = slice(presence, "export function usePresence", "/** Native focus")
   const check = async (text: string) => {
     let listener: any, off = 0, calls = 0; const pending: Array<(v: any) => void> = [], stale = { roots: [], sessions: new Map(), active: new Set(["ses_old"]), errors: new Map(), at: 1 }, fresh = { ...stale, active: new Set(["ses_new"]), at: 2 }
-    const c: any = { api: { data: { listen: (fn: any) => { listener = fn; return () => { off++ } } } }, strips: () => [strip("ses_root")] }
-    const f = compile(text, ["usePresence"], { ...solid, Coalesce: class extends Coalesce { constructor(fn: any) { super(fn, 0) } }, nativeReader: () => ({}), readNative: async () => { calls++; return await new Promise((r) => pending.push(r)) } }).usePresence
+    const c: any = { api: { data: { listen: (fn: any) => { listener = fn; return () => { off++ } } } }, strips: () => [strip("ses_root")], live: { membership: 0, mount: () => () => {} }, liveRoots: () => [], home: () => null, setOpenActive() {} }
+    const f = compile(text, ["usePresence"], { ...solid, revOf: () => null, Coalesce: class extends Coalesce { constructor(fn: any) { super(fn, 0) } }, nativeReader: () => ({}), liveFence: native.liveFence, readNative: async () => { calls++; return await new Promise((r) => pending.push(r)) } }).usePresence
     const r = root(() => f(c)); expect(calls).toBe(1); listener({ details: { type: "session.execution.started" } }); pending.shift()!(stale)
     for (let i = 0; i < 20; i++) await Promise.resolve(); expect(r.value.read()?.at).toBe(1); expect(calls).toBe(2)
     listener({ details: { type: "session.execution.started" } }) // Keep changing; a completed sample must still publish.
@@ -473,7 +491,7 @@ hostTest("presence: serialized samples publish during continuing events; disposa
     expect(calls).toBe(3); r.dispose(); expect(off).toBe(1); pending.shift()!({ ...stale, at: 3 }); for (let i = 0; i < 20; i++) await Promise.resolve(); expect(c.openRead.at).toBe(2); listener({ details: { type: "session.execution.started" } }); expect(calls).toBe(3)
   }
   await check(code)
-  const lost = mutate(code, "c.openRead = next; setRead(next)", "c.openRead = next"); await expect(check(lost)).rejects.toThrow()
+  const lost = mutate(code, "madeUnder = membership; setRaw(next)", "madeUnder = membership"); await expect(check(lost)).rejects.toThrow()
   const late = mutate(code, "if (life.signal.aborted) return", "if (false) return"); await expect(check(late)).rejects.toThrow()
 })
 
@@ -979,4 +997,254 @@ test("a classification or sample a rebind spanned is never kept; Windows keeps n
   for (const [from, to] of [["const settle = (value: SelectedService): SelectedService => { if (!current()) return superseded; c.setService(value); return value }", "const settle = (value: SelectedService): SelectedService => { c.setService(value); return value }"],
     ["if (revOf(c.home()) !== rev || c.service() !== service) return", "if (false) return"], ['if (service.kind !== "owned" || process.platform === "win32") { c.setStopGate(null); return }', 'if (service.kind !== "owned") { c.setStopGate(null); return }']] as const)
     await diesByAssertionAsync(() => check(mutateOnce(rebindCode, from, to)))
+})
+
+// ───────────── CP-int-022: Go to its window, its result line, and Stop server's count kept apart ─────────────
+
+const holder = (client: string, root: string, over: Record<string, unknown> = {}) => ({ client, kind: "tui", label: client === "prs_a" ? "state-model" : "demo", folder: `C:/p/${client}`, tabs: [root], viewer: false, optIn: true, sameDevice: true, canForward: true, connectedAt: 1, ...over })
+/** The action fixture with acf-opencode's presence surface: this window opted in, another window holding each session, an answer the test can set. */
+function goFixture(text = actionText) {
+  const a = actionFixture(text), goes: any[] = []
+  a.c.openRead = { roots: [], sessions: new Map([["ses_s", s("ses_s")], ["ses_t", s("ses_t")]]), active: new Set(), errors: new Map(), at: 1 }
+  a.c.api.presence = { version: 1, available: () => a.c.up ?? true, self: () => "prs_self", optedIn: () => a.c.optIn ?? true, list: async () => [],
+    goTo: async (input: any) => { goes.push(input); return await (a.c.goAnswer ?? { result: "delivered", client: input.client, label: "state-model" }) } }
+  a.c.sample = { epoch: 0, self: "prs_self", at: 1, clients: [holder("prs_a", "ses_s"), holder("prs_b", "ses_t")] }
+  a.c.goMount = {}
+  return { ...a, goes }
+}
+const node = (id: string) => ({ id, resolved: true, session: s(id) })
+const GO = "Go to its window"
+const goItem = (a: ReturnType<typeof goFixture>, id = "ses_s") => a.f.sessionItems(a.c, node(id), undefined, { goTo: true }).find((i: any) => i.id === "go-window")
+
+test("Go to its window: only Open sessions' menu passes it; after the open item, before Open in new window; Enter's item unchanged; never on Participant Actions; absent when not opted in, when no holder takes a forward, or when this window holds it; four mutations killed", () => {
+  const check = (text: string) => {
+    const a = goFixture(text), titles = (opts?: any) => a.f.sessionItems(a.c, node("ses_s"), undefined, opts).map((i: any) => i.title)
+    expect(titles({ goTo: true })).toEqual(["Open in new tab", GO, "Details", "Copy session ID"])
+    expect(titles()).toEqual(["Open in new tab", "Details", "Copy session ID"]) // Participant Actions and Enter's list: no item
+    expect(a.f.sessionItems(a.c, node("ses_s"), undefined, { goTo: true })[0].title).toBe("Open in new tab") // Enter and a click run the open item, as before
+    expect(a.f.participantItems(a.c, "demo/job", "Builder-GPT@demo:ses_s", view).map((i: any) => i.title)).not.toContain(GO)
+    a.c.launcher = () => ({ argv: ["C:/h/x.exe", "{folder}", "{session}"], home: "C:/h", registration: "C:/h/state/opencode/service-local.json", serviceConfig: "C:/h/config/opencode/service-local.json", cmd: false })
+    a.c.setBinding({ file: "C:/h/state/opencode/service-local.json", pid: 7, nativeID: "n" })
+    expect(titles({ goTo: true }).slice(0, 3)).toEqual(["Open in new tab", GO, "Open in new window"])
+    a.c.optIn = false; expect(titles({ goTo: true })).not.toContain(GO); a.c.optIn = true
+    a.c.sample = { ...a.c.sample, clients: [holder("prs_a", "ses_s", { canForward: false })] }; expect(titles({ goTo: true })).not.toContain(GO)
+    a.c.sample = { ...a.c.sample, clients: [holder("prs_a", "ses_s")] }; a.c.tabList = [{ sessionID: "ses_s" }]; expect(titles({ goTo: true })).not.toContain(GO); a.c.tabList = []
+    a.c.api.ui.router.current = () => ({ type: "session", sessionID: "ses_s" }); expect(titles({ goTo: true })).not.toContain(GO)
+  }
+  check(actionText)
+  for (const [from, to] of [["const go = options.goTo && node.resolved ? goTarget(c, node.id) : null", "const go = node.resolved ? goTarget(c, node.id) : null"], // given to Participant Actions too
+    ["...(go ? [{ id: \"go-window\"", "...(go && false ? [{ id: \"go-window\""],
+    ["(tabs.enabled() && tabs.list().some((t) => t.sessionID === root)) || ", ""], // offered for a session this window already holds
+    ["const detailsFirst = node.state?.label === \"Unknown\" || !open.length\n  const items = [...(detailsFirst ? [details, ...open] : open),", "const detailsFirst = node.state?.label === \"Unknown\" || !open.length\n  const items = [...(detailsFirst ? [details, ...open] : open.slice().reverse()),"]] as const) // the item made the primary action
+    diesByAssertion(check, mutateOnce(actionText, from, to))
+})
+
+test("activation: one request naming the menu's window, with the row's session and a request label, no route; `delivered` is a toast and opens nothing; a second choice while it is out is 'Already in progress'; two mutations killed", async () => {
+  const check = async (text: string) => {
+    const a = goFixture(text); goItem(a)!.run(); await settle(() => a.toast.length === 1)
+    expect(a.goes).toEqual([{ client: "prs_a", sessionID: "ses_s", request: expect.stringMatching(/^isc-console-[^-]+-1$/) }]); expect(a.goes[0]).not.toHaveProperty("route")
+    expect(a.toast).toEqual([{ message: "Sent to the state-model window", variant: "info" }]); expect(a.nav).toEqual([]); expect(a.c.line).toBeFalsy()
+    let release!: (v: unknown) => void; a.c.goAnswer = new Promise((r) => { release = r })
+    goItem(a)!.run(); await settle(() => a.goes.length === 2); goItem(a)!.run(); await settle(() => a.toast.length === 2)
+    expect(a.goes.length).toBe(2); expect(a.toast[1].message).toBe("Already in progress"); release({ result: "delivered", client: "prs_a", label: "state-model" }); await settle(() => a.toast.length === 3)
+  }
+  await check(actionText)
+  for (const [from, to] of [["if (c.going.has(id)) return toast(c, \"Already in progress\", \"info\")", ""], ["{ client: offer.client, sessionID: id, request }", "{ sessionID: id, request }"]] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
+})
+
+test("the activation check: the same named window, still holding the session and taking forwards, on the same connection and own ID; otherwise nothing is sent and the line says why, with the choices; never re-aimed; two mutations killed", async () => {
+  const check = async (text: string) => {
+    // The window moved on after the menu was built, and another one holds the session now: nothing is sent to either.
+    const a = goFixture(text), item = goItem(a); a.c.sample = { ...a.c.sample, clients: [holder("prs_a", "ses_other"), holder("prs_c", "ses_s")] }
+    item!.run(); await settle(() => !!a.c.line); expect(a.goes).toEqual([]); expect(a.c.line.text).toBe("ses_s: That window no longer shows this session")
+    expect(a.f.goChoices(a.c, a.c.line).map((i: any) => i.title)).toEqual(["Open in new tab", "Dismiss"])
+    const b = goFixture(text), stopped = goItem(b); b.c.sample = { ...b.c.sample, clients: [holder("prs_a", "ses_s", { canForward: false })] }
+    stopped!.run(); await settle(() => !!b.c.line); expect(b.goes).toEqual([]); expect(b.c.line.text).toBe("ses_s: That window is no longer available for Go to its window")
+    const d = goFixture(text), reconnected = goItem(d); d.c.live.epoch = 1
+    reconnected!.run(); await settle(() => !!d.c.line); expect(d.goes).toEqual([]); expect(d.c.line.text).toBe("ses_s: That window is no longer available for Go to its window")
+    // An unchanged list in between: the request goes to the same window.
+    const e = goFixture(text), kept = goItem(e); e.c.sample = { ...e.c.sample, at: 2 }; kept!.run(); await settle(() => e.goes.length === 1); expect(e.goes[0].client).toBe("prs_a")
+    expect(d.c.failures?.get("ses_s")?.text).toBe("That window is no longer available for Go to its window") // Details keeps the last failure
+  }
+  await check(actionText)
+  // The check itself (never re-aimed) is the core's, and its own tests kill its mutants (live-windows.test.ts).
+  for (const [from, to] of [["if (!p || !check.ok) return fail(", "if (!p) return fail("], ["c.setGoFailure(id, { at: Date.now(), request, text }); settle(c, line, text)", "settle(c, line, text)"]] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
+})
+
+test("results: `deadline` and every answer that did not deliver go on the sending page's line, named, with the choices, and nothing opens; `session-unknown` is an error toast; three mutations killed", async () => {
+  const check = async (text: string) => {
+    for (const [answer, words] of [[{ result: "deadline" }, "Sent to the state-model window, no answer yet"], [{ result: "gone" }, "That window has closed, or could not be reached"], [{ result: "cannot" }, "That window does not take Bring sessions forward"],
+      [{ result: "not-on-this-device" }, "That window is not connected from this PC"], [{ result: "refused" }, "OpenCode did not accept the request from this window"], [{ result: "failed" }, "Could not tell whether that window was asked"], [{ result: "garbled" }, "Could not tell whether that window was asked"]] as const) {
+      const a = goFixture(text); a.c.goAnswer = answer; goItem(a)!.run(); await settle(() => !!a.c.line)
+      expect(a.c.line.text).toBe(`ses_s: ${words}`); expect(a.nav).toEqual([]); expect(a.toast).toEqual([]); expect(a.c.line.sessionID).toBe("ses_s")
+    }
+    const u = goFixture(text); u.c.goAnswer = { result: "session-unknown" }; goItem(u)!.run(); await settle(() => u.toast.length === 1)
+    expect(u.toast).toEqual([{ message: "That session no longer exists", variant: "error" }]); expect(u.c.line).toBeFalsy()
+    // The line's open choice navigates once, checking the binding again after the hydration it waits on.
+    const o = goFixture(text); o.c.goAnswer = { result: "deadline" }; goItem(o)!.run(); await settle(() => !!o.c.line)
+    o.f.goChoices(o.c, o.c.line)[0].run(); await settle(() => o.nav.length === 1); expect(o.nav).toEqual(["ses_s"]); expect(o.c.line).toBeNull() // a choice clears the line
+    const r = goFixture(text); r.c.goAnswer = { result: "deadline" }; goItem(r)!.run(); await settle(() => !!r.c.line)
+    r.c.hydrate = async () => { r.c.bound = boundHome({ rev: 2 }) }; r.f.goChoices(r.c, r.c.line)[0].run(); await settle(() => r.toast.length === 1)
+    expect(r.nav).toEqual([]); expect(r.toast[0].message).toBe(stamps.STALE)
+  }
+  await check(actionText)
+  for (const [from, to] of [["if (out.kind === \"toast\") return toast(c, out.text, out.variant)", "if (out.kind === \"toast\" || answer.result === \"deadline\") return toast(c, out.text, \"info\")"],
+    ["if (!await goToSession(c, line.sessionID, current) && !current())", "if (!await goToSession(c, line.sessionID) && !current())"],
+    ["return [open, ...window, { id: \"dismiss\", title: \"Dismiss\", run: () => {} }].map((i) => ({ ...i, run: () => { clearGo(c, line.sessionID); i.run() } }))", "return [open, ...window, { id: \"dismiss\", title: \"Dismiss\", run: () => {} }]"]] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
+})
+
+test("only the latest choice, on the page that sent it, under the same binding, may use the line: a slower earlier answer, a page left or a rebind shows a toast without a session and draws no choices; three mutations killed", async () => {
+  const check = async (text: string) => {
+    const a = goFixture(text); let releaseA!: (v: unknown) => void; a.c.goAnswer = new Promise((r) => { releaseA = r })
+    goItem(a, "ses_s")!.run(); await settle(() => a.goes.length === 1); a.c.goAnswer = { result: "deadline" }
+    goItem(a, "ses_t")!.run(); await settle(() => !!a.c.line); expect(a.c.line.text).toBe("ses_t: Sent to the demo window, no answer yet")
+    releaseA({ result: "deadline" }); await settle(() => a.toast.length === 1)
+    expect(a.c.line.sessionID).toBe("ses_t"); expect(a.toast[0]).toEqual({ message: "ses_s: Sent to the state-model window, no answer yet", variant: "warning" }); expect(a.toast[0]).not.toHaveProperty("sessionID")
+    const left = goFixture(text); let releaseL!: (v: unknown) => void; left.c.goAnswer = new Promise((r) => { releaseL = r })
+    goItem(left)!.run(); await settle(() => left.goes.length === 1); left.c.goMount = null; releaseL({ result: "gone" }); await settle(() => left.toast.length === 1)
+    expect(left.c.line).toBeFalsy(); expect(left.toast[0].message).toBe("ses_s: That window has closed, or could not be reached")
+    const rebound = goFixture(text); let releaseR!: (v: unknown) => void; rebound.c.goAnswer = new Promise((r) => { releaseR = r })
+    goItem(rebound)!.run(); await settle(() => rebound.goes.length === 1); rebound.c.bound = boundHome({ rev: 2 }); releaseR({ result: "gone" }); await settle(() => rebound.toast.length === 1)
+    expect(rebound.c.line).toBeFalsy()
+  }
+  await check(actionText)
+  for (const [from, to] of [["&& c.goLatest === line.request) return", ") return"], ["line.mount && c.goMount === line.mount && ", ""], ["&& revOf(c.home()) === line.rev ", ""]] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
+})
+
+test("choosing anything for that row clears its result line; another row's choice does not; mutation killed", async () => {
+  const check = async (text: string) => {
+    const a = goFixture(text); a.c.line = { sessionID: "ses_s", text: "x" }
+    a.f.sessionItems(a.c, node("ses_t"), undefined, { goTo: true }).find((i: any) => i.id === "details").run(); expect(a.c.line).toEqual({ sessionID: "ses_s", text: "x" })
+    a.f.sessionItems(a.c, node("ses_s"), undefined, { goTo: true }).find((i: any) => i.id === "details").run(); expect(a.c.line).toBeNull()
+  }
+  await check(actionText)
+  await diesByAssertionAsync(() => check(mutateOnce(actionText, "return options.goTo ? items.map((i) => ({ ...i, run: () => { clearGo(c, node.id); i.run() } })) : items", "return items")))
+})
+
+test("Stop server's first count is the last running-sessions answer for its binding, not the rows' read: known while a later root read failed, Unknown for another binding, never zero; two mutations killed", async () => {
+  const check = async (text: string) => {
+    const a = actionFixture(text); a.c.setService(owned); a.c.api.ui.dialog.confirm = async (q: any) => { a.menus.push(q); return false }
+    a.c.openRead = { active: null }; a.c.counted = { rev: 1, active: new Set(["ses_a", "ses_b"]) }
+    await a.f.stopServer(a.c, owned, 1); expect(a.menus.at(-1).message).toBe(stopMessage(stopConfirmOne(2)))
+    a.c.counted = { rev: 0, active: new Set(["ses_a"]) }; await a.f.stopServer(a.c, owned, 1); expect(a.menus.at(-1).message).toBe(stopMessage("Some sessions on it could not be checked."))
+    a.c.counted = { rev: 1, active: null }; await a.f.stopServer(a.c, owned, 1); expect(a.menus.at(-1).message).toBe(stopMessage("Some sessions on it could not be checked."))
+  }
+  await check(actionText)
+  for (const [from, to] of [["counted = known && known.rev === rev ? known.active : null", "counted = known ? known.active : null"], ["const known = c.openActive(), counted", "const known = { rev, active: c.openRead?.active ?? null }, counted"]] as const)
+    await diesByAssertionAsync(() => check(mutateOnce(actionText, from, to)))
+})
+
+hostTest("presence rows wait on the live membership: a read made under another one is not shown and is read again; a remount starts from the last read only while its membership is current; a shown read whose list was withdrawn drops at once the rows only that list gave, while the next read is held and after it fails; the running-sessions answer is published as it settles, known or Unknown, only for its own binding, and a later metadata failure keeps it for the rows; nine mutations killed", async () => {
+  const code = slice(presence, "export function usePresence", "/** Native focus")
+  const check = async (text: string) => {
+    const reads: Array<{ resolve: (v: any) => void; reject: (e: any) => void; active?: (a: Set<string> | null) => void }> = [], published: any[] = []
+    const [liveRoots, setLiveRoots] = solid.createSignal([] as readonly string[])
+    let home = { rev: 1 }
+    const c: any = { api: { data: { listen: () => () => {} } }, strips: () => [strip("ses_root")], live: { membership: 0, mount: () => () => { c.unmounted = true } }, liveRoots, home: () => home, setOpenActive: (v: any) => published.push(v) }
+    const f = compile(text, ["usePresence"], { ...solid, revOf: (h: any) => h?.rev ?? null, Coalesce: class extends Coalesce { constructor(fn: any) { super(fn, 0) } }, nativeReader: () => ({}), liveFence: native.liveFence,
+      readNative: (_s: any, _r: any, _sig: any, _i: any, onActive: any) => new Promise((resolve, reject) => reads.push({ resolve, reject, active: onActive })) }).usePresence
+    const read = (at: number, roots: any[] = []) => ({ roots, sessions: new Map(), active: new Set([`ses_${at}`]), errors: new Map(), at })
+    const top = (id: string, sources: string[]) => ({ id, place: "", places: [], sources })
+    const ids = (r: any) => r?.roots.map((x: any) => x.id)
+    const r = root(() => f(c)); await settle(() => reads.length === 1)
+    reads[0].active!(new Set(["ses_run"])); c.live.membership = 1; reads[0].resolve(read(1)) // another window's roots changed while it read
+    await settle(() => reads.length === 2); expect(r.value.read()).toBeUndefined(); expect(published.at(-1)).toEqual({ rev: 1, active: new Set(["ses_run"]) })
+    reads[1].resolve(read(2)); await settle(() => r.value.read()?.at === 2); expect(c.openMembership).toBe(1)
+    r.dispose(); expect(c.unmounted).toBe(true)
+    const same = root(() => f(c)); expect(same.value.read()?.at).toBe(2); same.dispose() // the membership it was read under is current: shown at once
+    c.live.membership = 2; const other = root(() => f(c)); expect(other.value.read()).toBeUndefined(); other.dispose() // it is not: read again first
+    // A later root read that fails keeps the running-sessions answer already given; one that never gave it publishes Unknown.
+    const n = reads.length, d = root(() => f(c)); await settle(() => reads.length === n + 1)
+    reads[n].active!(new Set(["ses_kept"])); reads[n].reject(new Error("timed out")); await Bun.sleep(10); expect(published.at(-1)).toEqual({ rev: 1, active: new Set(["ses_kept"]) })
+    const m = reads.length, e = root(() => f(c)); await settle(() => reads.length > m); reads.at(-1)!.reject(new Error("offline")); await settle(() => published.at(-1)?.active === null)
+    d.dispose(); e.dispose()
+
+    // The running-sessions answer is published the moment it settles, while the rest of the read is still held: Unknown replaces a known
+    // answer at once (pair: a known answer does too), and an answer read under an earlier binding is never published.
+    const k = reads.length, g = root(() => f(c)); await settle(() => reads.length === k + 1)
+    reads[k].active!(new Set(["ses_now"])); expect(published.at(-1)).toEqual({ rev: 1, active: new Set(["ses_now"]) })
+    reads[k].resolve(read(3)); await settle(() => g.value.read()?.at === 3)
+    c.refreshPresence(); await settle(() => reads.length === k + 2)
+    reads[k + 1].active!(null); expect(published.at(-1)).toEqual({ rev: 1, active: null }) // the metadata read is still held
+    reads[k + 1].resolve(read(4)); await settle(() => g.value.read()?.at === 4)
+    c.refreshPresence(); await settle(() => reads.length === k + 3)
+    const before = published.length; home = { rev: 2 }; reads[k + 2].active!(new Set(["ses_old"])); expect(published.length).toBe(before) // another binding is current now
+    home = { rev: 1 }; reads[k + 2].resolve(read(5)); await settle(() => g.value.read()?.at === 5)
+    g.dispose()
+
+    // Rows only another window's list gave are shown while that list is current; withdrawn, they go at once, before the next read answers
+    // and after it fails. A row also held by a saved layout, or this window, stays. Pair: a list that still names them keeps them.
+    c.live.membership = 3; setLiveRoots(["ses_far", "ses_both"])
+    const h = reads.length, w = root(() => f(c)); await settle(() => reads.length === h + 1)
+    reads[h].resolve(read(6, [top("ses_far", ["live"]), top("ses_both", ["live", "saved:global"]), top("ses_mine", ["client"])])); await settle(() => w.value.read()?.at === 6)
+    expect(ids(w.value.read())).toEqual(["ses_far", "ses_both", "ses_mine"])
+    c.live.membership = 4; setLiveRoots(["ses_far", "ses_both"]) // another list that still names them
+    expect(ids(w.value.read())).toEqual(["ses_far", "ses_both", "ses_mine"])
+    c.live.membership = 5; setLiveRoots([]) // withdrawn
+    expect(ids(w.value.read())).toEqual(["ses_both", "ses_mine"]); expect(w.value.read().roots[0].sources).toEqual(["saved:global"])
+    c.refreshPresence(); await settle(() => reads.length === h + 2)
+    expect(ids(w.value.read())).toEqual(["ses_both", "ses_mine"]) // the next read is held
+    reads[h + 1].reject(new Error("offline")); await Bun.sleep(10)
+    expect(ids(w.value.read())).toEqual(["ses_both", "ses_mine"]) // and failed
+    w.dispose()
+
+    // A read published under the current list is shown as it is, even where its root is not one the list names (another window holds a child's tab).
+    c.live.membership = 6; setLiveRoots(["ses_child"])
+    const q = reads.length, v = root(() => f(c)); await settle(() => reads.length === q + 1)
+    c.live.membership = 7; reads[q].resolve(read(7)); await settle(() => reads.length === q + 2) // made under 6: read again under 7
+    reads[q + 1].resolve(read(8, [top("ses_parent", ["live"])])); await settle(() => v.value.read()?.at === 8)
+    expect(ids(v.value.read())).toEqual(["ses_parent"])
+    v.dispose()
+
+    // A read that got its running-sessions answer and then failed on the sessions' metadata keeps that answer for the rows: a row the
+    // withdrawn list alone gave stays while that answer says it runs. Pairs: when the running-sessions read itself failed, or the binding
+    // changed meanwhile, it goes.
+    c.live.membership = 8; setLiveRoots(["ses_run"])
+    const z = reads.length, y = root(() => f(c)); await settle(() => reads.length === z + 1)
+    reads[z].resolve({ ...read(9, [top("ses_run", ["live"])]), active: new Set() }); await settle(() => y.value.read()?.at === 9)
+    const tree = () => native.nativeTree(y.value.read()).map((n: any) => n.id)
+    expect(tree()).toEqual(["ses_run"])
+    c.live.membership = 9; setLiveRoots([]); expect(tree()).toEqual([]) // withdrawn: the live-only row goes at once
+    c.refreshPresence(); await settle(() => reads.length === z + 2)
+    reads[z + 1].active!(new Set(["ses_run"])); reads[z + 1].reject(new Error("metadata timed out")); await Bun.sleep(10)
+    expect(tree()).toEqual(["ses_run"]) // proved running by this read: a row again
+    c.refreshPresence(); await settle(() => reads.length === z + 3)
+    reads[z + 2].reject(new Error("offline")); await Bun.sleep(10)
+    expect(y.value.read().active).toBeNull(); expect(tree()).toEqual([])
+    c.refreshPresence(); await settle(() => reads.length === z + 4)
+    reads[z + 3].active!(new Set(["ses_run"])); home = { rev: 3 }; reads[z + 3].reject(new Error("metadata timed out")); await Bun.sleep(10)
+    expect(y.value.read().active).toBeNull(); home = { rev: 1 }
+    y.dispose()
+  }
+  await check(code)
+  const survivors: string[] = []
+  for (const [from, to] of [["if (membership !== c.live.membership) { changed(); return }", ""], ["const seed = c.openRead && c.openMembership === c.live.membership ? c.openRead : undefined", "const seed = c.openRead"],
+    ["if (!counted) active(null) // the running-sessions read itself did not settle", "active(null) // the running-sessions read itself did not settle"], ["onCleanup(c.live.mount())", ""],
+    ["return r && madeUnder !== c.live.membership ? liveFence(r, new Set(roots)) : r", "return r"],
+    ["if (!life.signal.aborted && revOf(c.home()) === rev) c.setOpenActive", "c.setOpenActive"], ["madeUnder = membership; setRaw(next)", "setRaw(next)"],
+    ["const next = old && ({ ...old, active: running,", "const next = old && ({ ...old, active: null,"], ["const running = revOf(c.home()) === rev ? settled : null", "const running = settled"]] as const)
+    if (await check(mutate(code, from, to)).then(() => true, () => false)) survivors.push(from)
+  expect(survivors).toEqual([])
+})
+
+test("Details: each other window holding the session, in OpenCode's order; why Go to its window is not offered when one holds it; the last failed request; nothing without a ready surface; three mutations killed", () => {
+  const check = (text: string) => {
+    const a = goFixture(text), details = () => a.f.liveDetails(a.c, "ses_s", "ses_s")
+    a.c.sample = { ...a.c.sample, clients: [holder("prs_b", "ses_s", { viewer: true }), holder("prs_a", "ses_x", { viewed: "ses_s", active: "ses_s", tabs: [] })] }
+    expect(details()).toEqual(["Shown in the state-model window", "In the tabs of the demo window (watch window)"])
+    a.c.optIn = false; expect(details().at(-1)).toBe("Bring sessions forward is off in this window."); a.c.optIn = true
+    a.c.sample = { ...a.c.sample, clients: [holder("prs_a", "ses_s", { canForward: false, sameDevice: false })] }; expect(details().at(-1)).toBe("That window is not connected from this PC.")
+    a.c.sample = { ...a.c.sample, clients: [holder("prs_a", "ses_s", { canForward: false })] }; expect(details().at(-1)).toBe("The window that holds it does not take Bring sessions forward.")
+    a.c.tabList = [{ sessionID: "ses_s" }]; expect(details()).toEqual(["In the tabs of the state-model window"]); a.c.tabList = [] // held here too: no why-not line
+    a.c.setGoFailure("ses_s", { at: Date.UTC(2026, 11, 8, 22, 1), request: "isc-console-1-3", text: "That window has closed, or could not be reached" })
+    expect(details().at(-1)).toMatch(/^Last Go to its window: That window has closed, or could not be reached \(.+, isc-console-1-3\)$/)
+    a.c.up = false; expect(details()).toEqual([details().at(-1)]) // not available: only the kept failure
+  }
+  check(actionText)
+  for (const [from, to] of [["for (const h of holders) out.push(goHoldLine(holding(h, id, root)!, h.label, h.viewer))", ""], ["!state.optedIn ? GO_WHY.off : ", ""], ["if (p && state.available && sample && root", "if (p && sample && root"]] as const)
+    diesByAssertion(check, mutateOnce(actionText, from, to))
 })

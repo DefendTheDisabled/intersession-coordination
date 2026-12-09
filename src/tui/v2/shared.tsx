@@ -13,13 +13,14 @@ import { cells, fitBreadcrumb, shortSession, type JobSummary, type Read, type Ch
 import { run, type RunConfig } from "../core/run.ts"
 import { RootWatch, type RootEvent } from "../core/watch.ts"
 import type { Line } from "../core/present.ts"
-import type { NativeRead, TabStrip } from "../core/session-v2.ts"
+import type { NativeNode, NativeRead, TabStrip } from "../core/session-v2.ts"
+import { LiveWindows, type LiveSample } from "../core/live-windows.ts"
 import type { SelectedService, WindowBinding } from "../core/service-v2.ts"
 import type { Gate } from "../core/stop-gate.ts"
 import type { Launcher } from "../core/new-window.ts"
-import { clientStrip, savedStrips } from "./presence.ts"
+import { clientStrip, liveStrip, savedStrips } from "./presence.ts"
 import { configOf, freshBinding, revOf, type Bound } from "./binding.ts"
-import { baseMode, colors, type Context } from "./host.ts"
+import { baseMode, colors, presenceOf, type Context } from "./host.ts"
 export { ROUTES, colors, navigate, openInTab, outerRoute, goBack, keyText } from "./host.ts"
 export type Draft = { text: string; mentions: Mention[]; sending: false | object; clearIfShowing?: string }
 type Jobs = Read<{ root: string; jobs: JobSummary[] }>
@@ -33,8 +34,24 @@ export type Console = {
   refreshJobs: (signal?: AbortSignal) => Promise<void>; dispose: () => void
   drafts: Map<string, Draft>; styles: Map<string, SyntaxStyle>; positions: Map<string, Position>
   draftsChanged: () => number; touchDrafts: () => void
-  /** Source seam: each strip is one more input to the native tree, which does not change. This window's tabs come first, so a session also in a saved layout keeps "this window"; the saved layouts follow. */
+  /**
+   * Source seam: each strip is one more input to the native tree, which does not change. This window's tabs come first, so a session also in a saved
+   * layout keeps "this window"; then other live windows' roots (one strip that names no place), while a valid list is shown; the saved layouts follow.
+   */
   strips: () => readonly TabStrip[]; openRead?: NativeRead; openSelected: string | null; openTop: number
+  /** Other live windows of this window's service (core/live-windows.ts), read only while Open sessions or Details is shown: the latest valid list and its roots. */
+  live: LiveWindows; liveSample: () => LiveSample | null; liveRoots: () => readonly string[]
+  /** The live membership generation the published read (`openRead`) was made under: a remounted page starts from it only while it is current. */
+  openMembership: number
+  /** Stop server's first count: the last running-sessions answer, for the binding revision it was read under. `active` null is Unknown, never zero. */
+  openActive: () => OpenActive | null; setOpenActive: (a: OpenActive | null) => void
+  /**
+   * Go to its window: the sessions with a request in flight, the request count, the latest choice made, the Open sessions page that owns the result
+   * line (its mount), the line, and each session's last failure, for Details.
+   */
+  going: Set<string>; goSeq: number; goLatest: string | null; goMount: object | null
+  goResult: () => GoLine | null; setGoResult: (l: GoLine | null) => void
+  goFailures: () => ReadonlyMap<string, GoFailure>; setGoFailure: (id: string, f: GoFailure) => void
   notes: () => Map<string, string[]>; note: (id: string, text: string) => void; wakes: Set<string>
   address?: { job: string; insert: (by: string) => void }
   /** The home this window's service registered in, its settings and Interlink client, or why there is none (v2/binding.ts). */
@@ -69,6 +86,10 @@ export type Console = {
   closeMenu: () => void
 }
 export type StopGate = { key: string; rev: number; gate: Gate; at: number }
+export type OpenActive = { rev: number | null; active: Set<string> | null }
+/** The result line on the Open sessions page that sent a Go to its window: its page mount, binding revision, request and session. */
+export type GoLine = { mount: object; rev: number | null; request: string; sessionID: string; text: string; node: Pick<NativeNode, "id" | "resolved" | "state"> & Partial<Pick<NativeNode, "session" | "children">>; stamp: Stamp }
+export type GoFailure = { at: number; request: string; text: string }
 /** A set of keys that Solid tracks: `has` and `size` re-run what read them when the set changes. */
 export type KeySet = { has: (key: string) => boolean; add: (key: string) => void; delete: (key: string) => void; readonly size: number }
 export function keySet(): KeySet {
@@ -126,11 +147,19 @@ export function createConsole(api: Context): Console {
   const [serviceOutcome, setServiceOutcome] = createSignal<string | null>(null)
   const [stopGate, setStopGate] = createSignal<StopGate | null>(null)
   const [rootKey, setRootKey] = createSignal(0)
+  const [liveSample, setLiveSample] = createSignal<LiveSample | null>(null), [liveRoots, setLiveRoots] = createSignal<readonly string[]>([])
+  // The controller keeps the roots array until the set changes, so the strips (and a session read) change only then.
+  const live = new LiveWindows(() => presenceOf(api), (w) => { setLiveSample(w.sample); setLiveRoots(w.roots) })
+  const [openActive, setOpenActive] = createSignal<OpenActive | null>(null), [goResult, setGoResult] = createSignal<GoLine | null>(null)
+  const [goFailures, setGoFailures] = createSignal<ReadonlyMap<string, GoFailure>>(new Map())
   const c: Console = {
     api, runner, flights, watch, jobs, goodJobs, styles, drafts: new Map(), positions: new Map(), draftsChanged,
     get config() { return configOf(home(), { bun: process.execPath, iscCli }) },
     touchDrafts: () => bump((n) => n + 1), closeMenu: () => {},
-    strips: () => [clientStrip(api), ...savedStrips(api)], openSelected: null, openTop: 0, notes, wakes: new Set(),
+    strips: () => [clientStrip(api), ...liveStrip(liveRoots()), ...savedStrips(api)], openSelected: null, openTop: 0, notes, wakes: new Set(),
+    live, liveSample, liveRoots, openMembership: 0, openActive, setOpenActive,
+    going: new Set(), goSeq: 0, goLatest: null, goMount: null, goResult, setGoResult, goFailures,
+    setGoFailure: (id, f) => setGoFailures((old) => new Map(old).set(id, f)),
     note: (id, text) => setNotes((old) => new Map(old).set(id, [...(old.get(id) ?? []), text])),
     home, setHome, bindSeq: 0, activation: null, rootKey,
     // Another root's jobs, drafts and page positions are not this one's: dropped, the console's own cursor menu closed,

@@ -21,6 +21,26 @@ export function ownStream(api: Context): (() => string | undefined) | undefined 
   return typeof stream?.id === "function" ? () => stream.id!() : undefined
 }
 
+/**
+ * acf-opencode's client presence, version 1 (`data.experimental.presence`, CP-ocp-131): the service's live clients and
+ * this window's one bring-forward request. Experimental and detected where it is used, by its version and its five
+ * members, with the console's own structural type: no acf-opencode package is imported. Undefined on any other host,
+ * which then reads no list and offers no Go to its window.
+ */
+export type Presence = {
+  readonly version: 1
+  available(): boolean
+  self(): string | undefined
+  optedIn(): boolean
+  list(): Promise<readonly unknown[]>
+  goTo(input: { readonly client?: string; readonly sessionID: string; readonly request: string }): Promise<unknown>
+}
+type WithPresence = { experimental?: { presence?: Partial<Record<keyof Presence, unknown>> } }
+export function presenceOf(api: Context): Presence | undefined {
+  const p = (api.data as unknown as WithPresence).experimental?.presence
+  return p && p.version === 1 && (["available", "self", "optedIn", "list", "goTo"] as const).every((k) => typeof p[k] === "function") ? p as unknown as Presence : undefined
+}
+
 /** The command that opens acf-opencode's own User Tasks list in the window it runs in. */
 export const USER_TASKS = "session.user_tasks"
 /** The command that opens acf-opencode's own User Activity view, which its session view registers (so only in a session). */

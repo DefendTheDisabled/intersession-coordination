@@ -365,19 +365,22 @@ test("saved layouts join the window's own tabs as another strip source: read eve
   killedByAssertion(ownCopy, coreSlice, swapOnce(coreSlice, ' && !(own && strip !== own && strip.key.startsWith("saved:") && ids(strip) === ids(own))', ""))
 })
 
-hostTest("the console's strips are the window's own tabs first, then the saved layouts; two mutants killed", () => {
+hostTest("the console's strips are the window's own tabs first, then other live windows' roots, then the saved layouts; four mutants killed", () => {
   const code = between(source("shared.tsx"), "export function createConsole", "/** Why the window has no ISC root").replace("import.meta.dir", '"C:/pkg/src/tui/v2"')
   const check = (text: string) => {
     const a: any = { ui: {}, data: {} }
     const make = compile(text, ["createConsole"], { ...solid, Flights, join, RootWatch: class { close() {} }, run: async () => ({}), readJobs: async () => ok({ root: "x", jobs: [] }), keySet: () => new Set(), revOf: () => null,
       ownIscCli: () => "C:/isc.ts", runtimeRefusal: () => null, configOf: (_h: any, base: any) => base, freshBinding: async () => { throw new Error("not under test") }, refusedRun: () => ({ ok: false }),
-      clientStrip: () => ({ key: "client" }), savedStrips: () => [{ key: "saved:global" }, { key: "saved:cwd:x" }] })
+      clientStrip: () => ({ key: "client" }), savedStrips: () => [{ key: "saved:global" }, { key: "saved:cwd:x" }], liveStrip: () => [{ key: "live" }], presenceOf: () => undefined,
+      LiveWindows: class { epoch = 0; membership = 0; sample = null; roots = []; mount() { return () => {} } connected() {} } })
     const r = root(() => make.createConsole(a))
-    expect(r.out.strips().map((s: any) => s.key)).toEqual(["client", "saved:global", "saved:cwd:x"]); r.dispose()
+    expect(r.out.strips().map((s: any) => s.key)).toEqual(["client", "live", "saved:global", "saved:cwd:x"]); r.dispose()
   }
   check(code)
-  killedByAssertion(check, code, swapOnce(code, "[clientStrip(api), ...savedStrips(api)]", "[...savedStrips(api), clientStrip(api)]"))
-  killedByAssertion(check, code, swapOnce(code, "[clientStrip(api), ...savedStrips(api)]", "[clientStrip(api)]"))
+  killedByAssertion(check, code, swapOnce(code, "[clientStrip(api), ...liveStrip(liveRoots()), ...savedStrips(api)]", "[...savedStrips(api), ...liveStrip(liveRoots()), clientStrip(api)]"))
+  killedByAssertion(check, code, swapOnce(code, "[clientStrip(api), ...liveStrip(liveRoots()), ...savedStrips(api)]", "[clientStrip(api), ...liveStrip(liveRoots())]"))
+  killedByAssertion(check, code, swapOnce(code, "[clientStrip(api), ...liveStrip(liveRoots()), ...savedStrips(api)]", "[clientStrip(api), ...savedStrips(api), ...liveStrip(liveRoots())]"))
+  killedByAssertion(check, code, swapOnce(code, "[clientStrip(api), ...liveStrip(liveRoots()), ...savedStrips(api)]", "[clientStrip(api), ...savedStrips(api)]"))
 })
 
 hostTest("a change in the saved layouts refreshes the presence read through the existing effect, with no watcher of the console's own; an untracked source would not; mutant killed", async () => {
@@ -385,9 +388,9 @@ hostTest("a change in the saved layouts refreshes the presence read through the 
   const check = async (text: string) => {
     const [layout, setLayout] = solid.createSignal({ global: ["ses_b"], cwd: {} }), seen: string[][] = []
     const a: any = { data: { listen: () => () => {} }, ui: tabsApi(true, ["ses_a"], () => layout()).ui }
-    const make = compile(text, ["clientStrip", "savedStrips", "usePresence"], { ...solid, Coalesce: class extends Coalesce { constructor(fn: any) { super(fn, 0) } }, nativeReader: () => ({}),
+    const make = compile(text, ["clientStrip", "savedStrips", "usePresence"], { ...solid, revOf: () => null, Coalesce: class extends Coalesce { constructor(fn: any) { super(fn, 0) } }, nativeReader: () => ({}),
       readNative: async (strips: any[]) => { seen.push(strips.flatMap((s) => s.tabs.map((t: any) => t.sessionID))); return { roots: [], sessions: new Map(), active: new Set(), errors: new Map(), at: seen.length } } })
-    const c: any = { api: a, strips: () => [make.clientStrip(a), ...make.savedStrips(a)] }
+    const c: any = { api: a, strips: () => [make.clientStrip(a), ...make.savedStrips(a)], live: { membership: 0, mount: () => () => {} }, home: () => null, setOpenActive() {} }
     const r = root(() => make.usePresence(c)); await tick(); expect(seen).toEqual([["ses_a", "ses_b"]])
     setLayout({ global: ["ses_b", "ses_new"], cwd: {} }); await tick(); expect(seen.at(-1)).toEqual(["ses_a", "ses_b", "ses_new"]) // another window saved a tab: read again
     const reads = seen.length; await tick(); expect(seen.length).toBe(reads); r.dispose() // and no polling of its own

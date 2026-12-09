@@ -434,12 +434,18 @@ sessions are coordinating, inside the window the user already works in:
   participant menu's Wake item instead posts a one-line mention of that participant at once and
   requests a wake for it. Either request is routed as [Addressing and waking](#addressing-and-waking)
   describes.
-- **Open sessions**: the sessions of this window's service, open in a tab or saved layout or
-  running, with their subagents. Open it with `ctrl+x d` (`<leader>d`: acf-opencode's leader key,
+- **Open sessions**: the sessions of this window's service, open in a tab, another window or a
+  saved layout, or running, with their subagents. Open it with `ctrl+x d` (`<leader>d`: acf-opencode's leader key,
   then `d`), from the command palette or with the sidebar's link. A session's menu offers the
   actions that apply to it:
   - Open, Go to tab or Open in new tab: Open when the window has tabs turned off, Go to tab when
     the session's top-level session already has a tab, and Open in new tab otherwise.
+  - Go to its window, when another terminal window of the same service shows the session or holds
+    it in its tabs, and acf-opencode's Bring sessions forward is on in both: it asks that window to
+    bring the session forward and says "Sent to the ‹folder› window", which means the request was
+    passed on, not that the window switched. It never opens the session here by itself: when no
+    answer comes, or the window cannot take it, a line at the top of the page says so and offers to
+    open the session here or in a new window.
   - Open in new window, on Windows with a valid `console.launcher` setting that can open that
     session; Details says why the item is missing when the setting is there but cannot. Opening
     the window also needs Windows Terminal's WindowsApps alias, which the console looks for when

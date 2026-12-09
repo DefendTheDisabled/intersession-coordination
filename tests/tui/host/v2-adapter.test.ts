@@ -249,11 +249,13 @@ hostTest("v2 reconciled-route family: unchanged data identity remounts job AND a
   }
 })
 
+/** The live-window controller where a probe does not test it: no surface, no list, no sample. */
+class InertLive { epoch = 0; membership = 0; sample = null; roots: string[] = []; mount() { return () => {} } connected() {} tick() {} withdraw() {} }
 /** createConsole under stand-ins: its runner, config getter and binding inputs, no options. */
 function consoleOf(text: string, over: Record<string, any> = {}) {
   const calls: any[] = [], closed: any[] = [], fresh: any[] = []
   const deps = { ...solid, Flights, join, RootWatch: class { close() { closed.push("watch") } }, run: async (r: any, config: any, o: any) => { calls.push({ r, config, o }); return { ok: true } },
-    readJobs: over.readJobs ?? (async () => ok({ root: "x", jobs: [] })), ownIscCli: () => "C:/pkg/src/cli/isc.ts", runtimeRefusal: over.runtimeRefusal ?? (() => null), clientStrip: () => ({}), savedStrips: () => [],
+    readJobs: over.readJobs ?? (async () => ok({ root: "x", jobs: [] })), ownIscCli: () => "C:/pkg/src/cli/isc.ts", runtimeRefusal: over.runtimeRefusal ?? (() => null), clientStrip: () => ({}), savedStrips: () => [], liveStrip: () => [], presenceOf: () => undefined, LiveWindows: InertLive,
     // The runtime the window reports, when a probe stands in for it: its executable's path and its entry (`main`).
     ...(over.runtime ? { Bun: Object.create(Bun, { main: { value: over.runtime.main } }), process: Object.create(process, { execPath: { value: over.runtime.execPath } }) } : {}),
     atRoot: compile(between(source("shared.tsx"), "export const atRoot", "const refusedRun"), ["atRoot"]).atRoot,

@@ -316,3 +316,35 @@ export function stopConfirmTwo(items: { dependencies: { kind: string; sessionId:
     ...(items.incomplete.length ? ["Some sessions on it could not be checked."] : []),
   ].join(" ") // ordinary sentences: one space
 }
+
+/** Go to its window (CP-int-022 §3.4, §3.6): the item, its results and the Details lines. Never "switched": `delivered` means queued for that window. */
+export const GO_ITEM = "Go to its window"
+export const goSent = (label: string) => `Sent to the ${label} window`
+export const goNoAnswer = (label: string) => `Sent to the ${label} window, no answer yet`
+export const GO_UNKNOWN_SESSION = "That session no longer exists"
+/** The answers that did not deliver, and the two checks at activation. Each is shown with the choices to open the session here or in a new window. */
+export const GO_LINE: Record<"gone" | "none" | "cannot" | "not-on-this-device" | "refused" | "failed" | "moved" | "unavailable", string> = {
+  gone: "That window has closed, or could not be reached",
+  none: "That window has closed, or could not be reached",
+  cannot: "That window does not take Bring sessions forward",
+  "not-on-this-device": "That window is not connected from this PC",
+  refused: "OpenCode did not accept the request from this window",
+  failed: "Could not tell whether that window was asked",
+  moved: "That window no longer shows this session",
+  unavailable: "That window is no longer available for Go to its window",
+}
+export type GoOutcome = { kind: "toast"; variant: "info" | "error"; text: string } | { kind: "line"; text: string }
+/** What one answer shows: a toast for `delivered` and `session-unknown`, else the result line with its choices. Nothing opens by itself. */
+export function goOutcome(answer: { result: string; label?: string }, label: string): GoOutcome {
+  if (answer.result === "delivered") return { kind: "toast", variant: "info", text: goSent(answer.label || label) }
+  if (answer.result === "session-unknown") return { kind: "toast", variant: "error", text: GO_UNKNOWN_SESSION }
+  if (answer.result === "deadline") return { kind: "line", text: goNoAnswer(label) }
+  return { kind: "line", text: GO_LINE[answer.result as keyof typeof GO_LINE] ?? GO_LINE.failed }
+}
+/** Details: how one other window holds the session. */
+export function goHoldLine(how: 0 | 1 | 2, label: string, viewer: boolean): string {
+  const where = `the ${label} window`, tail = viewer ? " (watch window)" : ""
+  return `${how === 0 ? `Shown in ${where}` : how === 1 ? `Its root is shown in ${where}` : `In the tabs of ${where}`}${tail}`
+}
+export const GO_WHY = { off: "Bring sessions forward is off in this window.", notTaking: "The window that holds it does not take Bring sessions forward.", notLocal: "That window is not connected from this PC." } as const
+export const goFailureLine = (f: { at: number; request: string; text: string }) => `Last Go to its window: ${f.text} (${stamp(f.at)}, ${f.request})`

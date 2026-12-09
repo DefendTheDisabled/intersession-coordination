@@ -5,8 +5,10 @@ import { join } from "node:path"
 import { copyWith } from "../core/clipboard.ts"
 import { postAsUser, type JobView } from "../core/isc.ts"
 import type { MenuPoint } from "../core/context-menu.ts"
-import { USER } from "../core/model.ts"
+import { shortSession, USER } from "../core/model.ts"
 import { oneToast, postToasts, stopConfirmOne, stopConfirmTwo, stopMessage, stopUnconfirmedLine, interruptConfirm, INTERRUPT_TOAST, STOP_NOT_STOPPED, STOP_UNCONFIRMED } from "../core/present.ts"
+import { GO_ITEM, GO_LINE, GO_WHY, goFailureLine, goHoldLine, goOutcome } from "../core/present.ts"
+import { activation, answerOf, goOffer, holding, rankHolders, type GoAnswer, type GoOffer, type SurfaceState } from "../core/live-windows.ts"
 import { openInDefaultApp } from "../core/shell.ts"
 import { EMPTY_ACCEPTANCE, retirement, sameService, serviceKey, sameBinding, pathSame, interruption, type Acceptance, type OwnedService, type WindowBinding } from "../core/service-v2.ts"
 import { nativeRows, nativeTree, rootOf, sessionGone, validSession, type NativeNode } from "../core/session-v2.ts"
@@ -14,11 +16,11 @@ import { routeInputs, sampleStreams, stopRoute, streamGate, unknownStopRoute } f
 import { folderRefusal, sessionRefusal, type Launcher } from "../core/new-window.ts"
 import { freshBinding, revOf } from "./binding.ts"
 import { showCursorMenu } from "./context-menu.tsx"
-import { copyRoute } from "./host.ts"
-import { goToSession, readSelectedService } from "./presence.ts"
+import { copyRoute, outerRoute, presenceOf, type Presence } from "./host.ts"
+import { goToSession, readSelectedService, shownRead } from "./presence.ts"
 import { launchWindow } from "./window.ts"
 import { offsets } from "./mention.ts"
-import { fire, isStale, navigate, ROUTES, showToast, STALE, stampOf, type Console, type Stamp } from "./shared.tsx"
+import { fire, isStale, navigate, ROUTES, showToast, STALE, stampOf, type Console, type GoLine, type Stamp } from "./shared.tsx"
 
 type Item = { id: string; title: string; run: () => void }
 const toast = (c: Console, message: string, variant: "error" | "warning" | "info" | "success" = "error") => showToast(c.api, { message, variant })
@@ -41,7 +43,7 @@ async function copy(c: Console, id: string, value: string, identity = false) {
  * The tab item names what Open does in this window: a new tab, the tab it already has here, or (tabs off) this window's one view.
  * All three are the same navigation; the host opens the root's tab and shows the exact session. Read live from the host's tab strip.
  */
-function tabTitle(c: Console, id: string): string {
+export function tabTitle(c: Console, id: string): string {
   const tabs = c.api.ui.tabs
   if (!tabs.enabled()) return "Open"
   const root = (c.openRead && rootOf(c.openRead, id)) ?? id
@@ -52,18 +54,103 @@ function tabTitle(c: Console, id: string): string {
  * left open across a rebind or a new root does nothing but say it is out of date, and is never re-aimed at the new one.
  */
 const whileCurrent = (c: Console, stamp: Stamp, scope: "root" | "binding", act: () => void) => () => { if (isStale(c, stamp, scope)) return toast(c, STALE, "info"); act() }
-export function sessionItems(c: Console, node: Pick<NativeNode, "id" | "resolved" | "state"> & Partial<Pick<NativeNode, "session" | "children">>, stamp: Stamp = stampOf(c)): Item[] {
+type SessionNode = Pick<NativeNode, "id" | "resolved" | "state"> & Partial<Pick<NativeNode, "session" | "children">>
+/**
+ * A session's actions. `goTo` is passed only by Open sessions' row menu: there, while another window holds the session and can take a forward,
+ * Go to its window follows the open item, before Open in new window. Choosing anything for that row also clears its result line. Participant
+ * Actions and Details never pass it, and the first item, which Enter and a click run, is the same as without it.
+ */
+export function sessionItems(c: Console, node: SessionNode, stamp: Stamp = stampOf(c), options: { goTo?: boolean } = {}): Item[] {
   const launcher = c.launcher(), directory = node.session?.location.directory, binding = c.binding(), service = c.service()
   // From any window of the home, its own or an agent's watch window: the home's launcher opens the new one, so this window must be bound to the service registered in that home.
   const another = typeof launcher === "object" && directory && !sessionRefusal(node.id, launcher) && !folderRefusal(directory, launcher) && binding && pathSame(binding.file, launcher.registration) ? { launcher, directory, binding } : null
+  const go = options.goTo && node.resolved ? goTarget(c, node.id) : null
   const open = node.resolved ? [{ id: "open", title: tabTitle(c, node.id), run: () => fire(() => goToSession(c, node.id)) },
+    ...(go ? [{ id: "go-window", title: GO_ITEM, run: whileCurrent(c, stamp, "binding", () => fire(() => goToWindow(c, node, go, stamp))) }] : []),
     ...(another ? [{ id: "new-window", title: "Open in new window", run: whileCurrent(c, stamp, "binding", () => fire(() => openWindow(c, another.launcher, another.binding, node.id, another.directory, stamp.rev))) }] : [])] : []
   const details = { id: "details", title: "Details", run: () => showSessionDetails(c, node.id) }
   // Enter runs the first item: Details whenever there is nothing to open, never Interrupt session or Stop server.
   const detailsFirst = node.state?.label === "Unknown" || !open.length
-  return [...(detailsFirst ? [details, ...open] : open),
+  const items = [...(detailsFirst ? [details, ...open] : open),
     ...(node.state?.label === "Running" && binding && service.kind !== "unknown" ? [{ id: "interrupt", title: "Interrupt session", run: whileCurrent(c, stamp, "binding", () => fire(() => interruptSession(c, node.id, binding, node, stamp.rev))) }] : []), ...serverItems(c, stamp), ...(detailsFirst ? [] : [details]),
     { id: "copy", title: "Copy session ID", run: () => fire(() => copy(c, node.id, node.id)) }]
+  return options.goTo ? items.map((i) => ({ ...i, run: () => { clearGo(c, node.id); i.run() } })) : items
+}
+
+/** The surface now, read once; a throwing member reads as not ready. */
+function stateOf(c: Console, p: Presence | undefined): SurfaceState {
+  const read = <T,>(f: () => T, fallback: T) => { try { return f() } catch { return fallback } }
+  return p ? { available: read(() => p.available() === true, false), optedIn: read(() => p.optedIn() === true, false), self: read(() => p.self(), undefined), epoch: c.live.epoch }
+    : { available: false, optedIn: false, self: undefined, epoch: c.live.epoch }
+}
+/** The root this window has read for a session, or null. */
+const rootIn = (c: Console, id: string) => c.openRead ? rootOf(c.openRead, id) : null
+/** This window shows the session (the view the console was opened from) or holds its root in its own tabs: Open needs no other window. */
+function ownsHere(c: Console, id: string, root: string): boolean {
+  const tabs = c.api.ui.tabs, shown = outerRoute(c.api)
+  return (tabs.enabled() && tabs.list().some((t) => t.sessionID === root)) || (shown.type === "session" && (shown.sessionID === id || shown.sessionID === root))
+}
+/** The window Go to its window would name for a session, or null when it is not offered (CP-int-022 §3.3). */
+export function goTarget(c: Console, id: string): GoOffer | null {
+  const root = rootIn(c, id)
+  return goOffer(stateOf(c, presenceOf(c.api)), c.liveSample(), id, root, !!root && ownsHere(c, id, root))
+}
+/** Clears the result line when it is this session's. */
+export function clearGo(c: Console, id: string) { if (c.goResult()?.sessionID === id) c.setGoResult(null) }
+/**
+ * The result of a choice: on the line of the Open sessions page that sent it, only while that page is still mounted, under the same binding,
+ * and only for the latest choice; otherwise a toast with the same named sentence and no session (a toast with one adds OpenCode's own Open).
+ */
+function settle(c: Console, line: Omit<GoLine, "text">, text: string) {
+  const named = `${line.node.session?.title ?? shortSession(line.sessionID)}: ${text}`
+  if (line.mount && c.goMount === line.mount && revOf(c.home()) === line.rev && c.goLatest === line.request) return c.setGoResult({ ...line, text: named })
+  toast(c, named, "warning")
+}
+/**
+ * Go to its window: one request to the window the menu named, after checking it again against the latest list. It never re-aims at another
+ * window, never retries, and opens nothing by itself: what did not deliver goes on the page's result line with the choices to open it here.
+ */
+export async function goToWindow(c: Console, node: SessionNode, offer: GoOffer, stamp: Stamp) {
+  const id = node.id
+  if (c.going.has(id)) return toast(c, "Already in progress", "info")
+  const request = `isc-console-${process.pid}-${++c.goSeq}`
+  c.goLatest = request; c.setGoResult(null) // a later choice replaces the line
+  const line = { mount: c.goMount as object, rev: stamp.rev, request, sessionID: id, node, stamp }
+  const fail = (text: string) => { c.setGoFailure(id, { at: Date.now(), request, text }); settle(c, line, text) }
+  const p = presenceOf(c.api), check = activation(stateOf(c, p), offer, c.liveSample(), id)
+  if (!p || !check.ok) return fail(GO_LINE[check.ok ? "unavailable" : check.reason])
+  c.going.add(id)
+  let answer: GoAnswer
+  try { answer = answerOf(await p.goTo({ client: offer.client, sessionID: id, request })) } catch { answer = { result: "failed" } }
+  finally { c.going.delete(id) }
+  const out = goOutcome(answer, offer.label)
+  if (answer.result !== "delivered") c.setGoFailure(id, { at: Date.now(), request, text: out.text })
+  if (out.kind === "toast") return toast(c, out.text, out.variant)
+  settle(c, line, out.text)
+}
+/** The result line's choices: the open item's words, Open in new window when offered, and Dismiss. Each is checked against its binding when chosen. */
+export function goChoices(c: Console, line: GoLine): Item[] {
+  const current = () => revOf(c.home()) === line.rev
+  const open: Item = { id: "open", title: tabTitle(c, line.sessionID), run: whileCurrent(c, line.stamp, "binding", () => fire(async () => {
+    // Checked again after the ancestry hydration the open waits on, immediately before it navigates.
+    if (!await goToSession(c, line.sessionID, current) && !current()) toast(c, STALE, "info")
+  })) }
+  const window = sessionItems(c, line.node, line.stamp).filter((i) => i.id === "new-window")
+  return [open, ...window, { id: "dismiss", title: "Dismiss", run: () => {} }].map((i) => ({ ...i, run: () => { clearGo(c, line.sessionID); i.run() } }))
+}
+/** Details: each other window holding the session, why Go to its window is not offered when one does, and its last failure. */
+export function liveDetails(c: Console, id: string, root: string | null): string[] {
+  const p = presenceOf(c.api), state = stateOf(c, p), sample = c.liveSample(), out: string[] = []
+  if (p && state.available && sample && root && sample.epoch === state.epoch && sample.self === state.self) {
+    const holders = rankHolders(sample.clients, id, root)
+    for (const h of holders) out.push(goHoldLine(holding(h, id, root)!, h.label, h.viewer))
+    // Why not, only where a window holds it, this one does not, and the item is not offered.
+    if (holders.length && !ownsHere(c, id, root) && !(state.optedIn && holders.some((h) => h.canForward)))
+      out.push(!state.optedIn ? GO_WHY.off : holders.every((h) => !h.sameDevice) ? GO_WHY.notLocal : GO_WHY.notTaking)
+  }
+  const failure = c.goFailures().get(id)
+  if (failure) out.push(goFailureLine(failure))
+  return out
 }
 /**
  * Windows Terminal's answer is all the console sees: a hand-off, not proof the window opened. Never retried; a failure's reason goes to Details.
@@ -102,7 +189,7 @@ export function newWindowReason(c: Console, id: string, directory: string | unde
   const refusal = sessionRefusal(id, launcher) ?? (directory ? folderRefusal(directory, launcher) : "the session's folder is not known")
   return refusal ? `Open in new window is not offered for this session: ${refusal}.` : null
 }
-export const showSessionActions = (c: Console, node: NativeNode, at?: MenuPoint) => showActions(c, "Session Actions", sessionItems(c, node), at)
+export const showSessionActions = (c: Console, node: NativeNode, at?: MenuPoint) => showActions(c, "Session Actions", sessionItems(c, node, stampOf(c), { goTo: true }), at)
 export const runPrimary = (c: Console, node: NativeNode) => sessionItems(c, node)[0]?.run()
 const participantSession = (by: string) => { const id = by.slice(by.lastIndexOf(":") + 1); return validSession(id) ? id : null }
 
@@ -132,7 +219,7 @@ export async function wake(c: Console, job: string, by: string, root: number) {
 /** `stamp`: where the job's view was shown. Wake and Mention act on that root's job only. */
 export function participantItems(c: Console, job: string, by: string, view: JobView, params?: Record<string, unknown>, stamp: Stamp = stampOf(c)): Item[] {
   if (by === USER) return []
-  const id = participantSession(by), node = id && c.openRead ? nativeRows(nativeTree(c.openRead)).find((r) => r.key === id)?.node : undefined
+  const id = participantSession(by), read = shownRead(c), node = id && read ? nativeRows(nativeTree(read)).find((r) => r.key === id)?.node : undefined
   const open = view.source === "live" && view.job.status === "open"
   return [...(open ? [{ id: "wake", title: "Wake", run: whileCurrent(c, stamp, "root", () => fire(() => wake(c, job, by, stamp.root))) }, { id: "mention", title: "Mention", run: whileCurrent(c, stamp, "root", () => mention(c, job, by, params)) }] : []),
     ...(node ? sessionItems(c, node, stamp).filter((i) => i.id !== "copy") : id ? [{ id: "details", title: "Details", run: () => showSessionDetails(c, id) }] : []),
@@ -226,8 +313,9 @@ export async function stopServer(c: Console, target: OwnedService, rev: number |
     note(`not sent: ${gate.reason}`); leave(STOP_NOT_STOPPED); return false
   }
   try {
-    // The native active map covers this service, including execution outside the strip. Unknown is never zero.
-    const counted = c.openRead?.active ?? null
+    // The native active map covers this service, including execution outside the strip. Unknown is never zero. It is the last
+    // running-sessions answer for this binding, kept apart from the rows (a slow read of another window's root does not make it Unknown).
+    const known = c.openActive(), counted = known && known.rev === rev ? known.active : null
     if (!await c.api.ui.dialog.confirm({ title: `Stop server ${p}?`, message: stopMessage(counted ? stopConfirmOne(counted.size) : "Some sessions on it could not be checked.") })) return
     for (let round = 0; round < 5; round++) {
       const now = await readSelectedService(c, AbortSignal.timeout(60_000))

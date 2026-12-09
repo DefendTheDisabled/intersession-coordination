@@ -2,7 +2,8 @@
  * Open in new window, host-neutral part. A new window is opened by the HOME's own launcher, as the user's windows are, never copied
  * from the window the console runs in: that may be an agent's watch window, whose program has no protected start flags and whose
  * environment is isolated (moved profile folders, dead proxies, the service password). The home's `console.launcher` setting is the
- * launcher's argument list, with `{folder}` and `{session}` each standing for one whole argument, as acf-opencode's launcher prints it.
+ * launcher's argument list, with `{folder}` and `{session}` each standing for one whole argument, as acf-opencode's launcher prints it,
+ * and optionally `{window}`, the name the console gives the window it opens (CP-int-022 §3.8).
  * Windows Terminal starts a fresh tab (`--reloadEnvironment`, a new copy of the user's environment) whose whole program is that list.
  * The launcher sets the home's roots, picks the current build, starts OpenCode in its protected form, joins the home's registered
  * service and shows the session. Like any OpenCode window, the new one follows OpenCode's service rules: a registered service that
@@ -18,7 +19,7 @@ import { win32 } from "node:path"
  * would not pass intact, not a list that deliberately names this home while opening another.
  */
 export type Launcher = { argv: readonly string[]; home: string; registration: string; serviceConfig: string; cmd: boolean }
-export const FOLDER = "{folder}", SESSION = "{session}"
+export const FOLDER = "{folder}", SESSION = "{session}", WINDOW = "{window}"
 
 const absolute = (p: string) => /^[A-Za-z]:[\\/]/.test(p)
 /** A session ID as the host defines one (it starts with `ses`); what Windows Terminal can pass on is checked separately (passable). */
@@ -48,20 +49,21 @@ const isCmd = (program: string) => /^cmd(?:\.exe)?$/i.test(win32.basename(progra
  * `( ) , = ;` (`…\home(x)\acf.cmd` runs `…\home`). Only the command: commas and `=` in a forwarded folder pass through `%*`.
  */
 const CMD_COMMAND = /[\s(),=;]/
-const placeholder = (a: string) => a === FOLDER || a === SESSION
+const placeholder = (a: string) => a === FOLDER || a === SESSION || a === WINDOW
 const inside = (p: string, home: string) => { const d = norm(p), h = norm(home); return d === h || d.startsWith(`${h}\\`) }
 
 /**
  * The home's `console.launcher` setting as an argument list, or why it is not one (host-neutral). It must be a list of non-empty strings that starts with its
- * program and holds `{folder}` and `{session}` exactly once each, each as a whole argument: a placeholder inside a longer argument would be
- * spliced into a string, which is how a value stops being one argument.
+ * program and holds `{folder}` and `{session}` exactly once each, and `{window}` at most once, each as a whole argument: a placeholder inside a longer
+ * argument would be spliced into a string, which is how a value stops being one argument.
  */
 export function templateOf(option: unknown): string[] | string {
   if (option === undefined) return "no home launcher is set (console.launcher in the home's isc.jsonc)"
   if (!Array.isArray(option) || !option.length || !option.every((a) => typeof a === "string" && a.length > 0)) return "the home's console.launcher setting is not a list of arguments"
   const argv = option as string[]
   for (const p of [FOLDER, SESSION]) if (argv.filter((a) => a === p).length !== 1) return `the home's console.launcher setting must hold ${p} exactly once`
-  if (argv.some((a) => !placeholder(a) && (a.includes(FOLDER) || a.includes(SESSION)))) return "the home's console.launcher setting puts a placeholder inside a longer argument; each must be a whole argument"
+  if (argv.filter((a) => a === WINDOW).length > 1) return `the home's console.launcher setting may hold ${WINDOW} only once`
+  if (argv.some((a) => !placeholder(a) && (a.includes(FOLDER) || a.includes(SESSION) || a.includes(WINDOW)))) return "the home's console.launcher setting puts a placeholder inside a longer argument; each must be a whole argument"
   if (placeholder(argv[0]!)) return "the home's console.launcher setting must start with its program"
   return argv
 }
@@ -142,8 +144,11 @@ export function volatileLocalAppData(text: string | null): string | null {
  */
 export const terminalAlias = (localAppData: string) => win32.join(localAppData, "Microsoft", "WindowsApps", "wt.exe")
 
-/** Never handed on: the service password and every OpenCode setting, Bun options, and per-window or per-agent identities. */
-const DROPPED = /^(?:OPENCODE_.*|ICM_.*|BUN_.*|ISC_SESSION|ISC_HOST_PID|WT_SESSION|WT_PROFILE_ID|ACF_CONSOLE_OPEN|OC_WT_WINDOW)$/i
+/**
+ * Never handed on: the service password and every OpenCode setting, Bun options, and per-window or per-agent identities, including the window's
+ * own name and watch-viewer mark (ACF_WT_WINDOW, ACF_WATCH_VIEWER), which a new window must never take from the one the console runs in.
+ */
+const DROPPED = /^(?:OPENCODE_.*|ICM_.*|BUN_.*|ISC_SESSION|ISC_HOST_PID|WT_SESSION|WT_PROFILE_ID|ACF_CONSOLE_OPEN|OC_WT_WINDOW|ACF_WT_WINDOW|ACF_WATCH_VIEWER)$/i
 /**
  * The environment wt.exe is started with: this process's, minus DROPPED. The profile values are NOT restored: the alias starts without them,
  * and a tab that inherited a watch window's environment keeps its moved USERPROFILE, which the launcher's guard refuses.
@@ -161,20 +166,37 @@ export function launchEnvironment(env: Readonly<Record<string, string | undefine
 export function launcherLine(option: unknown, input: { sessionID: string; directory: string }): string | null {
   const argv = templateOf(option)
   // Single quotes carry any character but NUL; a control character would act on the terminal it is shown in, so such an ID or folder gets no line.
-  if (typeof argv === "string" || !nativeSession(input.sessionID) || [input.sessionID, input.directory].some((s) => /[\u0000-\u001f\u007f-\u009f]/.test(s))) return null
+  // A window name means nothing without Windows Terminal, so a template asking for one gives no line either.
+  if (typeof argv === "string" || argv.includes(WINDOW) || !nativeSession(input.sessionID) || [input.sessionID, input.directory].some((s) => /[\u0000-\u001f\u007f-\u009f]/.test(s))) return null
   const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`
   return `To open this session in another terminal: ${argv.map((a) => quote(a === FOLDER ? input.directory : a === SESSION ? input.sessionID : a)).join(" ")}`
 }
 
 /**
- * The exact argument list: always a new window, one fresh tab whose whole program is the launcher's list, each placeholder replaced by one
- * whole argument. Nothing is joined into a string, encoded or given to a shell by the console.
+ * The name of one window the console opens: the launchers' own form, `oc-YYYYMMDD-HHMMSS-` and 16 lowercase hexadecimal digits from 64
+ * random bits (CP-ocp-131 §18.3). Minted for each window, never stored or reused. It starts with `oc-`, so it is never one of Windows Terminal's
+ * reserved values (`new`, `-1`, `0`, `last`), and holds only letters, digits and hyphens, so never `;`, `%`, a space or a quote.
  */
-export function terminalCommand(wt: string, launcher: Launcher, input: { sessionID: string; directory: string }): string[] {
+export const WINDOW_NAME = /^oc-\d{8}-\d{6}-[0-9a-f]{16}$/
+export function mintWindowName(now = new Date(), random = (n: number) => crypto.getRandomValues(new Uint8Array(n))): string {
+  const two = (v: number) => String(v).padStart(2, "0")
+  const day = `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}`, time = `${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`
+  return `oc-${day}-${time}-${[...random(8)].map((x) => x.toString(16).padStart(2, "0")).join("")}`
+}
+
+/**
+ * The exact argument list: one fresh tab whose whole program is the launcher's list, each placeholder replaced by one whole argument, in a new
+ * window: unnamed (`-w new`), or, when the launcher's list holds `{window}`, named with one freshly minted name used for both Windows Terminal's
+ * window and `{window}`. A name not in the launchers' form is refused before anything starts. Nothing is joined into a string, encoded or given
+ * to a shell by the console.
+ */
+export function terminalCommand(wt: string, launcher: Launcher, input: { sessionID: string; directory: string }, mint: () => string = mintWindowName): string[] {
   const refusal = sessionRefusal(input.sessionID, launcher) ?? folderRefusal(input.directory, launcher)
   if (refusal) throw new Error(refusal)
   const directory = directoryArg(input.directory)
-  const args = [wt, "-w", "new", "new-tab", "--reloadEnvironment", "--", ...launcher.argv.map((a) => a === FOLDER ? directory : a === SESSION ? input.sessionID : a)]
+  const name = launcher.argv.includes(WINDOW) ? mint() : null
+  if (name !== null && (!WINDOW_NAME.test(name) || !passable(name))) throw new Error(`the window name '${name}' is not one the launcher makes`)
+  const args = [wt, "-w", name ?? "new", "new-tab", "--reloadEnvironment", "--", ...launcher.argv.map((a) => a === FOLDER ? directory : a === SESSION ? input.sessionID : a === WINDOW ? name! : a)]
   if (!args.every(passable)) throw new Error("an argument cannot be passed on intact")
   return args
 }

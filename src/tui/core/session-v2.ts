@@ -5,7 +5,10 @@ export type NativeSession = {
   id: string; parentID?: string; projectID: string; agent?: string; model?: { providerID: string; id: string; variant?: string }
   title?: string; location: { directory: string }; time: { created: number; updated: number; idle?: number }
 }
+/** A strip with an empty `place` adds rows but names no place: the live windows' strip, whose places are each row's own (core/live-windows.ts). */
 export type TabStrip = { key: string; place: string; enabled: boolean; tabs: readonly { sessionID: string; title?: string }[] }
+/** This window's own place, the words of its own strip (v2/presence.ts clientStrip). */
+export const HERE = "this window"
 /** `places` is every strip label that holds the root, first source first; `place` is them joined, the row's one place column. */
 export type OpenRoot = { id: string; title?: string; place: string; places: string[]; sources: string[] }
 export type NativeRead = {
@@ -57,11 +60,26 @@ export function stripRoots(strips: readonly TabStrip[]): OpenRoot[] {
   const own = strips.find((s) => s.key === "client" && s.enabled), roots = new Map<string, OpenRoot>()
   for (const strip of strips) if (strip.enabled && !(own && strip !== own && strip.key.startsWith("saved:") && ids(strip) === ids(own))) for (const tab of strip.tabs) {
     if (!validSession(tab.sessionID)) continue
-    const r = roots.get(tab.sessionID)
-    if (r) mergeRoot(r, { places: [strip.place], sources: [strip.key] })
-    else roots.set(tab.sessionID, { id: tab.sessionID, title: tab.title, place: strip.place, places: [strip.place], sources: [strip.key] })
+    const r = roots.get(tab.sessionID), places = strip.place ? [strip.place] : []
+    if (r) mergeRoot(r, { places, sources: [strip.key] })
+    else roots.set(tab.sessionID, { id: tab.sessionID, title: tab.title, place: places.join(", "), places, sources: [strip.key] })
   }
   return [...roots.values()]
+}
+
+/** The key of other live windows' strip (v2/presence.ts liveStrip): its rows stand only while the latest list still names their roots. */
+export const LIVE = "live"
+/**
+ * A read made under an older list of other windows, shown before the read under the current one completes: a root that
+ * only that older list supplied, and the current list no longer names, is dropped at once; a root also held by this window,
+ * a saved layout or a running session stays (the live source alone is removed). A read made under the current list is
+ * returned as it is.
+ */
+export function liveFence(read: NativeRead, live: ReadonlySet<string>): NativeRead {
+  const stale = (r: OpenRoot) => r.sources.includes(LIVE) && !live.has(r.id)
+  if (!read.roots.some(stale)) return read
+  const roots = read.roots.flatMap((r) => !stale(r) ? [r] : r.sources.length > 1 ? [{ ...r, sources: r.sources.filter((s) => s !== LIVE) }] : [])
+  return { ...read, roots }
 }
 
 /**
@@ -78,9 +96,12 @@ export const sessionGone = (error: unknown, id: string): boolean =>
  * The active response is the completeness witness. A failed read is null, NEVER an empty successful map. A strip candidate stays a root, Unknown, whatever
  * its read said, exactly as before; only a reader that supplies `deleted` (saved layouts keep stale IDs) drops one that predicate confirms deleted, and
  * anything it does not confirm stays. A cached session is not re-verified: deletion events evict it from the host's store, and no history census is added.
- * The active list is read even with no tab or saved session: every session running on the home is listed.
+ * The active list is read even with no tab or saved session: every session running on the home is listed. It is read
+ * first, and `onActive` gets a successful answer at once: Stop server's count then stays known when a later read of a
+ * strip's root fails or runs out of time (CP-int-022 §6 item 4). A failed one is handed on at once as null (Unknown), never as
+ * empty, so an earlier answer is not kept while the roots are still being read.
  */
-export async function readNative(strips: readonly TabStrip[], reader: NativeReader, signal?: AbortSignal, inspect?: string): Promise<NativeRead> {
+export async function readNative(strips: readonly TabStrip[], reader: NativeReader, signal?: AbortSignal, inspect?: string, onActive?: (active: Set<string> | null) => void): Promise<NativeRead> {
   const at = Date.now() // A sampled read, not a transaction; don't label an earlier sample with its later completion time.
   const sessions = new Map<string, NativeSession>(), errors = new Map<string, string>(), roots = new Map<string, OpenRoot>(), gone = new Set<string>()
   const cached: NativeReader = { ...reader, peek: (id) => sessions.get(id) ?? reader.peek(id) }
@@ -88,6 +109,13 @@ export async function readNative(strips: readonly TabStrip[], reader: NativeRead
     try { const chain = await ancestry(cached, id, signal); chain.forEach((s) => sessions.set(s.id, s)); errors.delete(id); return chain }
     catch (e) { signal?.throwIfAborted(); errors.set(id, why(e)); if (reader.deleted?.(e, id)) gone.add(id); return null }
   }
+  let active: Set<string> | null = null
+  try {
+    const r = await reader.active(signal)
+    if (!r || Array.isArray(r) || typeof r !== "object" || Object.entries(r).some(([id, v]) => !validSession(id) || !v || v.type !== "running")) throw new Error("active sessions response is unreadable")
+    active = new Set(Object.keys(r))
+  } catch (e) { signal?.throwIfAborted(); errors.set("active", why(e)) }
+  onActive?.(active)
   for (const tab of stripRoots(strips)) {
     const chain = await load(tab.id)
     if (gone.has(tab.id)) continue
@@ -96,14 +124,8 @@ export async function readNative(strips: readonly TabStrip[], reader: NativeRead
     else roots.set(id, { ...tab, places: [...tab.places], sources: [...tab.sources], id })
   }
   if (inspect) await load(inspect) // Details can inspect metadata without inventing an open tab/root.
-  let active: Set<string> | null = null
-  try {
-    const r = await reader.active(signal)
-    if (!r || Array.isArray(r) || typeof r !== "object" || Object.entries(r).some(([id, v]) => !validSession(id) || !v || v.type !== "running")) throw new Error("active sessions response is unreadable")
-    active = new Set(Object.keys(r))
-    // Only live execution IDs need hydration; never page through the home's historical sessions.
-    for (const id of active) await load(id)
-  } catch (e) { signal?.throwIfAborted(); errors.set("active", why(e)) }
+  // Only live execution IDs need hydration; never page through the home's historical sessions.
+  if (active) for (const id of active) await load(id)
   // A tab's root is decided by the whole read: an ancestry that failed once and was read later in this refresh still nests under its root. First source's place leads; every place is kept.
   const canonical = new Map<string, OpenRoot>()
   for (const r of roots.values()) {
@@ -147,11 +169,17 @@ export function nativeDetails(read: NativeRead, id: string): NativeNode | undefi
 export const rootOf = (read: NativeRead, id: string): string | null => knownChain(read, id)?.at(-1) ?? null
 
 /**
- * Tops: this window's tabs and saved layouts, then the root of every session running on the home, which has no place: the
- * console cannot see other windows' tabs. A running session whose ancestry cannot be read is its own top, Running and unresolved, never hidden.
+ * Tops: this window's tabs, other live windows' roots and saved layouts, then the root of every session running on the
+ * home, which has no strip. A running session whose ancestry cannot be read is its own top, Running and unresolved, never hidden.
+ * `live` gives a top the places other windows give it (core/live-windows.ts livePlaces): after "this window", before the
+ * saved layouts' places, which stay.
  */
-export function nativeTree(read: NativeRead, shown?: string, now = Date.now()): NativeNode[] {
+export function nativeTree(read: NativeRead, shown?: string, now = Date.now(), live?: (root: string) => readonly string[]): NativeNode[] {
   const tops = new Map<string, OpenRoot | null>(read.roots.map((r) => [r.id, r])), nodes = new Map<string, NativeNode>()
+  const placeOf = (top: string): string | null => {
+    const own = tops.get(top)?.places ?? [], all = [...own.filter((p) => p === HERE), ...live?.(top) ?? [], ...own.filter((p) => p !== HERE)]
+    return all.length ? [...new Set(all)].join(", ") : null
+  }
   const chainOf = (id: string) => knownChain(read, id), running = [...read.active ?? []].map((id) => [id, chainOf(id)] as const)
   for (const [id, chain] of running) { const top = chain ? chain.at(-1)! : id; if (!tops.has(top)) tops.set(top, null) }
   const members = new Set(tops.keys())
@@ -159,7 +187,7 @@ export function nativeTree(read: NativeRead, shown?: string, now = Date.now()): 
   const incomplete = running.some(([, chain]) => !chain)
   for (const id of members) {
     const session = read.sessions.get(id), chain = chainOf(id), resolved = !!chain
-    nodes.set(id, { id, session, state: unknownPresence("not observed"), place: tops.get(id)?.place ?? (chain ? tops.get(chain.at(-1)!)?.place ?? null : null), resolved, current: id === shown,
+    nodes.set(id, { id, session, state: unknownPresence("not observed"), place: tops.has(id) ? placeOf(id) : chain ? placeOf(chain.at(-1)!) : null, resolved, current: id === shown,
       technical: read.errors.get(id) ?? (!resolved ? "session ancestry could not be read" : null), children: [] })
   }
   for (const n of nodes.values()) if (!tops.has(n.id)) { const parent = n.session?.parentID && nodes.get(n.session.parentID); if (parent) parent.children.push(n) }
@@ -214,8 +242,8 @@ export function sessionCount(rows: readonly { node: Pick<NativeNode, "state"> }[
 }
 
 /** Display seam only. The adapter supplies one selected service; a future source must explicitly supply any others. */
-export function nativeGroups(sources: readonly { key: string; label: string; read: NativeRead; shown?: string }[]) {
-  return sources.map((s) => ({ key: s.key, heading: sources.length > 1 ? s.label : null, rows: nativeRows(nativeTree(s.read, s.shown)).map((r) => ({ ...r, key: `${s.key}:${r.key}` })) }))
+export function nativeGroups(sources: readonly { key: string; label: string; read: NativeRead; shown?: string; live?: (root: string) => readonly string[] }[]) {
+  return sources.map((s) => ({ key: s.key, heading: sources.length > 1 ? s.label : null, rows: nativeRows(nativeTree(s.read, s.shown, Date.now(), s.live)).map((r) => ({ ...r, key: `${s.key}:${r.key}` })) }))
 }
 
 /** OpenCode's session tree drops a subagent title's ` (@agent subagent)` (dialog-session-tree.tsx stripSubagentSuffix); the identity names the agent. */

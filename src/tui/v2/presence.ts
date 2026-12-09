@@ -2,7 +2,7 @@
 import { createEffect, createSignal, onCleanup, onMount } from "solid-js"
 import { ownedClientRefusal, realFiles, type HomeSettings } from "../core/binding.ts"
 import { Coalesce } from "../core/flight.ts"
-import { ancestry, readNative, sessionGone, type NativeRead, type NativeReader, type TabStrip } from "../core/session-v2.ts"
+import { ancestry, LIVE, liveFence, readNative, sessionGone, type NativeRead, type NativeReader, type TabStrip } from "../core/session-v2.ts"
 import { selectedService, sameBinding, serviceKey, type SelectedService } from "../core/service-v2.ts"
 import { sampleStreams, streamGate } from "../core/stop-gate.ts"
 import { bindHome, freshBinding, revOf, type Bound } from "./binding.ts"
@@ -18,6 +18,11 @@ export const nativeReader = (api: Context): NativeReader => ({
   ...(typeof (api.ui.tabs as TabsApi).scopes === "function" ? { deleted: sessionGone } : {}),
 })
 export const clientStrip = (api: Context): TabStrip => ({ key: "client", place: "this window", enabled: api.ui.tabs.enabled(), tabs: api.ui.tabs.list() })
+/**
+ * Other live windows' roots (core/live-windows.ts liveRoots) as one strip: it decides which sessions are rows and names no place; each row's
+ * live places come from the latest list when it is drawn. None while no valid list is shown.
+ */
+export const liveStrip = (roots: readonly string[]): TabStrip[] => roots.length ? [{ key: LIVE, place: "", enabled: true, tabs: roots.map((sessionID) => ({ sessionID })) }] : []
 
 const SAVED = "saved tabs"
 /**
@@ -39,16 +44,47 @@ export function savedStrips(api: Context): TabStrip[] {
   return [strip("saved:global", SAVED, saved.global), ...dirs.map(([directory, ids]) => strip(`saved:cwd:${directory}`, label(directory), ids))]
 }
 
-/** Every invocation obtains fresh strip inputs. A new source joins c.strips, as the saved layouts did, not this reader or the tree. */
+/**
+ * The last published read as every page shows it, for lookups made away from a mounted page (Participant Actions): fenced the same way
+ * while the live membership has changed since it was made, so a row only a withdrawn list gave lends no session its actions.
+ */
+export const shownRead = (c: Pick<Console, "openRead" | "openMembership" | "live" | "liveRoots">): NativeRead | undefined =>
+  c.openRead && c.openMembership !== c.live.membership ? liveFence(c.openRead, new Set(c.liveRoots())) : c.openRead
+
+/** Every invocation obtains fresh strip inputs. A new source joins c.strips, as the saved layouts did, not this reader or the tree.
+ * While mounted, the page also keeps other live windows' list (c.live): one tick now, then every 5 seconds, shared by every page that reads it.
+ * A read's rows are published only while the live membership it started under is current; a page mounted again starts from the last
+ * published read only when its membership still is, and a shown read whose membership has changed since is fenced until the next.
+ * The running-sessions answer is published apart, as soon as it settles, for its binding, whatever the membership.
+ */
 export function usePresence(c: Console, inspect?: string) {
-  const life = new AbortController(), [read, setRead] = createSignal<NativeRead | undefined>(c.openRead), [failed, setFailed] = createSignal<string>()
+  const seed = c.openRead && c.openMembership === c.live.membership ? c.openRead : undefined
+  const life = new AbortController(), [raw, setRaw] = createSignal<NativeRead | undefined>(seed), [failed, setFailed] = createSignal<string>()
+  // The live membership the shown read was made under. Once the list of other windows has changed since (withdrawn, or other
+  // roots), the read is shown fenced until the next one completes: rows only that list supplied go at once (core/session-v2.ts liveFence).
+  let madeUnder = c.live.membership
+  const read = () => { const r = raw(), roots = c.liveRoots(); return r && madeUnder !== c.live.membership ? liveFence(r, new Set(roots)) : r }
   const refresh = new Coalesce(async () => {
-    const strips = c.strips()
+    const strips = c.strips(), membership = c.live.membership, rev = revOf(c.home())
+    let counted = false, settled: Set<string> | null = null
+    // The running-sessions answer, known or Unknown, is published as soon as it settles, for the binding it was read under, while this
+    // page is current: Stop server's first count never keeps an older answer while the rest of the read is still going.
+    const active = (value: Set<string> | null) => { counted = true; settled = value; if (!life.signal.aborted && revOf(c.home()) === rev) c.setOpenActive({ rev, active: value }) }
     try {
-      const next = await readNative(strips, nativeReader(c.api), AbortSignal.any([life.signal, AbortSignal.timeout(15_000)]), inspect)
+      const next = await readNative(strips, nativeReader(c.api), AbortSignal.any([life.signal, AbortSignal.timeout(15_000)]), inspect, active)
       if (life.signal.aborted) return
-      c.openRead = next; setRead(next); setFailed(next.errors.get("active"))
-    } catch (e) { if (!life.signal.aborted) { setFailed(String(e)); setRead((old) => { const next = old && ({ ...old, active: null, errors: new Map([...old.errors, ["active", String(e)]]) }); c.openRead = next; return next }) } }
+      if (!counted) active(null)
+      // Made with another window's roots that are no longer listed, or without new ones: not shown, and read again.
+      if (membership !== c.live.membership) { changed(); return }
+      c.openMembership = membership; c.openRead = next; madeUnder = membership; setRaw(next); setFailed(next.errors.get("active"))
+    } catch (e) {
+      if (life.signal.aborted) return
+      if (!counted) active(null) // the running-sessions read itself did not settle
+      // A running-sessions answer this read did get, under the binding still current, stands for the rows too: a later metadata read is what
+      // failed, so a session it proved running stays a row. Without one, Unknown.
+      const running = revOf(c.home()) === rev ? settled : null
+      setFailed(String(e)); setRaw((old) => { const next = old && ({ ...old, active: running, errors: new Map([...old.errors, ["active", String(e)]]) }); c.openRead = next; return next })
+    }
   }, 50)
   // Reads are serialized by Coalesce. Publish completed samples even during sustained events, then read again.
   const changed = () => refresh.trigger()
@@ -57,6 +93,7 @@ export function usePresence(c: Console, inspect?: string) {
   const meaningful = new Set(["server.connected", "session.created", "session.deleted", "session.moved", "session.renamed", "session.agent.selected", "session.model.selected", "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"])
   onCleanup(c.api.data.listen(({ details }) => { if (meaningful.has(details.type)) changed() }))
   onMount(() => { const timer = setInterval(changed, 60_000); onCleanup(() => clearInterval(timer)) })
+  onCleanup(c.live.mount())
   onCleanup(() => { refresh.close(); life.abort(); if (c.refreshPresence === changed) c.refreshPresence = undefined })
   return { read, failed }
 }
@@ -171,8 +208,9 @@ export function useService(c: Console) {
   onCleanup(() => { refresh.close(); life.abort(); if (c.refreshService === trigger) c.refreshService = undefined })
 }
 
-/** Native focus(child) means root. Hydrating then navigating the exact ID selects its root tab AND its child view. */
-export async function goToSession(c: Console, id: string): Promise<boolean> {
+/** Native focus(child) means root. Hydrating then navigating the exact ID selects its root tab AND its child view. `current`, when given, is
+ * checked again after the hydration, immediately before navigating: false then navigates nothing and returns false (the caller says why). */
+export async function goToSession(c: Console, id: string, current?: () => boolean): Promise<boolean> {
   try {
     const chain = await ancestry(nativeReader(c.api), id, AbortSignal.timeout(15_000))
     // Publish missing ancestry to the host's store before its route/tab root resolver runs.
@@ -181,6 +219,7 @@ export async function goToSession(c: Console, id: string): Promise<boolean> {
       const stored = c.api.data.session.get(s.id)
       if (!stored || stored.parentID !== s.parentID) throw new Error("native ancestry hydration did not finish")
     }
+    if (current && !current()) return false
     c.api.ui.dialog.clear(); c.closeMenu(); c.api.ui.router.navigate({ type: "session", sessionID: id }); return true
   } catch (e) { c.note(id, String(e)); c.api.ui.toast.show({ variant: "error", message: "Failed to open session" }); return false }
 }

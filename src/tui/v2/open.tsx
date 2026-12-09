@@ -6,13 +6,14 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Sh
 import { readQueue, type Queue } from "../core/isc.ts"
 import { stamp, type Read } from "../core/model.ts"
 import { LOADING, queueLines, technicalLine } from "../core/present.ts"
-import { fitRow, nativeRows, nativeTree, nativeUuid, nativeDetails, nativeGroups, sessionCount, stateSentence, validSession } from "../core/session-v2.ts"
+import { fitRow, nativeRows, nativeTree, nativeUuid, nativeDetails, nativeGroups, rootOf, sessionCount, stateSentence, validSession } from "../core/session-v2.ts"
+import { livePlaces, placesKey } from "../core/live-windows.ts"
 import { baseMode, copyRoute, goBack, outerRoute } from "./host.ts"
 import { claimRight, onRightClick } from "./context-menu.tsx"
-import { newWindowReason, runPrimary, showSessionActions, serverItems, stopDetails } from "./actions.tsx"
+import { clearGo, goChoices, liveDetails, newWindowReason, runPrimary, showSessionActions, serverItems, stopDetails } from "./actions.tsx"
 import { launcherLine } from "../core/new-window.ts"
 import { usePresence, useService } from "./presence.ts"
-import { serviceTechnical } from "./binding.ts"
+import { revOf, serviceTechnical } from "./binding.ts"
 import { SessionLine } from "./rows.tsx"
 import { useLoad } from "./load.ts"
 import { useAgentColours } from "./agents.ts"
@@ -24,7 +25,12 @@ export function OpenRoute(props: { c: Console; params?: Record<string, unknown> 
   useService(c)
   const shown = () => { const r = props.params?.returnRoute as ReturnType<typeof copyRoute> | undefined; return r?.type === "session" ? r.sessionID : undefined }
   // No other-home discovery: this array has exactly one selected service. The grouping projection is source-independent.
-  const groups = createMemo(() => presence.read() ? nativeGroups([{ key: "selected", label: "", read: presence.read()!, shown: shown() }]) : [])
+  // Other live windows' places are drawn from the latest list, and lay the rows out again only when their words can change, not on a focus change.
+  const liveKey = createMemo(() => placesKey(c.liveSample()))
+  const groups = createMemo(() => {
+    liveKey(); const sample = untrack(c.liveSample)
+    return presence.read() ? nativeGroups([{ key: "selected", label: "", read: presence.read()!, shown: shown(), live: (root) => sample ? livePlaces(sample.clients, root) : [] }]) : []
+  })
   const rows = createMemo(() => groups().flatMap((g) => g.rows)), agentOf = useAgentColours(c, rows)
   const [selected, setSelected] = createSignal(c.openSelected), [mouse, setMouse] = createSignal(false)
   let scroll: ScrollBoxRenderable | undefined
@@ -40,7 +46,13 @@ export function OpenRoute(props: { c: Console; params?: Record<string, unknown> 
     const item = scroll?.getChildren().find((r) => r.id === `native-${list[at].key}`)
     if (scroll && item) { const top = item.y - scroll.content.y; if (top < scroll.scrollTop) scroll.scrollTo(top); else if (top + item.height > scroll.scrollTop + scroll.viewport.height) scroll.scrollTo(top + item.height - scroll.viewport.height) }
   }
-  const primary = () => { const r = rows()[index()]; if (r) runPrimary(c, r.node) }
+  const primary = () => { const r = rows()[index()]; if (r) { clearGo(c, r.node.id); runPrimary(c, r.node) } }
+  // This page owns the Go to its window result line while it is mounted; leaving it, or a new binding, removes the line.
+  const mount = {}
+  c.goMount = mount
+  onCleanup(() => { if (c.goMount === mount) { c.goMount = null; c.setGoResult(null) } })
+  createEffect(on(() => revOf(c.home()), () => c.setGoResult(null), { defer: true }))
+  const goLine = () => { const l = c.goResult(); return l && l.mount === mount && l.rev === revOf(c.home()) ? l : null }
   // Base layer below the global palette: native configured list keys work, but Ctrl+P still opens the palette.
   api.keymap.layer(() => ({ priority: -1, enabled: () => baseMode(api), commands: [
     { id: "dialog.select.prev", title: "Previous session", run: () => { setMouse(false); select(index() - 1) } },
@@ -63,6 +75,10 @@ export function OpenRoute(props: { c: Console; params?: Record<string, unknown> 
     actions: () => serverItems(c).map((i) => ({ label: i.title, run: i.run })) }} up={() => goBack(api, props.params)}>
     <Show when={presence.failed()}><text fg={theme().textMuted}>{presence.read() ? `Not updated since ${stamp(presence.read()!.at)}` : "Failed to load sessions"}</text></Show>
     <Show when={!presence.read() && !presence.failed()}><text fg={theme().textMuted}>{LOADING}</text></Show>
+    <Show when={goLine()}>{(l) => <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
+      <text fg={theme().warning} wrapMode="word">{l().text}</text>
+      <For each={goChoices(c, l())}>{(i) => <text fg={theme().primary} wrapMode="none" onMouseUp={clicked(api, i.run)}>{i.title}</text>}</For>
+    </box>}</Show>
     <Show when={sessionCount(rows()) || load()}><box flexDirection="row" flexWrap="wrap" columnGap={3} flexShrink={0}>
       <Show when={sessionCount(rows())}>{(count) => <text fg={theme().text}>{count()}</text>}</Show>
       <Show when={load()}>{(line) => <text fg={theme().textMuted}>{line()}</text>}</Show>
@@ -72,7 +88,7 @@ export function OpenRoute(props: { c: Console; params?: Record<string, unknown> 
       <For each={g.rows}>{(r) => <box id={`native-${r.key}`} flexShrink={0} flexDirection="column" paddingLeft={1} paddingRight={1}
         backgroundColor={selected() === r.key ? theme().selection : undefined} onMouseMove={() => setMouse(true)} onMouseOver={() => { if (mouse()) setSelected(r.key) }}
         onMouseDown={(e) => { if (!api.renderer.getSelection()?.getSelectedText()) setSelected(r.key); claimRight(c)(e) }} onMouseUp={(e) => {
-          clicked(api, () => { setSelected(r.key); runPrimary(c, r.node) })(e)
+          clicked(api, () => { setSelected(r.key); clearGo(c, r.node.id); runPrimary(c, r.node) })(e)
           onRightClick(c, (at) => { setSelected(r.key); showSessionActions(c, r.node, at) })(e)
         }}>
         <For each={layout()[rows().indexOf(r)] ?? []}>{(line, n) => <SessionLine row={r} line={line} first={n() === 0} selected={selected() === r.key} theme={theme()} agent={agentOf(r)} />}</For>
@@ -108,6 +124,7 @@ function SessionDetails(props: { c: Console; params?: Record<string, unknown> })
         <text fg={theme().text}>{nativeUuid(String(id), info(), false)}</text>
         <Show when={info()?.title}>{(title) => <text fg={theme().text}>"{title()}"</text>}</Show>
         <text fg={row()?.state.label === "Unknown" ? theme().warning : theme().text}>{row() ? stateSentence(row()!.state, row()!.place) : "Unknown"}</text>
+        <For each={liveDetails(c, String(id), validSession(id) && p.read() ? rootOf(p.read()!, id) : null)}>{(line) => <text fg={theme().textMuted}>{line}</text>}</For>
         <Show when={parent()}>{(s) => <text fg={theme().textMuted}>{`Started by ${nativeUuid(s().id, s())}${s().title ? ` · "${s().title}"` : ""}`}</text>}</Show>
         <Show when={info()}>{(s) => <text fg={theme().textMuted}>{`Created ${stamp(s().time.created)} · last active ${stamp(s().time.updated)}`}</text>}</Show>
         <Show when={c.serviceOutcome()}>{(line) => <text fg={theme().textMuted}>{line()}</text>}</Show>

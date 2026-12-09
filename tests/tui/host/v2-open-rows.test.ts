@@ -10,6 +10,7 @@ import { hostPath, hostTest, solid, SRC } from "./host.ts"
 import * as native from "../../../src/tui/core/session-v2.ts"
 import { agentUuid, cells, headCells, projectName, stamp, unknownPresence } from "../../../src/tui/core/model.ts"
 import { fitRow } from "../../../src/tui/core/session-v2.ts"
+import { placesKey } from "../../../src/tui/core/live-windows.ts"
 const source = (name: string) => readFileSync(join(SRC, name), "utf8")
 const between = (text: string, start: string, end?: string) => {
   const a = text.indexOf(start), b = end ? text.indexOf(end, a + start.length) : text.length
@@ -211,10 +212,10 @@ function body(text: string, opts: { rows?: native.NativeRow[]; load?: string | n
   const rows = opts.rows ?? rowsOf(), api = { keymap: { layer() {} }, client: { server: {} }, data: { on: () => () => {} } }
   const make = compile(text, ["OpenRoute"], { ...solid, h, Fragment: (p: any) => p.children, Show, For, fitRow, stamp: String, LOADING: "Loading...", queueLines: () => [],
     useTerminalDimensions: () => () => ({ width: 160, height: 40 }), usePresence: () => ({ read: () => ({ at: NOW }), failed: () => false }), useService() {},
-    nativeGroups: () => [{ key: "selected", heading: "", rows }], colors: () => ({ text: "T", textMuted: "M" }), baseMode: () => true, onMount() {}, fire() {}, readQueue() {},
+    placesKey: () => "", livePlaces: () => [], clearGo() {}, goChoices: () => [], liveDetails: () => [], revOf: () => null, rootOf: () => null, nativeGroups: () => [{ key: "selected", heading: "", rows }], colors: () => ({ text: "T", textMuted: "M" }), baseMode: () => true, onMount() {}, fire() {}, readQueue() {},
     runPrimary() {}, showSessionActions() {}, serverItems: () => [], stopDetails: () => [], goBack() {}, claimRight: () => () => {}, onRightClick: () => () => {}, clicked: () => () => {},
     Lines: () => null, SessionLine: () => null, useAgentColours: () => () => null, sessionCount: native.sessionCount, useLoad: () => () => opts.load ?? null, nativeScroll: () => undefined, Page: (p: any) => p })
-  let page: any; solid.createRoot((dispose: () => void) => { page = make.OpenRoute({ c: { api, openSelected: null, openTop: 0, flights: {}, runner() {} }, params: {} }); dispose() })
+  let page: any; solid.createRoot((dispose: () => void) => { page = make.OpenRoute({ c: { liveSample: () => null, goResult: () => null, setGoResult() {}, home: () => null, api, openSelected: null, openTop: 0, flights: {}, runner() {} }, params: {} }); dispose() })
   // Every element in document order, with the box it sits in.
   const out: { node: any; parent: any }[] = []
   const walk = (n: any, parent: any) => { if (Array.isArray(n)) return n.forEach((x) => walk(x, parent)); if (!n || typeof n !== "object") return; out.push({ node: n, parent }); walk(n.props?.children, n) }
@@ -241,4 +242,50 @@ hostTest("count and load wiring: one line above the list, the count first in tex
   killed(check, routeCode, "<Show when={sessionCount(rows())}>{(count)", "<Show when={false}>{(count)")
   killed(check, routeCode, "<Show when={load()}>{(line)", "<Show when={false}>{(line)")
   killed(check, routeCode, "<Show when={sessionCount(rows()) || load()}>", "<Show when={sessionCount(rows())}>")
+})
+/** CP-int-022: the Open sessions page owns Go to its window's result line while mounted, and other windows' places follow the latest list only when their words can change. */
+function liveRoute(text: string, line?: any) {
+  const [sample, setSample] = solid.createSignal(null as any), [rev, setRev] = solid.createSignal(1)
+  let groups = 0, live: any
+  const c: any = { api: { keymap: { layer() {} }, client: { server: {} }, data: { on: () => () => {} } }, openSelected: null, openTop: 0, flights: { run: async () => undefined }, runner() {}, rootKey: () => 0,
+    liveSample: sample, home: () => ({ rev: rev() }), line, goResult: () => c.line ? { ...c.line, mount: c.line.mount ?? c.goMount } : null, setGoResult: (l: any) => { c.line = l } }
+  const make = compile(text, ["OpenRoute"], { ...solid, h, Fragment: (p: any) => p.children, Show, For, fitRow, stamp: String, LOADING: "Loading...", queueLines: () => [],
+    useTerminalDimensions: () => () => ({ width: 160, height: 40 }), usePresence: () => ({ read: () => ({ at: NOW }), failed: () => false }), useService() {},
+    nativeGroups: (sources: any[]) => { groups++; live = sources[0].live; return [{ key: "selected", heading: "", rows: [] }] }, colors: () => ({ text: "T", textMuted: "M", warning: "W", primary: "P" }),
+    baseMode: () => true, onMount() {}, fire() {}, readQueue() {}, runPrimary() {}, showSessionActions() {}, serverItems: () => [], stopDetails: () => [], goBack() {},
+    claimRight: () => () => {}, onRightClick: () => () => {}, clicked: (_api: any, f: any) => f, Lines: () => null, SessionLine: () => null, useAgentColours: () => () => null,
+    sessionCount: () => null, useLoad: () => () => null, nativeScroll: () => undefined, Page: (p: any) => p, placesKey, clearGo() {}, liveDetails: () => [], revOf: (x: any) => x?.rev ?? null, rootOf: () => null,
+    livePlaces: (clients: any[], root: string) => clients.filter((x) => x.tabs.includes(root)).map((x) => `${x.label} window`),
+    goChoices: (_c: any, l: any) => [{ id: "open", title: "Open in new tab", run() { c.chose = l.sessionID } }, { id: "dismiss", title: "Dismiss", run() {} }] })
+  let page: any, dispose!: () => void
+  solid.createRoot((d: () => void) => { dispose = d; page = make.OpenRoute({ c, params: {} }) })
+  const nodes: any[] = [], walk = (n: any) => { if (Array.isArray(n)) return n.forEach(walk); if (typeof n === "function") return walk(n()); if (!n || typeof n !== "object") return; nodes.push(n); walk(n.props?.children) }
+  walk(page.children)
+  return { c, nodes, dispose, setSample, setRev, groups: () => groups, live: (root: string) => live(root) }
+}
+hostTest("Open sessions owns its Go to its window result line while mounted: drawn, named, with its choices, for this page and binding; a rebind or leaving removes it; other windows' places follow the latest list but not a focus change; five mutations killed", () => {
+  const LINE = { rev: 1, sessionID: "ses_s", text: "ses_s: Sent to the demo window, no answer yet" }
+  const check = (text: string) => {
+    const r = liveRoute(text, { ...LINE }), mount = r.c.goMount; expect(mount).toBeTruthy()
+    const words = r.nodes.filter((n) => n.type === "text").map((n) => n.props.children)
+    expect(words).toContain(LINE.text); expect(words).toContain("Open in new tab"); expect(words).toContain("Dismiss")
+    r.nodes.find((n) => n.type === "text" && n.props.children === "Open in new tab").props.onMouseUp(); expect(r.c.chose).toBe("ses_s")
+    // Other windows' places: none while no list is shown; the latest list's words once one is; a focus change lays nothing out again.
+    expect(r.live("ses_s")).toEqual([]); const before = r.groups()
+    r.setSample({ epoch: 0, self: "s", at: 1, clients: [{ client: "prs_a", label: "demo", tabs: ["ses_s"], viewer: false }] })
+    expect(r.groups()).toBe(before + 1); expect(r.live("ses_s")).toEqual(["demo window"])
+    r.setSample({ epoch: 0, self: "s", at: 2, clients: [{ client: "prs_a", label: "demo", tabs: ["ses_s"], viewer: false, focusedAt: 9 }] }); expect(r.groups()).toBe(before + 1)
+    r.setRev(2); expect(r.c.line).toBeNull() // a new binding removes the line
+    r.c.line = { ...LINE, rev: 2 }; r.dispose(); expect(r.c.goMount).toBeNull(); expect(r.c.line).toBeNull() // leaving the page removes it
+    // A line of another binding, or of another page, is not drawn here.
+    for (const other of [{ ...LINE, rev: 2 }, { ...LINE, mount: {} }]) {
+      const o = liveRoute(text, other); expect(o.nodes.filter((n) => n.type === "text").map((n) => n.props.children)).not.toContain(LINE.text); o.dispose()
+    }
+  }
+  check(routeCode)
+  killed(check, routeCode, "c.goMount = mount\n", "\n")
+  killed(check, routeCode, "onCleanup(() => { if (c.goMount === mount) { c.goMount = null; c.setGoResult(null) } })", "")
+  killed(check, routeCode, "createEffect(on(() => revOf(c.home()), () => c.setGoResult(null), { defer: true }))", "")
+  killed(check, routeCode, "return l && l.mount === mount && l.rev === revOf(c.home()) ? l : null", "return l")
+  killed(check, routeCode, "liveKey(); const sample = untrack(c.liveSample)", "const sample = c.liveSample()")
 })

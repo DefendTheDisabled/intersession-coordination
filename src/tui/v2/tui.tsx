@@ -60,6 +60,8 @@ export default Plugin.define({
       onCleanup(() => { void Promise.resolve(clipboard.dispose()).catch(() => {}) })
       // Bind once now, and again whenever the stream reconnects: a restarted or replaced service is a new binding.
       const life = new AbortController()
+      // Other live windows' list belongs to one connection: a new one withdraws it, before anything else reads the strips.
+      onCleanup(api.data.on("server.connected", () => c.live.connected()))
       fire(() => rebind(c, life.signal))
       onCleanup(api.data.on("server.connected", () => fire(() => rebind(c, life.signal))))
       onCleanup(() => life.abort())

@@ -975,6 +975,49 @@ In Open sessions, each top-level session's agent and model are bold, in the colo
 that agent in its conversation, taken from acf-opencode's own resolver; subagent rows are grey. An
 acf-opencode without that resolver leaves the identities plain bold.
 
+### Other windows
+
+With an acf-opencode that offers client presence (its plugin interface's
+`data.experimental.presence`, version 1), the console also reads the service's list of connected
+windows while Open sessions or a session's Details page is shown: once when the page opens, then
+every 5 seconds, and again when the window reconnects. It counts terminal windows other than its
+own. Each session such a window shows or holds in its tabs becomes a row, and the row names that
+window as one of its places: "‹folder› window", "‹folder› watch window" for an agent's watch
+viewer, or "‹folder› windows (2)" for two windows of one folder; windows of different folders with
+the same name are named by their whole folder. These places come after "this window" and before the
+saved layouts' places, which stay. A subagent another window shows is not a row of its own.
+
+The list belongs to the window's connection and to the window's own client ID. The console sends one
+list request at a time. It shows no other windows until a new list arrives when a request is still
+unanswered at the next tick, when one fails, when an answer arrives after acf-opencode says the
+window's presence is not available or the window's own ID has changed, and when Open sessions or
+Details opens again more than a tick after the last list. Rows only other windows gave go at once
+then, before the sessions are read again; a row this window, a saved layout or a running session
+also gives stays. The rows are read again only when the set of sessions other windows hold changes,
+not when focus moves. Without client presence the console starts no timer for it.
+
+**Go to its window**, in a row's Session Actions on the Open sessions page, is offered while another
+terminal window of the service shows the session or holds it in its tabs and can take the request,
+and Bring sessions forward is on in this window. It names one window: the first in acf-opencode's own
+order (ordinary windows before watch viewers; the session on screen, then its top-level session on
+screen, then its tabs; then the latest focus and the latest connection). When chosen, the console
+checks that same window again in the latest list, never another, and sends one request through
+acf-opencode, with no retry. "Sent to the ‹folder› window" means acf-opencode passed the request
+on, not that the window switched: it may switch, offer its own Switch, ring or raise itself, as its
+own settings say. Nothing opens here by itself. When no answer comes within 1.5 seconds, the
+request may still reach the window later; that, or the window having closed, not taking the request
+or not being on this PC, puts a line at the top of the page that names the session, says so, and
+offers to open it here, open it in a new window, or dismiss it. When acf-opencode says the session
+no longer exists, a toast says so instead.
+Only the latest choice's answer uses that line, and only while the page that sent it is open under
+the same binding; any other answer is a toast. Choosing the same session again while its request is
+out says "Already in progress".
+
+A session's Details page lists each other window that holds it, why Go to its window is not
+offered when one does, and the last Go to its window attempt without confirmed delivery. Without client presence,
+or while it is unavailable, the console reads nothing, adds no row or place, and offers no Go to its
+window: Open sessions is as before.
+
 ### User Tasks
 
 The sidebar's ISC section has a row with the links All jobs and Open sessions. Below it, on a row
@@ -1031,6 +1074,9 @@ loading can still fail. Once loaded, each part of the console has its own requir
   item's dependency, not the console's: without it, open the session from acf-opencode's own
   session list in an existing window. On Linux there is no such item, and Details can show the
   launcher's command instead ([Settings](#settings)).
+- **Other windows and Go to its window** need acf-opencode's client presence
+  (`data.experimental.presence`, version 1), and Go to its window needs Bring sessions forward on
+  in both windows ([Other windows](#other-windows)).
 - **Stop server on Linux** needs acf-opencode's event-stream count, the stream IDs and the window's
   own stream ID ([Stop server on Linux](#stop-server-on-linux)).
 - **The User Tasks link** needs acf-opencode's `session.user_tasks` command, reachable and enabled
@@ -1141,7 +1187,17 @@ that is not an object leaves every console setting unread.
 `launcher` is an argument list, not a command line: it must start with its program, and `{folder}`
 and `{session}` each appear once, each as a whole argument. They are replaced by the folder
 acf-opencode records for the session, the one it works in, and by its session ID. On Windows, Open
-in new window asks Windows Terminal to open a new window with one tab running that list. Windows
+in new window asks Windows Terminal to open a new window with one tab running that list.
+
+The list may also hold `{window}` once, as a whole argument and never first. The console then
+names each window it opens: a fresh name, `oc-YYYYMMDD-HHMMSS-` and 16 lowercase hexadecimal digits
+of random bits, given to Windows Terminal (`-w <name>`) and in place of `{window}`, never stored or
+reused. acf-opencode's daily launcher takes it as `-WindowName`, and its window can then raise itself
+when Bring sessions forward asks it to. Without `{window}` the new window is unnamed (`-w new`), as
+before. Add `{window}` last: once the home's acf-opencode raises a named window only for a request
+it has just accepted and takes only names of this form, and once the home's launcher takes the
+argument, which a launcher that does not know it refuses. A console older than this one passes
+`{window}` on as literal text, which acf-opencode's launcher drops. On Linux a list holding `{window}` gives no command in Details. Windows
 Terminal turns the list into one command line for that tab, and some characters change meaning
 there or in `cmd.exe`, after the console's checks, so the console checks each argument:
 
