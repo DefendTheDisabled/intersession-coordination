@@ -180,3 +180,113 @@ test("queue-only notices honor disabled-notice configuration", async () => {
   await fixture(BASE + claim(4)); await writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ root, archive: { enabled: false }, notice: { enabled: false } }));
   const disabled = await new V2Host().activate(); await disabled.context(); expect(disabled.calls).toHaveLength(0); expect(await disabled.prompt()).toEqual([]);
 });
+
+const queueJob = (n: number) => `host-queue-${n}`;
+const family = (text: string, n = 1) => fixture(text, "global", queueJob(n));
+const queueLog = (n = 1) => join(root, "global", queueJob(n), "events.jsonl");
+const purpose = "Must not appear in an outsider's history — café; running";
+const quiet = (seq: number, by = A, minutes = 0, category = "timing") =>
+  event(seq, "claim", { by, class: category, eta: 5, note: purpose }, minutes);
+
+test("N1/N2/N7/N10: not the next claim; then nonmember quiet only, own turn only, and unchanged log", async () => {
+  const before = BASE + claim(4) + event(5, "start", { claim: 4 }) + quiet(6, B, 1, "disk");
+  await family(before);
+  expect(await scan("ses_observer")).toEqual([]);
+  const raw = before + event(7, "release", { claim: 4 }, 2);
+  await appendFile(queueLog(), event(7, "release", { claim: 4 }, 2));
+  const jobs = await scan("ses_observer");
+  expect(noticeSet(jobs)).toEqual(new Set(["global/host-queue-1#quiet:6"]));
+  expect(unreadSet(jobs).size).toBe(0);
+  expect(renderNotice(jobs, DEFAULT_VALUES.notice)).toBe([
+    "<isc:notice>", "ISC · 1 job with updates", "", "global/host-queue-1 · 0 unread · open",
+    `  quiet window: disk claim host-queue-1#6 (B@demo) has had the queue turn since ${time(2)}, estimate 5m. Work that could disturb it can spoil its result until the claim is released; this line is a snapshot; check the queue before a launch.`,
+    "</isc:notice>",
+  ].join("\n"));
+  const own = await scan("ses_b"); expect(noticeSet(own)).toEqual(new Set(["global/host-queue-1#turn:6"]));
+  expect(own[0]!.queueLine?.text).toBe(turn(6, 12, "global/host-queue-1"));
+  const state = replay(raw);
+  expect(state.bySession.has("ses_observer")).toBe(false); expect(state.closed).toBe(false);
+  for (const member of state.participants) expect(unreadFor(state, member)).toEqual([]);
+  expect(await readFile(queueLog(), "utf8")).toBe(raw);
+});
+
+test("N3/N6: missed window, uncovered context write, prompt admission, covered subset and compaction", async () => {
+  const msg = (seq: number) => event(seq, "message", { group: "main", tag: "NOTE", body: `message ${seq}` });
+  await family(BASE + msg(4));
+  const host = await new V2Host().activate();
+  await host.context("ses_b");
+  const original = host.calls[0]!;
+  expect(original.metadata.stored_notice.key).toBe(noticeKey(new Set(["global/host-queue-1#4"])));
+  expect(original.text).not.toContain("quiet window:");
+  await appendFile(queueLog(), quiet(5) + event(6, "release", { claim: 5 }, 1)); // neither hook sampled this window
+  await host.context("ses_b"); expect(host.calls).toHaveLength(1);
+  expect((await host.prompt("ses_b"))[0]?.text).not.toContain("quiet window:");
+  await appendFile(queueLog(), quiet(7, A, 2));
+  await host.context("ses_b"); await host.context("ses_b");
+  expect(host.calls).toHaveLength(2); expect(host.calls[1]!.text).toContain("quiet window:");
+  const first = await host.prompt("ses_observer"); // first eligibility, no stored key
+  expect(first).toHaveLength(1); expect(first[0]!.text).toContain("quiet window:");
+  expect(first[0]!.stored_notice.key).toBe(noticeKey(new Set(["global/host-queue-1#quiet:7"])));
+  expect(host.calls).toHaveLength(2); // preparation alone neither writes nor wakes
+  await appendFile(queueLog(), msg(8)); await host.context("ses_b");
+  expect(host.calls).toHaveLength(3); expect(host.calls[2]!.text).toContain("quiet window:");
+  expect(host.calls[2]!.text).toContain("message 8");
+  expect(host.calls[2]!.metadata.stored_notice.key).not.toBe(host.calls[1]!.metadata.stored_notice.key);
+  const reload = await new V2Host(host.records).activate(); await reload.context("ses_b");
+  expect(reload.calls[0]!.metadata.stored_notice.key).toBe(host.calls[2]!.metadata.stored_notice.key);
+  expect(reload.records).toHaveLength(3);
+  host.rows = [{ id: "msg_fixture_boundary", type: "compaction" }]; await host.hooks.get("compaction")!({ sessionID: "ses_b" });
+  await host.context("ses_b"); await host.context("ses_b");
+  expect(host.calls).toHaveLength(4); expect(host.calls[3]!.text).toContain("quiet window:");
+  expect(host.calls[3]!.metadata.stored_notice.key).toBe(noticeKey(new Set(["global/host-queue-1#4", "global/host-queue-1#8", "global/host-queue-1#quiet:7"]), "msg_fixture_boundary"));
+  await appendFile(queueLog(), event(9, "release", { claim: 7 }, 3));
+  await host.context("ses_b"); expect(host.calls).toHaveLength(4); // strict covered subset; no end line
+  expect((await host.prompt("ses_b"))[0]!.text).not.toContain("quiet window:");
+});
+
+test("N4: a successor repeats the sequence, not the notice identity", async () => {
+  await family(BASE + quiet(4));
+  const first = noticeSet(await scan("ses_observer"));
+  expect(first).toEqual(new Set(["global/host-queue-1#quiet:4"]));
+  await appendFile(queueLog(), event(5, "release", { claim: 4 }) + event(6, "job_close"));
+  await family(BASE + quiet(4), 2);
+  const successor = noticeSet(await scan("ses_observer"));
+  expect(successor).toEqual(new Set(["global/host-queue-2#quiet:4"]));
+  expect(noticeKey(successor)).not.toBe(noticeKey(first));
+});
+
+test("N5: personal lapse is first, one quiet line second, neither makes no section", async () => {
+  await family(BASE + claim(4, B, 0) + event(5, "release", { claim: 4, reason: LAPSE_REASON }, 10) + quiet(6, A, 11));
+  const out = renderNotice(await scan("ses_b"), DEFAULT_VALUES.notice).split("\n");
+  expect(out.slice(3, 5)).toEqual(["global/host-queue-1 · 0 unread · open", `  ${lapsed(4, 10)}`]);
+  expect(out[5]).toStartWith("  quiet window: timing claim host-queue-1#6");
+  expect(out.slice(6)).toEqual(["</isc:notice>"]);
+  expect(noticeSet(await scan("ses_b"))).toEqual(new Set(["global/host-queue-1#lapsed:4", "global/host-queue-1#quiet:6"]));
+  await family(BASE); expect(await scan("ses_b")).toEqual([]);
+});
+
+test("N8: same active window, enabled and disabled native hooks", async () => {
+  await family(BASE + quiet(4));
+  const enabled = await new V2Host().activate(); await enabled.context("ses_observer");
+  expect(enabled.calls[0]?.text).toContain("quiet window:");
+  await writeFile(join(xdg, "opencode", "isc.jsonc"), JSON.stringify({ root, archive: { enabled: false }, notice: { enabled: false } }));
+  const disabled = await new V2Host().activate(); await disabled.context("ses_observer");
+  expect(disabled.calls).toEqual([]); expect(await disabled.prompt("ses_observer")).toEqual([]);
+});
+
+test("N9: one valid open numbered job or none; ambiguity never suppresses personal lines", async () => {
+  const old = BASE + claim(4, B) + event(5, "start", { by: B, claim: 4 })
+    + event(6, "release", { claim: 4, reason: "fixture release" }) + event(7, "job_close");
+  await family(old);
+  await fixture(BASE + quiet(4), "global", "test-queue");
+  await fixture(BASE + quiet(4), "demo", "host-queue-8");
+  await fixture(BASE + quiet(4), "global", "host-queue-9007199254740992");
+  expect(await scan("ses_observer")).toEqual([]);
+  const ordinary = noticeSet(await scan("ses_b"));
+  expect(ordinary).toEqual(new Set(["global/host-queue-1#released:4"]));
+  await family(BASE + quiet(4), 2); await mkdir(join(root, "global", queueJob(4)));
+  expect(noticeSet(await scan("ses_b"))).toEqual(new Set([...ordinary, "global/host-queue-2#quiet:4"]));
+  await family(BASE + quiet(4), 3);
+  expect(await scan("ses_observer")).toEqual([]);
+  expect(noticeSet(await scan("ses_b"))).toEqual(ordinary);
+});

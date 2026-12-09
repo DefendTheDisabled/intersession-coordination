@@ -16,7 +16,10 @@ export function unreadSet(jobs: JobUnread[]): Set<string> {
 /** Coverage/key identities, not unread messages. Queue identities cannot collide with numeric message sequences. */
 export function noticeSet(jobs: JobUnread[]): Set<string> {
   const set = unreadSet(jobs);
-  for (const j of jobs) if (j.queueLine) set.add(`${j.canonical}#${j.queueLine.kind}:${j.queueLine.claim}`);
+  for (const j of jobs) {
+    if (j.queueLine) set.add(`${j.canonical}#${j.queueLine.kind}:${j.queueLine.claim}`);
+    if (j.quietLine) set.add(`${j.canonical}#quiet:${j.quietLine.claim}`);
+  }
   return set;
 }
 

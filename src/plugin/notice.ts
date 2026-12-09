@@ -11,7 +11,7 @@ import { join } from "node:path";
 import type { NoticeConfig } from "../core/config.js";
 import { agentOf, cpLength, cpSlice, hostExitReason, isIdleRelease, type IscEvent, sessionOf, tsToInstant } from "../core/model.js";
 import { enumerateJobDirs } from "../core/paths.js";
-import { LAPSE_MS, LAPSE_REASON } from "../core/queue.js";
+import { LAPSE_MS, LAPSE_REASON, QUEUE_ID, quietWindow } from "../core/queue.js";
 import { isTerminal, type JobState, ownClaim, unreadFor } from "../core/replay.js";
 import { checkNoticeJob, type NoticePrefix, sameEventVersion } from "./notice-log.js";
 
@@ -22,15 +22,17 @@ export interface JobUnread {
   lastActivity: string;
   sessionID?: string;
   queueLine?: { kind: "turn" | "lapsed" | "released"; claim: number; text: string };
+  quietLine?: { claim: number; text: string };
 }
+
+const localTime = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
 
 /** Personal queue information is derived from the cached log, never from a read-time expiry. */
 function queueLineFor(state: JobState, sessionID: string, canonical: string, now: number): JobUnread["queueLine"] {
   const c = ownClaim(state, sessionID);
-  const time = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
   if (c) {
     if (c !== state.claims[0] || c.start) return;
-    const deadline = time(tsToInstant(c.becameHolderAt!) + LAPSE_MS);
+    const deadline = localTime(tsToInstant(c.becameHolderAt!) + LAPSE_MS);
     return { kind: "turn", claim: c.record.seq,
       text: `your machine turn has come (claim ${c.record.seq}, ${canonical}): run isc wait --job ${canonical} --timeout 1 by ${deadline} or it passes to the next claim` };
   }
@@ -41,11 +43,11 @@ function queueLineFor(state: JobState, sessionID: string, canonical: string, now
     if (release && started && now - tsToInstant(release.ts) < 24 * 60 * 60_000
       && (sessionOf(release.by) !== sessionID || isIdleRelease(release.reason, sessionID)
         || (last.host_pid !== undefined && release.reason === hostExitReason(last.host_pid, true))))
-      return { kind: "released", claim: last.seq, text: `your started machine claim ${last.seq} (${canonical}) was released at ${time(tsToInstant(release.ts))} by ${agentOf(release.by)}: ${capSummary(normalizeLine(release.reason ?? "released"), 60)}; stop heavy work and hold again if you still need the machine` };
+      return { kind: "released", claim: last.seq, text: `your started machine claim ${last.seq} (${canonical}) was released at ${localTime(tsToInstant(release.ts))} by ${agentOf(release.by)}: ${capSummary(normalizeLine(release.reason ?? "released"), 60)}; stop heavy work and hold again if you still need the machine` };
   }
   const released = last && state.events.findLast((e) => e.kind === "release" && e.claim === last.seq && e.reason === LAPSE_REASON);
   if (released && now - tsToInstant(released.ts) < 60 * 60_000) return { kind: "lapsed", claim: last!.seq,
-    text: `your machine claim ${last!.seq} lapsed at ${time(tsToInstant(released.ts))}; hold again if you still need the machine` };
+    text: `your machine claim ${last!.seq} lapsed at ${localTime(tsToInstant(released.ts))}; hold again if you still need the machine` };
 }
 
 interface CacheEntry {
@@ -98,6 +100,8 @@ export async function scanRoot(root: string, sessionID: string, log: (m: string)
   const seen = new Set<string>();
   const results: JobUnread[] = [];
   let newestOwnQueue = 0;
+  // undefined: none seen; null: ambiguous. Only this scan's valid open directories qualify.
+  let candidate: { id: string; state: JobState } | null | undefined;
 
   for (const ref of refs) {
     seen.add(ref.dir);
@@ -129,9 +133,11 @@ export async function scanRoot(root: string, sessionID: string, log: (m: string)
     }
 
     if (!entry.live || !entry.state) continue;
+    const ordinal = ref.project === "global" ? Number(QUEUE_ID.exec(ref.id)?.[1] ?? 0) : 0;
+    if (ordinal && Number.isSafeInteger(ordinal) && !entry.state.closed)
+      candidate = candidate === undefined ? { id: ref.id, state: entry.state } : null;
     const p = entry.state.bySession.get(sessionID);
     if (!p) continue;
-    const ordinal = ref.project === "global" ? Number(/^host-queue-([1-9][0-9]*)$/.exec(ref.id)?.[1] ?? 0) : 0;
     if (ordinal && entry.state.events.some((e) => e.kind === "claim" && sessionOf(e.by) === sessionID)) newestOwnQueue = Math.max(newestOwnQueue, ordinal);
 
     if (!p.active) continue;
@@ -156,7 +162,19 @@ export async function scanRoot(root: string, sessionID: string, log: (m: string)
   for (const key of [...published.keys()]) if (!seen.has(key)) published.delete(key);
   for (const j of results) if (j.queueLine?.kind === "released" && /^global\/host-queue-/.test(j.canonical)
     && Number(j.canonical.split("-").at(-1)) < newestOwnQueue) delete j.queueLine;
-  return results.filter((j) => j.unread.length || j.queueLine);
+  if (candidate) {
+    const { id, state } = candidate, holder = quietWindow(state, sessionID);
+    if (holder) {
+      const { seq, class: category, by, eta } = holder.record;
+      const canonical = `global/${id}`, since = localTime(tsToInstant(holder.becameHolderAt!));
+      const quietLine = { claim: seq,
+        text: `quiet window: ${category} claim ${id}#${seq} (${by.slice(0, by.indexOf(":"))}) has had the queue turn since ${since}, estimate ${eta}m. Work that could disturb it can spoil its result until the claim is released; this line is a snapshot; check the queue before a launch.` };
+      const existing = results.find((j) => j.canonical === canonical);
+      if (existing) existing.quietLine = quietLine;
+      else results.push({ canonical, sessionID, unread: [], closed: false, lastActivity: state.lastActivityTs ?? "", quietLine });
+    }
+  }
+  return results.filter((j) => j.unread.length || j.queueLine || j.quietLine);
 }
 
 /**
@@ -200,7 +218,7 @@ export function renderNotice(jobs: JobUnread[], cfg: NoticeConfig): string {
     return d !== 0 ? d : a.canonical.localeCompare(b.canonical);
   });
 
-  const lines = ["<isc:notice>", `ISC · ${ordered.length} job${ordered.length === 1 ? "" : "s"} with ${ordered.some((j) => j.queueLine) ? "updates" : "unread"}`];
+  const lines = ["<isc:notice>", `ISC · ${ordered.length} job${ordered.length === 1 ? "" : "s"} with ${ordered.some((j) => j.queueLine || j.quietLine) ? "updates" : "unread"}`];
   for (const j of ordered) {
     const addressed = (m: IscEvent) => m.to?.some((v) => sessionOf(v) === j.sessionID) ?? false;
     const mine = j.unread.filter(addressed), others = j.unread.filter((m) => !addressed(m));
@@ -209,6 +227,7 @@ export function renderNotice(jobs: JobUnread[], cfg: NoticeConfig): string {
     lines.push("");
     lines.push(`${j.canonical} · ${j.unread.length} unread · ${j.closed ? "closed" : "open"}${mine.length ? ` · ${mine.length} to you` : ""}`);
     if (j.queueLine) lines.push(`  ${j.queueLine.text}`);
+    if (j.quietLine) lines.push(`  ${j.quietLine.text}`);
     const omitted = j.unread.length - shown.length;
     for (const m of shown) {
       const tag = normalizeLine(m.tag ?? "") || "—";
