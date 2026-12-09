@@ -620,7 +620,7 @@ Obtain an ISC release, then install its development/test dependencies if you wan
 checks. The release whose release notes name your acf-opencode release under **Tested with** is
 the tested pairing, and the one to choose when there is one. Other pairings may work if the
 acf-opencode release provides what [Requirements and compatibility](#requirements-and-compatibility)
-lists; they are not qualified. Replace `<tag>` with the release's tag, such as `v1.3.0`:
+lists; they are not qualified. Replace `<tag>` with the release's tag, such as `v1.4.0`:
 
 ```sh
 git clone https://github.com/DefendTheDisabled/intersession-coordination
