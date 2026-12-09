@@ -48,7 +48,10 @@ test("sessions scanning a cold cache together read each job once and all see the
   const counter = countOpens();
   try {
     const results = await Promise.all(readers.map((r) => scanRoot(root, r, () => {}, Date.parse(ts))));
-    for (const jobs of results) expect(jobs.map((j) => [j.canonical, j.unread.length])).toEqual([["sample/a", 1], ["sample/b", 1], ["sample/c", 1]]);
+    // scanRoot returns jobs in directory-listing order: alphabetical on NTFS, hash order on ext4. Notices sort them
+    // later (src/plugin/notice.ts), so compare the jobs in a fixed order.
+    const byJob = (x: [string, number], y: [string, number]) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0);
+    for (const jobs of results) expect(jobs.map((j): [string, number] => [j.canonical, j.unread.length]).sort(byJob)).toEqual([["sample/a", 1], ["sample/b", 1], ["sample/c", 1]]);
     expect([...counter.opens.values()]).toEqual([1, 1, 1]);
   } finally { counter.restore(); }
 });
