@@ -10,6 +10,7 @@ import { replay } from "../../src/core/replay.js";
 const cli = join(import.meta.dir, "../../src/cli/isc.ts");
 const A = "A@demo:ses_a", B = "B@demo:ses_ab", C = "C@demo:ses_c";
 const windows = process.platform === "win32";
+const ordinaryUnix = !windows && process.getuid?.() !== 0;
 let lab: string, root: string, job: string, at: string;
 const logs = new Map<string, string>();
 const log = (dir = job) => join(dir, "events.jsonl");
@@ -191,37 +192,53 @@ test("G7: follows valid numbered links; dangling links never establish clear", a
   refusal(await invoke(["queue", "--gate", "--json"], { ISC_ROOT: brokenRoot }), 1, "INTERNAL", /^reading ISC root .* failed: .*ENOENT/);
 });
 
-test("G7: a listing error is not an absent root or family", async () => {
+test("G7: root listing is optional; family and archive listings are required", async () => {
   const family = join(root, "global"), archive = join(family, "_archive");
   await mkdir(archive, { recursive: true });
   const preload = [`--preload=${join(import.meta.dir, "../helpers/queue-list-denied.ts")}`];
-  const read = (denied: string, closed?: string) => gate([], {
-    ISC_TEST_LIST_DENIED: denied, ISC_TEST_DIR_CLOSED: closed,
-  }, root, preload);
+  const read = (denied: string) => gate([], { ISC_TEST_LIST_DENIED: denied }, root, preload);
   clear(await read(join(lab, "other")), null);
-  const closed = join(lab, "closed-root");
-  refusal(await read(root, closed), 1, "INTERNAL", /^reading ISC root .* failed: .*EACCES/);
-  expect(await readFile(closed, "utf8").catch(() => null)).toBe("closed");
+  // The root's own listing is unavailable, but that need not hide either fixed-name folder.
+  clear(await read(root), null);
   for (const dir of [family, archive]) {
     refusal(await read(dir), 1, "INTERNAL", /^the machine queue's folder .* could not be listed \(EACCES/, { dir });
   }
   clear(await read(join(lab, "other")), null);
 });
 
-test.skipIf(windows || process.getuid?.() === 0)("G7: a searchable but unreadable root cannot return clear", async () => {
-  const family = join(root, "global");
-  await mkdir(family, { recursive: true });
-  await chmod(root, 0o500);
+test.skipIf(!ordinaryUnix)("G7: a search-only root decides by its readable family", async () => {
+  await mkdir(join(root, "global"), { recursive: true });
+  await chmod(root, 0o100);
   try { clear(await gate(), null); }
   finally { await chmod(root, 0o700); }
+  await fixture([claim(4, "timing", B)]);
+  await chmod(root, 0o100);
+  try { locked(await gate([], { ISC_SESSION: "ses_a" }), 4, "timing", false, B); }
+  finally { await chmod(root, 0o700); }
+});
+
+test.skipIf(!ordinaryUnix)("G7: a root without search or a family without listing permission refuses", async () => {
+  const family = join(root, "global");
+  await mkdir(family, { recursive: true });
+  clear(await gate(), null);
+  for (const mode of [0o600, 0o000]) {
+    await chmod(root, mode);
+    try {
+      const denied = await gate();
+      expect(denied.code).toBe(1);
+      expect(denied.stdout).toBe("");
+      expect(JSON.parse(denied.stderr)).toMatchObject({
+        ok: false, error: { code: "INTERNAL", message: expect.stringContaining("EACCES") },
+      });
+    } finally { await chmod(root, 0o700); }
+  }
   await chmod(family, 0o100);
   try { refusal(await gate(), 1, "INTERNAL", /^the machine queue's folder .* could not be listed \(EACCES/, { dir: family }); }
   finally { await chmod(family, 0o700); }
   clear(await gate(), null);
-  // Search permission still allows finding and reading the known empty family. The root itself must be readable.
-  await chmod(root, 0o100);
-  try { refusal(await gate(), 1, "INTERNAL", /^reading ISC root .* failed: .*EACCES/); }
-  finally { await chmod(root, 0o700); }
+});
+
+test.skipIf(!ordinaryUnix)("G7: an inaccessible candidate is not merely incomplete", async () => {
   await fixture();
   const candidate = join(root, "global", "host-queue-2"); await mkdir(candidate);
   clear(await gate());

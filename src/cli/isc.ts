@@ -1134,10 +1134,7 @@ async function cmdQueueGate(p: Parsed, resolver: Resolver, { supplied, envSessio
   const clear = (line: string, job: string | null = null, holder: { claimRef: string; class: ClaimClass; by: string } | null = null) =>
     emit(has(p, "--json") ? JSON.stringify({ command: "queue", gate: "clear", job, holder }) : line);
   try {
-    const directory = await opendir(root);
-    // A directory handle can open without testing permission to list.
-    try { await directory.read(); }
-    finally { await directory.close(); }
+    await (await opendir(root)).close();
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOTDIR") throw fail("VALIDATION", `ISC root is not a directory: ${root}`, { root });
