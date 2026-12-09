@@ -86,7 +86,18 @@ export function stateFolder(env: NodeJS.ProcessEnv, home: () => string = homedir
   return join(base, ".local", "state", "opencode");
 }
 
-/** Without a PID: the source channel's registration in the caller's declared state home (the host's default when unset). */
+/**
+ * The name a source-run acf-opencode service gives its registration. A build of another channel names its own file
+ * (a compiled ACF build `service-acf.json`, for example), and acf-opencode now says which: its shells get the file in
+ * `OPENCODE_SERVICE_FILE`, its server info reports it, and `opencode service path` prints it. ISC uses this name only
+ * where nothing says which file: a caller without a PID, and a console on an acf-opencode too old to report one.
+ */
+export const SOURCE_RUN_REGISTRATION = "service-local.json";
+
+/**
+ * Without a PID: the source channel's registration in the caller's declared state home (the host's default when unset).
+ * This is that route's own rule, not a fallback: a shell with a PID never comes here, whatever its environment holds.
+ */
 export function declaredRegistration(env: NodeJS.ProcessEnv, home: () => string = homedir): string {
-  return join(stateFolder(env, home), "service-local.json");
+  return join(stateFolder(env, home), SOURCE_RUN_REGISTRATION);
 }

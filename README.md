@@ -259,8 +259,8 @@ The command finds the service through its *registration*, a file in which acf-op
 running service's address and process ID. When `ISC_HOST_PID` is nonempty, as ISC's plugin sets it in the
 shells acf-opencode's service starts, ISC uses only the registration `OPENCODE_SERVICE_FILE` names,
 and refuses rather than fall back. When `ISC_HOST_PID` is unset or empty, as in a terminal of your
-own, ISC uses the registration in that terminal's acf-opencode state folder; to reach a launcher
-home's service from a terminal, first set that terminal's `XDG_CONFIG_HOME` and `XDG_STATE_HOME`
+own, ISC uses the registration a source-run service writes, `service-local.json`, in that
+terminal's acf-opencode state folder; to reach a launcher home's service from a terminal, first set that terminal's `XDG_CONFIG_HOME` and `XDG_STATE_HOME`
 to the home's `config` and `state` folders. A job root (`--root` or `ISC_ROOT`) chooses where jobs
 are kept, not which service is reached. ISC never starts a service, and it can reach only that
 service's sessions. See: [Waking](docs/reference.md#waking).
@@ -578,8 +578,9 @@ systems, the acf-opencode and Bun versions and the test counts for each release 
   command-line tool alone can read and change jobs locally without it, but then sessions get no
   notices. ISC's plugin uses acf-opencode's stored notices and its native skill and shell hooks
   (See: [Unread notices](#unread-notices)). When the managed service starts, acf-opencode writes
-  its registration, `service-local.json` in the home's state folder, and sets
-  `OPENCODE_SERVICE_FILE`, that file's path, on every shell the service starts; ISC reads it to
+  its registration in the home's state folder (`service-local.json` for a source run,
+  `service-acf.json` for a compiled ACF build; where your acf-opencode has it, `opencode service path`
+  prints it) and sets `OPENCODE_SERVICE_FILE`, that file's path, on every shell the service starts; ISC reads it to
   reach the service for waking (See: [Waking](docs/reference.md#waking)). Waking, telling a
   machine-queue claimant that its turn has come, and the optional idle release of machine claims
   all need the service. ISC's command-line tool reaches it over the service's local HTTP interface,

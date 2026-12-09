@@ -10,7 +10,7 @@
  * ISC's and Interlink's own checks remain the effect boundary.
  */
 import { join } from "node:path"
-import { bundledClient, candidates, matchRegistration, ownedClientRefusal, readHomeSettings, readRegistration, realFiles, registrationFile, sameRegistration, selectClient, settingsFile, settingsLocation,
+import { bundledClient, candidates, matchRegistration, ownedClientRefusal, readHomeSettings, readRegistration, realFiles, reportedRegistration, sameRegistration, selectClient, settingsFile, settingsLocation,
   unreadSettings, windowEndpoint, type Client, type Files, type HomeSettings, type Registration, type WindowEndpoint } from "../core/binding.ts"
 import type { Runner } from "../core/isc.ts"
 import { launcherOf, type Launcher } from "../core/new-window.ts"
@@ -115,8 +115,11 @@ export async function bindHome(api: ServerInfoApi, signal?: AbortSignal, inputs:
   if ("refused" in endpoint) return endpoint
   const server = await serverProof(api, inputs.ownID, signal)
   if ("refused" in server) return server
+  // The registration file the server reports, from the same answer as its PID; none from an older acf-opencode.
+  const reported = reportedRegistration(server.paths)
+  if (reported !== null && typeof reported === "object") return reported
   const { list, problems } = candidates(env)
-  const registration = matchRegistration(list, server.pid as number, files, endpoint)
+  const registration = matchRegistration(list, server.pid as number, files, endpoint, reported)
   if ("refused" in registration) return { refused: [registration.refused, ...problems].join("; ") }
   const bundled = bundledClient(main, files)
   let viewerOwned: OwnedService | undefined
@@ -136,7 +139,7 @@ export async function bindHome(api: ServerInfoApi, signal?: AbortSignal, inputs:
   const chosen = selectClient(settings, bundled, files)
   let client: Client | null = "missing" in chosen ? null : chosen, clientMissing: string | null = "missing" in chosen ? chosen.missing : null
   if (client && viewerOwned) { const refusal = ownedClientRefusal(client, viewerOwned.driver, files); if (refusal) { client = null; clientMissing = refusal } }
-  return { key: keyOf(registration), endpoint, registration, settings, configHome, client, clientMissing, ...(viewerOwned ? { viewerOwned } : {}), launcher: launcherOf(settings.launcher, registration.base, process.platform) }
+  return { key: keyOf(registration), endpoint, registration, settings, configHome, client, clientMissing, ...(viewerOwned ? { viewerOwned } : {}), launcher: launcherOf(settings.launcher, registration.base, process.platform, registration.file) }
 }
 
 /**
@@ -147,7 +150,7 @@ export async function freshBinding(c: Bindable, signal?: AbortSignal, files: Fil
   const h = c.home()
   if (!h) throw new Error("this window is not bound to its service's home yet")
   if ("refused" in h) throw new Error(h.refused)
-  const file = registrationFile(h.registration.base)
+  const file = h.registration.file
   const server = await serverProof(c.api, c.ownStreamID, signal)
   if ("refused" in server) throw new Error(server.refused)
   const r = readRegistration(file, files)

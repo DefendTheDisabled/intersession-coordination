@@ -776,7 +776,7 @@ test("Linux: each dispatch takes a fresh sample needing this server, count 1 AND
     expect(spanning.a.c.gate.gate).toEqual({ open: false, reason: "the connection changed while checking" })
     expect((await linuxStop(text, { replies: [streams([EVS_B])] })).calls.length).toBe(0) // count 1, but not this window's stream
     expect((await linuxStop(text, { replies: [streams([EVS_A], 124)] })).calls.length).toBe(0) // the same picture from another server
-    expect((await linuxStop(text, { bound: { endpoint: { mode: "default", file: "/home/fixture/test/state/opencode/service-local.json" } } })).calls.length).toBe(0) // a default-mode window
+    expect((await linuxStop(text, { bound: { endpoint: { mode: "default", folder: "/home/fixture/test/state/opencode" } } })).calls.length).toBe(0) // a default-mode window
     // Windows, the same report: its first confirmation's count already named that running session.
     const win = await linuxStop(text, { proc: WINDOWS }); expect(win.calls.length).toBe(2); expect(win.a.menus.length).toBe(1)
     // Windows, the same count of one but a different running session: the count was not of this one, so the report is confirmed.

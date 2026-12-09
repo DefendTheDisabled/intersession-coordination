@@ -75,8 +75,16 @@ export function templateOf(option: unknown): string[] | string {
  * with /c or /k, and that command's path may hold neither a space nor one of `( ) , = ;` (CMD_COMMAND), so such a home uses the launcher's
  * Bun-direct value instead. No option, no new window:
  * there is no default and no copy of this window.
+ *
+ * `registration` is the registration this console is bound to, which its server reported (or, on an acf-opencode too
+ * old to report one, the source-run file found in its state folder). The new window must join that service, so its
+ * name, which follows the build's channel, is taken from there rather than assumed: the launch checks that file again,
+ * and the home's service settings it reads are the file of the same name in `<home>\config\opencode`, as the service
+ * names its settings after its registration. It must be in the bound state home's `opencode` folder. This assumes the
+ * home's launcher starts a build of the running service's channel, as a home's launcher and service do; a launcher of
+ * another channel would look for its own channel's service instead, which no check here sees.
  */
-export function launcherOf(option: unknown, stateHome: string | undefined, platform: string): Launcher | string {
+export function launcherOf(option: unknown, stateHome: string | undefined, platform: string, registration?: string): Launcher | string {
   if (platform !== "win32") return `new windows need Windows Terminal; this is ${platform}`
   const argv = templateOf(option)
   if (typeof argv === "string") return argv
@@ -92,7 +100,10 @@ export function launcherOf(option: unknown, stateHome: string | undefined, platf
     if (c < 0 || command === undefined || placeholder(command)) return "the home's console.launcher setting runs cmd.exe without a command after /c"
     if (CMD_COMMAND.test(command)) return "the home's console.launcher setting runs cmd.exe on a command whose path has a space or one of ( ) , = ;, which cmd /c does not keep whole; use the launcher's Bun-direct value"
   }
-  return { argv, home, registration: win32.join(home, "state", "opencode", "service-local.json"), serviceConfig: win32.join(home, "config", "opencode", "service-local.json"), cmd }
+  // Without one, the source-run name (core/service-location.ts SOURCE_RUN_REGISTRATION; this module imports only node:path).
+  const file = registration ?? win32.join(home, "state", "opencode", "service-local.json")
+  if (!absolute(file) || norm(win32.dirname(file)) !== norm(win32.join(home, "state", "opencode"))) return "this console's registration is not in its home's state folder, so a new window's service cannot be checked"
+  return { argv, home, registration: file, serviceConfig: win32.join(home, "config", "opencode", win32.basename(file)), cmd }
 }
 /** The launcher list's fixed absolute paths (its program, script, home), each of which must exist before a launch. */
 export const launcherPaths = (l: Pick<Launcher, "argv">) => l.argv.filter((a) => !placeholder(a) && absolute(a))

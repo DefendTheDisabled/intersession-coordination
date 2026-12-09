@@ -38,7 +38,7 @@ const write = (path: string, text: string) => { mkdirSync(dirname(path), { recur
 const URL_A = "http://127.0.0.1:28920", URL_B = "http://127.0.0.1:28921"
 const registration = (pid: number, id = "native_a", url = URL_A) => JSON.stringify({ pid, id, password: "private-fixture-secret", url })
 const register = (base: string, pid: number, id = "native_a", url = URL_A) => write(join(base, "opencode", "service-local.json"), registration(pid, id, url))
-const DEFAULT = (base: string) => ({ mode: "default" as const, file: join(base, "opencode", "service-local.json") })
+const DEFAULT = (base: string) => ({ mode: "default" as const, folder: join(base, "opencode") })
 const ATTACH = (url = URL_A) => ({ mode: "attach" as const, url })
 /** Real files, with every read recorded. */
 const spied = () => { const reads: string[] = []; const f: Files = { kind: realFiles.kind, link: realFiles.link, real: realFiles.real, read: (p) => { reads.push(resolve(p)); return realFiles.read(p) } }; return { f, reads } }
@@ -101,7 +101,7 @@ describe("the endpoint this window connects to", () => {
       // A drive-less state home would be another folder for a window started on another drive.
       expect(windowEndpoint(["bun", "i.ts"], { XDG_STATE_HOME: "\\fixture-state" })).toEqual({ refused: fullPathRefusal("XDG_STATE_HOME", "\\fixture-state") })
       expect(candidates({ XDG_STATE_HOME: "\\fixture-state" }, "C:\\u").problems).toEqual([fullPathRefusal("XDG_STATE_HOME", "\\fixture-state")])
-      expect(windowEndpoint(["bun", "i.ts"], { XDG_STATE_HOME: "C:\\fixture-state" })).toEqual({ mode: "default", file: "C:\\fixture-state\\opencode\\service-local.json" })
+      expect(windowEndpoint(["bun", "i.ts"], { XDG_STATE_HOME: "C:\\fixture-state" })).toEqual({ mode: "default", folder: "C:\\fixture-state\\opencode" })
     }
   })
 })

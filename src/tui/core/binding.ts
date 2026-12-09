@@ -10,6 +10,11 @@
  * its own state folder's registration. A registration's URL means what it means in this process's network
  * namespace, as it does for OpenCode itself.
  *
+ * Which file: the server's own report (`experimental.paths.registration`), from the same answer as its PID, since the
+ * file's name depends on the build's channel (`service-local.json` for a source run, `service-acf.json` for a compiled
+ * ACF build). Where the server reports none (an older acf-opencode, or one without an absolute managed registration),
+ * the source-run name is looked for, as before.
+ *
  * Settings: acf-opencode's server info reports the service's own config folder (`experimental.paths.config`), so the
  * window reads ISC's settings there, wherever that folder is, from the server it has proved. An older acf-opencode
  * reports none; then the settings beside the registration's state folder are read (`<home>/config` beside
@@ -24,7 +29,7 @@ import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path"
 import { stripJsonc } from "../../core/config.ts"
 import { absentSync } from "../../core/entry.ts"
-import { FULL_PATH, fullPathRefusal, fullyQualified, loopbackHost } from "../../core/service-location.ts"
+import { FULL_PATH, fullPathRefusal, fullyQualified, loopbackHost, SOURCE_RUN_REGISTRATION } from "../../core/service-location.ts"
 
 /** The reads binding needs, injectable for tests. `real` and `read` answer null when the path is missing or unreadable. */
 export type Files = {
@@ -62,6 +67,8 @@ export const realFiles: Files = {
 const norm = (p: string, platform = process.platform) => { const r = resolve(p); return platform === "win32" ? r.toLowerCase() : r }
 export const samePath = (a: string, b: string, platform = process.platform) => norm(a, platform) === norm(b, platform)
 export const sameReal = (a: string, b: string) => resolve(a) === resolve(b)
+/** Two folders, by real path when both resolve; as spelled (samePath) only when either does not. */
+const sameFolder = (a: string, b: string, files: Files) => { const ra = files.real(a), rb = files.real(b); return ra !== null && rb !== null ? sameReal(ra, rb) : samePath(a, b) }
 const components = (p: string) => resolve(p).split(sep).filter((part, i) => part !== "" || i === 0)
 /** True when real path `p` is real path `dir` or inside it, by whole components: `<dir>/..settings` is inside, `<dir>/../x` is not. */
 export const within = (p: string, dir: string) => {
@@ -142,7 +149,24 @@ export function candidates(env: Readonly<Record<string, string | undefined>>, ho
 }
 
 export type Registration = { file: string; pid: number; nativeID: string; url: string; base: string; home: string; source: CandidateSource }
-export const registrationFile = (base: string) => join(base, "opencode", "service-local.json")
+/** A state base's source-run registration: looked for only when the server reports none (reportedRegistration). */
+export const registrationFile = (base: string) => join(base, "opencode", SOURCE_RUN_REGISTRATION)
+
+/**
+ * The registration file the server reports as its own (`experimental.paths.registration`), null when it reports none,
+ * or why its report is unusable. An acf-opencode that reports one names its build channel's file. An older one reports
+ * none, and so does a newer one with no absolute managed registration: the two cannot be told apart, so the source-run
+ * name is then looked for, as before, and the PID and endpoint checks decide (a file that names neither binds nothing).
+ * A reported file must be a full path in the state folder the same answer reports.
+ */
+export function reportedRegistration(paths: unknown): string | null | { refused: string } {
+  if (!paths || typeof paths !== "object") return null
+  const p = paths as { registration?: unknown; state?: unknown }
+  if (p.registration === undefined || p.registration === null) return null
+  if (typeof p.registration !== "string" || !fullyQualified(p.registration)) return { refused: `this window's server reports a registration that is not ${FULL_PATH}` }
+  if (typeof p.state !== "string" || !samePath(dirname(p.registration), p.state)) return { refused: `this window's server reports a registration, ${p.registration}, outside the state folder it reports` }
+  return p.registration
+}
 
 /**
  * A local service endpoint as its origin (`http://127.0.0.1:28920`), or null. The rule ISC's own service client
@@ -159,9 +183,10 @@ export function loopbackOrigin(value: unknown): string | null {
 
 /**
  * How this window reached its server, from OpenCode's own choice: `--server <url>` (or `--server=<url>`) before any
- * `--`, or else the registration in its own state folder, which a default-mode window connects through.
+ * `--`, or else the registration in its own state folder (`folder`, `<state>/opencode`), which a default-mode window
+ * connects through. Which file there is its build channel's, which the server reports (reportedRegistration).
  */
-export type WindowEndpoint = { mode: "attach"; url: string } | { mode: "default"; file: string }
+export type WindowEndpoint = { mode: "attach"; url: string } | { mode: "default"; folder: string }
 export function windowEndpoint(argv: readonly string[], env: Readonly<Record<string, string | undefined>>, home = homedir()): WindowEndpoint | { refused: string } {
   const end = argv.indexOf("--"), args = end < 0 ? argv : argv.slice(0, end), values: (string | undefined)[] = []
   args.forEach((a, i) => { if (a === "--server") values.push(args[i + 1]); else if (a.startsWith("--server=")) values.push(a.slice("--server=".length)) })
@@ -174,7 +199,7 @@ export function windowEndpoint(argv: readonly string[], env: Readonly<Record<str
   const state = env.XDG_STATE_HOME
   if (state && !fullyQualified(state)) return { refused: fullPathRefusal("XDG_STATE_HOME", state) }
   if (!state && !fullyQualified(home)) return { refused: `the home folder is not ${FULL_PATH}, so its state folder is unknown; set XDG_STATE_HOME` }
-  return { mode: "default", file: registrationFile(state || join(home, ".local", "state")) }
+  return { mode: "default", folder: join(state || join(home, ".local", "state"), "opencode") }
 }
 
 /** A registration's `pid`, `id` and `url`, or why they are unusable. The service password beside them is neither kept nor reported. */
@@ -192,14 +217,22 @@ export function readRegistration(file: string, files: Files): { pid: number; nat
 /**
  * The first candidate whose registration names this window's endpoint and the PID its server reports. An attach-only
  * window takes a registration with its exact URL; a default-mode window takes only the registration it connects
- * through. A PID match at another endpoint is another service, however the numbers coincide.
+ * through. A PID match at another endpoint is another service, however the numbers coincide. With the file the server
+ * reports (`reported`), only a candidate whose `opencode` folder is physically the folder holding it is tried, and the
+ * file is named through that candidate, so its home, source and file agree; without, each candidate's source-run
+ * registration. Folders are compared by real path, exactly: a spelling that folds alike can name another folder in a
+ * Windows folder that tells case apart, and a junction can name the same one.
  */
-export function matchRegistration(list: readonly Candidate[], pid: number, files: Files, endpoint: WindowEndpoint): Registration | { refused: string } {
+export function matchRegistration(list: readonly Candidate[], pid: number, files: Files, endpoint: WindowEndpoint, reported: string | null = null): Registration | { refused: string } {
   if (!Number.isSafeInteger(pid) || pid <= 0) return { refused: "this window's server did not report its PID" }
+  const realFolder = reported === null ? null : files.real(dirname(reported))
+  if (reported !== null && realFolder === null) return { refused: `this window's server registers at ${reported}, whose folder could not be resolved` }
+  const tried = realFolder === null ? list : list.filter((c) => { const r = files.real(join(c.base, "opencode")); return r !== null && sameReal(r, realFolder) })
+  if (!tried.length && reported !== null) return { refused: `this window's server registers at ${reported}, which is in none of this window's state folders` }
   const misses: string[] = []
-  for (const c of list) {
-    const file = registrationFile(c.base)
-    if (endpoint.mode === "default" && !samePath(file, endpoint.file)) { misses.push(`${file} is not the registration this window connects through`); continue }
+  for (const c of tried) {
+    const file = reported === null ? registrationFile(c.base) : join(c.base, "opencode", basename(reported))
+    if (endpoint.mode === "default" && !sameFolder(dirname(file), endpoint.folder, files)) { misses.push(`${file} is not the registration this window connects through`); continue }
     const r = readRegistration(file, files)
     if ("problem" in r) { misses.push(r.problem); continue }
     if (endpoint.mode === "attach" && r.url !== endpoint.url) { misses.push(`${file} names another endpoint`); continue }
