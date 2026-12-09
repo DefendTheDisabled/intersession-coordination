@@ -162,12 +162,13 @@ test("G7: incomplete above completed refuses only with no current; archive names
   await fixture([event(4, "job_close")]);
   clear(await gate(), null);
   expect((await invoke(["--root", root, "queue", "--gate"])).stdout).toBe("no open machine queue\n");
-  const newer = join(root, "global", "host-queue-3"), pending = join(root, "global", "host-queue-4");
+  const newer = join(root, "global", "host-queue-3"), pending = join(root, "global", "host-queue-6");
   await mkdir(newer);
   refusal(await gate(), 3, "NOT_FOUND", "machine queue is being created or is incomplete", { job: newer });
   const archive = join(root, "global", "_archive"); await mkdir(archive);
   await writeFile(join(archive, "host-queue-5.tar.gz"), "reserved name");
   clear(await gate(), null);
+  // #6 is newer than both the valid current #3 and the archive reservation #5.
   await fixture([], newer); await mkdir(pending);
   clear(await gate(), newer);
   await appendFile(log(newer), "torn frame\n"); logs.set(log(newer), logs.get(log(newer))! + "torn frame\n");
