@@ -12,7 +12,7 @@
  */
 import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { archivedMeanwhile, archiveJob, competingRestore, goneWithoutArchive, enumerateArchives, evaluateEligibility, physicalJob, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, withCollision } from "../core/archive.js";
+import { archivedMeanwhile, archiveJob, clearLeftover, competingRestore, destinationOccupied, goneWithoutArchive, enumerateArchives, evaluateEligibility, refusedSinceSelection, leftoverLine, physicalJob, readArchive, refusedKeptLive, removeStaleArchive, restoreFrom, restoreJob, withCollision } from "../core/archive.js";
 import { type ConfigValues, loadConfig } from "../core/config.js";
 import { entryAt, realpathOrAbsent } from "../core/entry.js";
 import { EXIT_CODE, type ExitSymbol, fail, IscError } from "../core/errors.js";
@@ -966,6 +966,14 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
     const live = await checkLiveJob(addr.dir);
     if (!live.ok) {
       if (!(await entryAt(addr.dir))) throw fail("NOT_FOUND", `no live job at ${addr.dir}`, { job: addr.canonical });
+      // An archived job's leftover folder: finish removing it, or say why it is kept.
+      const left = live.unknown ? null : await clearLeftover(addr.dir, !check);
+      if (left?.kind === "removed") {
+        emit(check ? `${addr.canonical}: ineligible - ${addr.dir} is the leftover folder of its archive ${left.archive}; a run removes it`
+          : `removed the leftover folder ${addr.dir} of archived job ${addr.canonical}; its archive is ${left.archive}`);
+        return;
+      }
+      if (left) throw fail("VALIDATION", `${addr.dir} is the leftover folder of the archive ${left.archive}, and it is kept: ${left.why}`, { job: addr.canonical });
       throw fail("VALIDATION", `invalid job directory ${addr.dir}: ${live.reason}`, { job: addr.canonical });
     }
     const verdict = await withCollision(addr.dir, evaluateEligibility(live.state, days));
@@ -981,7 +989,12 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
   const candidates: { canonical: string; dir: string; ts: string }[] = [];
   for (const ref of refs) {
     const live = await checkLiveJob(ref.dir);
-    if (!live.ok) { warn(`isc: skipping ${ref.dir}: ${live.reason}`); continue; }
+    if (!live.ok) {
+      const left = live.unknown ? null : await clearLeftover(ref.dir, !check);
+      if (left && check) emit(`${ref.project}/${ref.id}: ineligible - ${left.kind === "removed" ? `${ref.dir} is the leftover folder of its archive ${left.archive}; a run removes it` : `${ref.dir} is the leftover folder of its archive ${left.archive}, and a run keeps it: ${left.why}`}`);
+      else warn(left ? leftoverLine(`${ref.project}/${ref.id}`, ref.dir, left) : `isc: skipping ${ref.dir}: ${live.reason}`);
+      continue;
+    }
     const verdict = await withCollision(ref.dir, evaluateEligibility(live.state, days));
     if (check) { emit(`${ref.project}/${ref.id}: ${verdict.eligible ? "eligible" : "ineligible"} — ${verdict.reason}`); continue; }
     if (verdict.eligible) candidates.push({ canonical: `${ref.project}/${ref.id}`, dir: ref.dir, ts: live.state.lastActivityTs ?? "" });
@@ -1012,6 +1025,13 @@ async function cmdArchive(p: Parsed, resolver: Resolver, cfg: ConfigValues): Pro
       if (goneWithoutArchive(err)) { warn(`isc: skipping ${c.canonical}: ${(err as Error).message}`); continue; }
       // A job whose tree cannot be preserved as it is stays live; the batch names it and goes on.
       if (refusedKeptLive(err)) { warn(`isc: skipping ${c.canonical}: ${(err as Error).message}`); continue; }
+      // A job selection would now skip (no longer a valid job, as an archived job's leftover is, or its archive already
+      // published by another process): skipped as selection would have skipped it.
+      if (refusedSinceSelection(err)) {
+        const left = destinationOccupied(err) ? null : await clearLeftover(c.dir);
+        warn(left ? leftoverLine(c.canonical, c.dir, left) : `isc: skipping ${c.canonical}: ${(err as Error).message}`);
+        continue;
+      }
       // Earlier successes remain committed and are named on stderr; the buffered
       // stdout is discarded by the nonzero exit path (§6.3.12).
       for (const d of done) warn(`isc: archived ${d}`);

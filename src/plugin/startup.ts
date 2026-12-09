@@ -1,6 +1,7 @@
 /** Shared configuration startup and initialization archive pass. */
+import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import { archivedMeanwhile, archiveJob, goneWithoutArchive, evaluateEligibility, refusedKeptLive, withCollision } from "../core/archive.js";
+import { archivedMeanwhile, archiveJob, clearLeftover, destinationOccupied, goneWithoutArchive, evaluateEligibility, refusedSinceSelection, leftoverLine, refusedKeptLive, withCollision } from "../core/archive.js";
 import { type IscConfig, loadConfig } from "../core/config.js";
 import { entryAt } from "../core/entry.js";
 import { tsToInstant } from "../core/model.js";
@@ -24,20 +25,43 @@ export async function resolveConfig(log: (m: string) => void): Promise<IscConfig
   return cfg;
 }
 
-/** The passes running in this module instance, by root and dormancy; an entry lives only while its pass runs. */
-const running = new Map<string, Promise<void>>();
+/**
+ * The eligibility rule a pass applies (§10). Activations join only a pass that applies the same rule, so after a hot
+ * reload a build with another rule never takes an older build's pass for its own. Change it when the rule changes.
+ */
+export const ARCHIVE_RULE = "terminal-dormant";
 
 /**
- * The automatic pass of one location activation (§10.4). Activations of this module instance that start while a pass of
- * the same root runs wait for that pass instead of running their own; a call after it ends starts a new one. The pass logs
- * to the activation that started it.
+ * The passes running in this service process, by physical root, dormancy and rule; an entry lives only while its pass
+ * runs. The host evaluates a fresh copy of ISC's modules for each location it starts, so a map held by this module would
+ * be one per location: the slot is on the process's global object, and it holds plain promises only, which every copy
+ * can use without sharing a class.
  */
-export function initializationArchivePass(cfg: IscConfig, log: (m: string) => void): Promise<void> {
-  const key = `${resolve(cfg.root)}\n${cfg.archive.minDormantDays}`;
-  const current = running.get(key);
-  if (current) return current;
-  const pass: Promise<void> = archivePass(cfg, log).finally(() => { if (running.get(key) === pass) running.delete(key); });
-  running.set(key, pass);
+const SLOT = Symbol.for("intersession-coordination.archive-passes.v1");
+const running = (): Map<string, Promise<void>> =>
+  ((globalThis as unknown as Record<symbol, Map<string, Promise<void>> | undefined>)[SLOT] ??= new Map());
+
+/** The key a pass is shared under: the root as the filesystem names it (its spelling when it cannot be resolved). */
+export async function archivePassKey(cfg: IscConfig): Promise<string> {
+  const root = await realpath(cfg.root).catch(() => resolve(cfg.root));
+  return `${root}\n${cfg.archive.minDormantDays}\n${ARCHIVE_RULE}`;
+}
+
+/**
+ * The automatic pass of one location activation (§10.4). An activation in this service process that starts while a pass
+ * of the same root, dormancy and rule runs waits for that pass instead of running its own, and says so; a call after it
+ * ends starts a new one. The pass logs to the activation that started it.
+ */
+export async function initializationArchivePass(cfg: IscConfig, log: (m: string) => void): Promise<void> {
+  const key = await archivePassKey(cfg);
+  const passes = running();
+  const current = passes.get(key);
+  if (current) {
+    log(`isc: an archive pass of ${key.split("\n")[0]} is already running in this service; waiting for it`);
+    return current;
+  }
+  const pass: Promise<void> = archivePass(cfg, log).finally(() => { if (passes.get(key) === pass) passes.delete(key); });
+  passes.set(key, pass);
   return pass;
 }
 
@@ -56,7 +80,11 @@ export async function archivePass(cfg: IscConfig, log: (m: string) => void): Pro
     const candidates: { canonical: string; dir: string; ts: string }[] = [];
     for (const ref of refs) {
       const live = await checkLiveJob(ref.dir);
-      if (!live.ok) { log(`isc: skipping invalid job directory ${ref.dir}: ${live.reason}`); continue; }
+      if (!live.ok) {
+        const left = live.unknown ? null : await clearLeftover(ref.dir);
+        log(left ? leftoverLine(`${ref.project}/${ref.id}`, ref.dir, left) : `isc: skipping invalid job directory ${ref.dir}: ${live.reason}`);
+        continue;
+      }
       const eligibility = evaluateEligibility(live.state, cfg.archive.minDormantDays);
       const verdict = await withCollision(ref.dir, eligibility);
       if (!verdict.eligible) {
@@ -84,6 +112,13 @@ export async function archivePass(cfg: IscConfig, log: (m: string) => void): Pro
         }
         if (goneWithoutArchive(err)) { log(`isc: skipping ${c.canonical}: ${(err as Error).message}`); continue; }
         if (refusedKeptLive(err)) { log(`isc: skipping ${c.canonical}: ${(err as Error).message}`); continue; }
+        // A job selection would now skip (its folder is no longer a valid job, as an archived job's leftover is, or another
+        // process has already published its archive) is skipped as selection would have skipped it.
+        if (refusedSinceSelection(err)) {
+          const left = destinationOccupied(err) ? null : await clearLeftover(c.dir);
+          log(left ? leftoverLine(c.canonical, c.dir, left) : `isc: skipping ${c.canonical}: ${(err as Error).message}`);
+          continue;
+        }
         log(`isc: archive pass stopped at ${c.dir}: ${(err as Error).message}`);
         return;
       }

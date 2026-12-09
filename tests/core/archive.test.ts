@@ -20,7 +20,7 @@ import { nowTs } from "../../src/core/model.js";
 import { archivePathOf, checkLiveJob } from "../../src/core/paths.js";
 import { replay } from "../../src/core/replay.js";
 import { withJobLock } from "../../src/core/store.js";
-import { initializationArchivePass } from "../../src/plugin/startup.js";
+import { ARCHIVE_RULE, archivePassKey, initializationArchivePass } from "../../src/plugin/startup.js";
 
 const A = "Writer-Primary@proj:ses_a";
 const B = "Writer-Second@proj:ses_b";
@@ -1570,7 +1570,7 @@ describe("one shared pass per root (§10.4)", () => {
   };
   const settledFlag = (p: Promise<unknown>) => { const s = { done: false }; void p.then(() => { s.done = true; }); return s; };
 
-  test("a pass started while another of the same root runs is that pass: each job archived once, the second caller logs nothing and returns when it ends", async () => {
+  test("a pass started while another of the same root runs is that pass: each job archived once, the second caller says it waits and returns when it ends", async () => {
     const root = await newRoot(), a = await makeJob(root, terminalLog(20), "job-a"), b = await makeJob(root, terminalLog(10), "job-b");
     const g = gated(), log1: string[] = [], log2: string[] = [];
     try {
@@ -1590,7 +1590,7 @@ describe("one shared pass per root (§10.4)", () => {
     } finally { g.releaseAll(); g.restore(); }
     expect(g.calls).toEqual([a, b]);
     expect(log1).toEqual([`isc: archived ${archivePathOf(a)}`, `isc: archived ${archivePathOf(b)}`]);
-    expect(log2).toEqual([]);
+    expect(log2).toEqual([`isc: an archive pass of ${await realpath(root)} is already running in this service; waiting for it`]);
     expect(await exists(a)).toBe(false);
     expect(await exists(b)).toBe(false);
   });
@@ -1628,6 +1628,79 @@ describe("one shared pass per root (§10.4)", () => {
     await initializationArchivePass(cfgOf(root), collect(logs2));
     expect(logs2).toEqual([`isc: archived ${archivePathOf(later)}`]);
   });
+
+  // The host evaluates a fresh copy of ISC's modules for each location; the passes are shared through the process.
+  const passSlot = () => (globalThis as unknown as Record<symbol, Map<string, Promise<void>>>)[Symbol.for("intersession-coordination.archive-passes.v1")]!;
+
+  test("a pass another copy of ISC's modules runs under the same key is joined; one under another rule is not", async () => {
+    const root = await newRoot(), job = await makeJob(root, terminalLog(20), "job-a"), cfg = cfgOf(root);
+    const key = await archivePassKey(cfg);
+    expect(key).toBe(`${await realpath(root)}\n1\n${ARCHIVE_RULE}`);
+    let finish!: () => void;
+    const foreign = new Promise<void>((r) => { finish = r; });
+    await initializationArchivePass(cfgOf(await newRoot()), () => {}); // the slot exists once any pass has started
+    const slot = passSlot();
+    const logs1: string[] = [], logs2: string[] = [];
+    slot.set(key, foreign);
+    try {
+      const joined = initializationArchivePass(cfg, collect(logs1));
+      const state = settledFlag(joined);
+      await tick(); await tick();
+      expect(state.done).toBe(false);
+      expect(logs1).toEqual([`isc: an archive pass of ${await realpath(root)} is already running in this service; waiting for it`]);
+      finish();
+      await joined;
+      // The other copy's pass did the work (here, none): this call ran no pass of its own.
+      expect(await exists(job)).toBe(true);
+      slot.delete(key);
+      slot.set(key.replace(`\n${ARCHIVE_RULE}`, "\nanother-rule"), new Promise<void>(() => {}));
+      await initializationArchivePass(cfg, collect(logs2));
+      expect(logs2).toEqual([`isc: archived ${archivePathOf(job)}`]);
+    } finally { finish(); slot.delete(key); slot.delete(key.replace(`\n${ARCHIVE_RULE}`, "\nanother-rule")); }
+    expect(await exists(job)).toBe(false);
+  });
+
+  test("a root named through a link, or in other letter case where the filesystem ignores case, is the same root", async () => {
+    const root = await newRoot(), job = await makeJob(root, terminalLog(20), "job-a");
+    const link = `${root}-link`;
+    await symlink(root, link, process.platform === "win32" ? "junction" : "dir");
+    const g = gated(), log1: string[] = [], log2: string[] = [], log3: string[] = [];
+    try {
+      const p1 = initializationArchivePass(cfgOf(root), collect(log1));
+      expect(await g.reached(1)).toBe(1);
+      const p2 = initializationArchivePass(cfgOf(link), collect(log2));
+      const p3 = process.platform === "win32" ? initializationArchivePass(cfgOf(root.toUpperCase()), collect(log3)) : Promise.resolve();
+      await tick(); await tick();
+      expect(g.calls).toHaveLength(1);
+      g.releaseAll();
+      await Promise.all([p1, p2, p3]);
+    } finally { g.releaseAll(); g.restore(); await unlink(link).catch(() => rmdir(link)); }
+    const waiting = `isc: an archive pass of ${await realpath(root)} is already running in this service; waiting for it`;
+    expect(log1).toEqual([`isc: archived ${archivePathOf(job)}`]);
+    expect(log2).toEqual([waiting]);
+    expect(log3).toEqual(process.platform === "win32" ? [waiting] : []);
+  });
+
+  test("two copies of ISC's modules in one process, as two locations load them, run one pass: each job archived once, nothing skipped", async () => {
+    const root = await newRoot();
+    const jobs = await Promise.all(Array.from({ length: 12 }, (_, i) => makeJob(root, terminalLog(10 + i), `job-${String(i).padStart(2, "0")}`)));
+    const out = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+      execFile(process.execPath, ["--no-env-file", "run", join(import.meta.dir, "../helpers/archive-instances-worker.ts"), root],
+        { cwd: join(import.meta.dir, "../.."), windowsHide: true, timeout: 60_000, maxBuffer: 4 << 20 },
+        (err, stdout, stderr) => resolve({ code: err ? 1 : 0, stdout: String(stdout), stderr: String(stderr) }));
+    });
+    if (out.code !== 0) throw new Error(`archive-instances-worker failed: ${out.stderr}${out.stdout}`);
+    const facts = JSON.parse(out.stdout.trim().split(/\r?\n/).at(-1)!) as { distinct: boolean; logs1: string[]; logs2: string[] };
+    expect(facts.distinct).toBe(true);
+    const lines = [...facts.logs1, ...facts.logs2];
+    expect(lines.filter((l) => l.startsWith("isc: archived "))).toHaveLength(12);
+    expect(lines.filter((l) => l.endsWith("is already running in this service; waiting for it"))).toHaveLength(1);
+    expect(lines.filter((l) => l.includes("already archived by a concurrent pass") || l.includes("archive pass stopped"))).toEqual([]);
+    for (const dir of jobs) {
+      expect(await exists(dir)).toBe(false);
+      expect(await exists(archivePathOf(dir))).toBe(true);
+    }
+  }, 90_000);
 });
 
 describe("U-9 positive acquisition absence", () => {

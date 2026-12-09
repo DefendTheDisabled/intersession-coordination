@@ -418,8 +418,11 @@ describe("T-6 co-tenant archive startup", () => {
       const second = activate();
       for (let i = 0; i < 400 && passes.mock.calls.length < 2; i++) await Bun.sleep(25);
       expect(passes.mock.calls).toHaveLength(2);
-      // The second activation's pass is the first's, still held at its lock.
-      expect(passes.mock.results[1]!.value).toBe(passes.mock.results[0]!.value);
+      // The second activation waits for the first's pass, still held at its lock, and says so.
+      const waits = () => stderr.mock.calls.filter((call) => String(call[0]).includes("is already running in this service; waiting for it"));
+      for (let i = 0; i < 400 && waits().length === 0; i++) await Bun.sleep(25);
+      expect(waits()).toHaveLength(1);
+      expect(opens).toBe(1);
       unblock();
       await Promise.all([first, second]);
       const lines = stderr.mock.calls.map((call) => String(call[0]));

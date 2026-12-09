@@ -717,15 +717,36 @@ volume that makes no hard link ISC does not archive: the job is kept live with t
 permissions are left as they are. An interrupted archive can leave that folder behind. It is never
 read and blocks nothing; remove it once no `isc archive` and no automatic archiving of that job is
 running. ISC runs
-`tar` without the `TAR_OPTIONS`, `TAR_READER_OPTIONS` and `TAR_WRITER_OPTIONS` variables of your
-environment, which would otherwise change what it archives. An archive finds each folder it uses
+`tar` with only the variables it needs: `PATH`, `SystemRoot`, `SystemDrive`, `WINDIR`, `TEMP`, `TMP`,
+`TMPDIR`, `LANG`, `LC_ALL` and `LC_CTYPE`, and on macOS a fixed `COPYFILE_DISABLE` when you set it,
+which stops macOS's tar adding metadata members. The rest of your environment can hold credentials, and
+tar's option variables (`TAR_OPTIONS`, `TAR_READER_OPTIONS`, `TAR_WRITER_OPTIONS`) would change what it
+archives. When tar fails, ISC's message gives its exit code and, where tar's error output matches a
+short fixed list, a likely cause in ISC's own words; it never repeats tar's error output, which has
+been seen to carry pieces of tar's memory, its environment among them. An archive finds each folder it uses
 once, following any link or junction then: the job's project folder, `_archive` (which may lead to
 another volume) and its own staging folder. From then on its compression, lock, checks, publication
 and removal use only where those led, and the archive it reports is where it was written. Just
 before publishing, and again before removing the job, it looks again: if it sees that a folder now
 leads elsewhere, as when a root, a project folder or `_archive` is moved to another volume and its
 link re-pointed while the archive runs, the archive stops, touching nothing in the new place, and
-keeps the job live; if the archive was already published, the archive and the job both remain. A
+keeps the job live; if the archive was already published, the archive and the job both remain. If
+another actor reaches into the job's folder after its log was removed, as another archiver taking
+the job's lock can, the archive is published and the folder is left without its log; a removal that
+fails earlier keeps the log, and that job stays as it is. A later pass, `isc archive`, or
+`isc archive --job` naming it finishes removing such a leftover folder when it is a real folder (not
+a link or junction), a readable archive of a job of that name is at its archive name, and it holds
+nothing, or only a `.lock` naming a process that is gone, which ISC removes the way it breaks a dead
+owner's lock: never one written in the last 30 seconds, and only under a claim of its own while the
+lock and the folder are still the ones it examined; it says so. A folder holding anything else, a `.lock` naming a process that may be
+running, or a lock-break claim (`.lock.isc-tmp-break-*`, which belongs to whoever is breaking the
+lock) is kept and named with the reason. Until then, a restore or reopen of that job refuses,
+because the folder is in its place. A job that stops being a valid job between a batch's selection
+and its turn is named and skipped, as selection would have skipped it, and finished if it is such a
+leftover. A job whose archive name is taken in that time is also named and skipped, and kept live:
+the name may hold this job's archive, published by another process that has not yet removed the job,
+or another job's of the same name where two projects' `_archive` lead to one folder, so ISC leaves
+it as it is. Either way the batch goes on. A
 restore does the same with the project folder, `_archive` and its staging folder, so a move it sees
 during a restore puts nothing in place and keeps the archive. Move a root only as [Moving a root](#moving-a-root)
 describes. Two limits remain: `tar`'s exclusion of the job's own lock
@@ -787,8 +808,14 @@ created it then finds the restored job there; no partial job is visible either w
 extract directly into the job directory, rather than staging, do not give this guarantee, so a root
 shared with them does not get it from their restores. Do not edit a closed job's plan behind the
 protocol: a closed job refuses edit claims, so reopen it first. When automatic archiving is
-enabled, the plugin makes one pass per activation, not a continuous sweep, and activations that
-start while a pass of the same root is running wait for that pass rather than run their own;
+enabled, the plugin makes one pass per activation, not a continuous sweep, and activations in the
+same service process that start while a pass of the same root, dormancy and archiving rule is
+running wait for that pass rather than run their own, and log that they do. The root is compared as
+the filesystem resolves it, so a link to it or another letter case on Windows is the same root; a
+root that cannot be resolved, such as one not yet created, is compared as spelled. ISC 1.2.1 and
+earlier do not share passes this way, so a service running one of them alongside this version does
+not join its passes. Passes in other processes, `isc archive` among them, are still kept apart only
+by each job's lock and rechecks;
 `isc archive` runs on demand and `--check` previews eligibility.
 
 Git snapshots at `edit-done` and `close` are recovery aids, not coordination

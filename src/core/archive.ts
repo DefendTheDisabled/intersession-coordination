@@ -21,17 +21,17 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { Stats } from "node:fs";
-import { chmod, link, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { fail, internal, type IscError } from "./errors.js";
-import { run } from "./exec.js";
+import { type RunResult, run } from "./exec.js";
 import { isValidJobId, isValidProject, tsToInstant } from "./model.js";
 import { entryAt, lstatOrAbsent, realpathOrAbsent } from "./entry.js";
 import { DIR_MODE, FILE_MODE, POSIX } from "./modes.js";
 import { fullyQualified } from "./service-location.js";
 import { archiveDirOf, archivePathOf, checkLiveJob } from "./paths.js";
 import { type JobState, isTerminal, replay, replayFile, unreadFor } from "./replay.js";
-import { type Warn, stillMine, withJobLock } from "./store.js";
+import { type Warn, isPositivelyDead, stillMine, withJobLock } from "./store.js";
 
 /**
  * Resolved absolutely on win32 rather than through PATH, because the exclusion semantics
@@ -46,14 +46,43 @@ const TAR =
     : "tar";
 
 /**
- * The caller's environment without tar's own option variables. GNU tar adds `TAR_OPTIONS`
- * to every command line, so an inherited `--exclude` would leave files out of the archive
- * and `--remove-files` would delete the job while it is still being archived; bsdtar reads
- * `TAR_READER_OPTIONS` and `TAR_WRITER_OPTIONS`. The user's own environment is unchanged.
+ * The variables tar is given: what it, and the gzip GNU tar runs for `-z`, need to start, find temporary space and read
+ * file names, and nothing else. The caller's environment can hold the service's credentials, and tar's error output has
+ * been seen to carry bytes of its own memory. tar's option variables stay out too: GNU tar adds `TAR_OPTIONS` to every
+ * command line, so an inherited `--exclude` would leave files out of the archive and `--remove-files` would delete the
+ * job while it is still being archived; bsdtar reads `TAR_READER_OPTIONS` and `TAR_WRITER_OPTIONS`. The user's own
+ * environment is unchanged. Names compare without regard to letter case on Windows, as Windows does.
  */
-const tarEnv = (): NodeJS.ProcessEnv =>
-  Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^TAR_(OPTIONS|READER_OPTIONS|WRITER_OPTIONS)$/i.test(k)));
+const TAR_ENV = ["PATH", "SystemRoot", "SystemDrive", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"];
+const tarVariable = (k: string): boolean =>
+  process.platform === "win32" ? TAR_ENV.some((n) => n.toUpperCase() === k.toUpperCase()) : TAR_ENV.includes(k);
+export const tarEnv = (): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => tarVariable(k)));
+  // macOS's tar adds AppleDouble members for extended attributes unless COPYFILE_DISABLE is set; only its presence
+  // counts, so a fixed value is passed, never the caller's.
+  if (process.platform === "darwin" && process.env.COPYFILE_DISABLE !== undefined) env.COPYFILE_DISABLE = "1";
+  return env;
+};
 const tar = (args: string[]) => run(TAR, args, undefined, { env: tarEnv() });
+
+/**
+ * A likely cause of a tar failure, in ISC's own words, from a fixed list. ISC never copies tar's error output into a
+ * message: it can carry bytes of tar's memory, its environment among them, and a message reaches the service log and,
+ * through the CLI, an agent's transcript. When nothing on the list matches, the exit code is all that is reported.
+ */
+const TAR_CAUSES: readonly [RegExp, string][] = [
+  [/couldn't visit directory|no such file or directory|can't stat|cannot stat|couldn't stat/i, "a file or folder went missing while tar read it"],
+  [/permission denied|access is denied|operation not permitted/i, "tar was refused access to a file"],
+  [/no space left|not enough space|disk full/i, "the disk ran out of space"],
+  [/unrecognized archive format|not in gzip format|truncated|damaged|unexpected end of (file|archive)|unexpected eof/i, "the archive is damaged or is not a gzip tar archive"],
+];
+const likelyCause = (stderr: string): string => {
+  const cause = TAR_CAUSES.find(([pattern]) => pattern.test(stderr));
+  return cause ? `; likely cause: ${cause[1]}` : "";
+};
+/** How a tar run that did not succeed ended: its exit code and a likely cause, or the error that kept it from running. */
+const tarEnded = (r: RunResult): string =>
+  r.failure !== undefined ? `could not be run: ${r.failure.split(":")[0]}` : `exit ${r.code}${likelyCause(r.stderr)}`;
 
 /**
  * §10.1: leave out the job's own lock, `<id>/.lock`, and any basename matching ISC's
@@ -95,6 +124,16 @@ export const archivedMeanwhile = (e: unknown): boolean => e instanceof Error && 
 const unproven = new WeakSet<Error>();
 /** An archive that found the job gone but, at its archive's name, something that is not an archive ISC can read. */
 export const goneWithoutArchive = (e: unknown): boolean => e instanceof Error && unproven.has(e);
+const broken = new WeakSet<Error>(), occupied = new WeakSet<Error>();
+/**
+ * A job its batch's selection would now skip, though it selected it: when its transition starts, its folder is no longer a
+ * valid job (it may be an archived job's leftover folder), or something is already at its archive's final name (another
+ * process may have published this job's archive and not yet removed the job, or another job sharing that `_archive` may
+ * have published an archive of the same name). A batch names it and goes on, as its selection would have (§10.2 step 1).
+ */
+export const refusedSinceSelection = (e: unknown): boolean => e instanceof Error && (broken.has(e) || occupied.has(e));
+/** Of those, a job whose archive's final name is taken: proof of nothing about whose archive is there, so never cleaned up. */
+export const destinationOccupied = (e: unknown): boolean => e instanceof Error && occupied.has(e);
 
 /** The largest log and plan an archived job may hold and still be read back with `isc view --archive`. */
 const LOG_BYTES = 64 * 1024 * 1024, PLAN_BYTES = 1024 * 1024;
@@ -343,7 +382,7 @@ type Listing = { ok: true; members: string[] } | { ok: false; reason: string; to
 async function listArchive(archivePath: string): Promise<Listing> {
   const r = await tar(["-tzf", archivePath]);
   if (r.missing) return { ok: false, reason: `the tar executable ${TAR} was not found`, toolFailure: true };
-  if (r.code !== 0) return { ok: false, reason: `tar -tzf exited ${r.code}: ${r.stderr.trim()}`, toolFailure: false };
+  if (r.code !== 0) return { ok: false, reason: `tar -tzf exited ${r.code}${likelyCause(r.stderr)}`, toolFailure: false };
   const members = r.stdout.split("\n").map((l) => l.replace(/\r$/, "")).filter((l) => l.length > 0);
   if (members.length === 0) return { ok: false, reason: "the archive listing is empty", toolFailure: false };
   return { ok: true, members };
@@ -411,11 +450,16 @@ function unsafeMember(member: string, id: string): string | null {
 /** Buffer mode preserves invalid UTF-8; maxBuffer bounds bytes as the child is drained. */
 function readMember(archive: string, member: string, limit: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    execFile(TAR, ["-xzOf", archive, member], { encoding: "buffer", env: tarEnv(), windowsHide: true, maxBuffer: limit }, (err, stdout) => {
+    execFile(TAR, ["-xzOf", archive, member], { encoding: "buffer", env: tarEnv(), windowsHide: true, maxBuffer: limit }, (err, stdout, stderr) => {
       if (err) {
-        const code = (err as NodeJS.ErrnoException).code;
+        // Never err.message: for a tar that exits non-zero it ends with tar's error output.
+        const code: unknown = (err as NodeJS.ErrnoException).code;
+        const why = code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "the member is larger than the byte limit"
+          : typeof code === "number" ? `tar exit ${code}${likelyCause(String(stderr))}`
+          : typeof code === "string" ? `tar could not be run: ${code}`
+          : "tar was stopped before it finished";
         reject(fail(code === "ENOENT" ? "INTERNAL" : "VALIDATION",
-          `cannot read ${member} from ${archive} (byte limit ${limit}): ${err.message}`, { archive, member }));
+          `cannot read ${member} from ${archive} (byte limit ${limit}): ${why}`, { archive, member }));
       } else resolve(stdout);
     });
   });
@@ -633,6 +677,111 @@ function faithfulTarget(link: string, target: string): string | null {
   return relative ? `${dirname(link)}${sep}${target}` : null;
 }
 
+/**
+ * An archived job's leftover folder (§10.2 step 5). A transition that published a job's archive but could not finish
+ * removing its folder, because another actor reached into it meanwhile, leaves the folder without its log. When a readable
+ * archive of the job is at the folder's archive name and the folder holds nothing but ISC's own lock files of processes
+ * that are positively gone, finishing the removal deletes nothing the archive does not hold. `removed` when the folder
+ * is gone (with `apply` false: it would be removed); `kept`, with why, when anything else is there or an owner is not
+ * shown to be gone; null when the folder is not an archived job's leftover: its log is there, or no readable archive of
+ * the job is at its archive name. Nothing is ever deleted but those lock files and the then empty folder.
+ */
+export type Leftover = { kind: "removed"; archive: string } | { kind: "kept"; archive: string; why: string } | null;
+export async function clearLeftover(jobDir: string, apply = true): Promise<Leftover> {
+  let archive: string | null = null;
+  try {
+    const here = await physicalJob(jobDir);
+    if (!here) return null;
+    // Only a real folder at the job's name: a link or junction there leads to a folder the archive says nothing about.
+    const folder = await lstatOrAbsent(here);
+    if (folder === null || folder.isSymbolicLink() || !folder.isDirectory()) return null;
+    if (await entryAt(join(here, "events.jsonl")).catch(() => true)) return null;
+    if ((await meanwhile(here, archivePathOf(here)))?.kind !== "archived") return null;
+    archive = archivePathOf(here);
+    const found = archive;
+    const kept = (why: string): Leftover => ({ kind: "kept", archive: found, why });
+    const names = (await readdir(here)).sort();
+    let lock: Seen | null = null;
+    for (const name of names) {
+      // A break claim belongs to the actor breaking the lock (§7.1); only it, or a single recovery actor, may remove it.
+      if (/^\.lock\.isc-tmp-break-/.test(name)) return kept(`it holds the break claim ${name}, which only the actor breaking its lock, or one person recovering it, may remove`);
+      if (name !== ".lock") return kept(`it holds ${name}, which is not one of ISC's lock files`);
+      const info = await lstat(join(here, name), { bigint: true });
+      if (!info.isFile()) return kept(`its ${name} is not a plain file`);
+      const pid = (await readFile(join(here, name), "utf8")).trim();
+      if (!/^[0-9]+$/.test(pid) || !isPositivelyDead(Number(pid))) {
+        return kept(`its ${name} names ${/^[0-9]+$/.test(pid) ? `pid ${pid}, which is not shown to be gone` : "no process ISC can check"}`);
+      }
+      // §7.1's floor, in a preview as in a run: a lock written in the last 30 seconds is never broken.
+      if (BigInt(Date.now()) * 1_000_000n - info.mtimeNs <= LOCK_FLOOR_NS) return kept("its .lock was written less than 30 seconds ago");
+      lock = { pid, ino: info.ino, mtimeNs: info.mtimeNs };
+    }
+    if (!apply) return { kind: "removed", archive };
+    // The same folder still, before each removal: not a folder a restore has put back at the job's name meanwhile.
+    const same = async (): Promise<boolean> => {
+      const now = await lstatOrAbsent(here);
+      return now !== null && !now.isSymbolicLink() && now.isDirectory() && now.ino === folder.ino && now.dev === folder.dev;
+    };
+    if (lock !== null) {
+      if (!(await same())) return kept("the folder changed while ISC examined it");
+      const why = await removeDeadLock(join(here, ".lock"), lock);
+      if (why) return kept(why);
+    }
+    const again = await lstatOrAbsent(here);
+    if (again === null) return { kind: "removed", archive };
+    if (!(await same())) return kept("the folder changed while ISC removed it");
+    try {
+      await rmdir(here);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return { kind: "removed", archive };
+      return kept(`it could not be removed (${code ?? (err as Error).message}); something may have appeared in it`);
+    }
+    return { kind: "removed", archive };
+  } catch (err) {
+    // A failure stays with this job: a pass or batch reports it and goes on.
+    return archive === null ? null : { kind: "kept", archive, why: `it could not be examined or removed (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})` };
+  }
+}
+
+/** A lock as a leftover's examination saw it: the process it names, and which file it was. */
+type Seen = { pid: string; ino: bigint; mtimeNs: bigint };
+/** §7.1's floor: a lock written in the last 30 seconds is never broken, whatever process it names. */
+const LOCK_FLOOR_NS = 30_000_000_000n;
+/**
+ * Removes the lock a leftover's examination saw (older than the floor), the way §7.1 breaks a dead owner's lock: under
+ * an exclusive, synced claim named from that lock's owner and time, and only if, under the claim, it is still that file,
+ * unchanged, naming the same process, which is still positively gone.
+ */
+async function removeDeadLock(lockPath: string, seen: Seen): Promise<string | null> {
+  const claim = `${lockPath}.isc-tmp-break-${seen.pid}-${seen.mtimeNs / 1_000_000_000n}`;
+  let fh;
+  try { fh = await open(claim, "wx", FILE_MODE); } catch (err) {
+    return `another actor is breaking its lock (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`;
+  }
+  try {
+    try { await fh.writeFile(`${process.pid}\n`, "utf8"); await fh.sync(); } finally { await fh.close(); }
+    const now = await lstatOrAbsent(lockPath);
+    if (now === null) return null;
+    const exact = await lstat(lockPath, { bigint: true });
+    if (!exact.isFile() || exact.ino !== seen.ino || exact.mtimeNs !== seen.mtimeNs || (await readFile(lockPath, "utf8")).trim() !== seen.pid) {
+      return "its lock changed while ISC removed it";
+    }
+    if (!isPositivelyDead(Number(seen.pid))) return `its .lock names pid ${seen.pid}, which is not shown to be gone`;
+    await rm(lockPath, { force: true });
+    return null;
+  } finally {
+    await rm(claim, { force: true }).catch(() => {});
+  }
+}
+
+/** What a pass or batch says about an archived job's leftover folder. */
+export function leftoverLine(canonical: string, dir: string, left: NonNullable<Leftover>): string {
+  return left.kind === "removed"
+    ? `isc: removed the leftover folder ${dir} of archived job ${canonical}; its archive is ${left.archive}`
+    : `isc: skipping ${canonical}: kept the leftover folder ${dir} of its archive ${left.archive}: ${left.why}`;
+}
+
 type Meanwhile = { kind: "archived" } | { kind: "dangling" | "unknown"; why: string } | null;
 async function meanwhile(here: string, slotPath: string): Promise<Meanwhile> {
   const store = await realpathOrAbsent(dirname(slotPath)).catch(() => null);
@@ -677,7 +826,9 @@ async function transition(jobDir: string, here: string, slot: { path: string }, 
     // caller's decision, since this function's contract is to perform a transition.
     if (!(await pathExists(here))) throw fail("NOT_FOUND", `no live job at ${jobDir}`, { job: jobDir });
     if (live.unknown) throw fail("INTERNAL", `the job at ${jobDir} could not be read: ${live.reason}; it is kept live`, { job: jobDir });
-    throw fail("VALIDATION", `invalid job directory ${jobDir}: ${live.reason}`, { job: jobDir });
+    const e = fail("VALIDATION", `invalid job directory ${jobDir}: ${live.reason}`, { job: jobDir });
+    broken.add(e);
+    throw e;
   }
   const eligible = evaluateEligibility(live.state, minDormantDays);
   if (!eligible.eligible) {
@@ -686,7 +837,9 @@ async function transition(jobDir: string, here: string, slot: { path: string }, 
 
   const existing = archivePathOf(here);
   if (await pathExists(existing)) {
-    throw fail("VALIDATION", `an archive already exists at ${existing}; ISC never overwrites it`, { archive: existing });
+    const e = fail("VALIDATION", `an archive already exists at ${existing}; ISC never overwrites it`, { archive: existing });
+    occupied.add(e);
+    throw e;
   }
   // A job archived beyond these sizes could be restored but no longer read with `isc view --archive`.
   // An early answer: the archive's own declared sizes are checked again below.
@@ -717,7 +870,9 @@ async function transition(jobDir: string, here: string, slot: { path: string }, 
   const finalPath = join(archiveDir, `${basename(here)}.tar.gz`);
   slot.path = finalPath;
   if (await pathExists(finalPath)) {
-    throw fail("VALIDATION", `an archive already exists at ${finalPath}; ISC never overwrites it`, { archive: finalPath });
+    const e = fail("VALIDATION", `an archive already exists at ${finalPath}; ISC never overwrites it`, { archive: finalPath });
+    occupied.add(e);
+    throw e;
   }
 
   // Captured immediately BEFORE compression and compared for EXACT equality under the
@@ -739,7 +894,7 @@ async function transition(jobDir: string, here: string, slot: { path: string }, 
   if (made.missing) throw fail("INTERNAL", `the tar executable ${TAR} was not found`, { tar: TAR });
   if (made.code !== 0) {
     await discardTemp(temp, warn);
-    throw fail("INTERNAL", `tar failed to compress ${jobDir} (exit ${made.code}): ${made.failure ?? made.stderr.trim()}`, { job: jobDir });
+    throw fail("INTERNAL", `tar failed to compress ${jobDir} (${tarEnded(made)})`, { job: jobDir });
   }
   // tar creates the file with the umask's mode; once published it is private like the job.
   if (POSIX) {
@@ -944,7 +1099,7 @@ export async function restoreFrom(jobDir: string, warn: Warn, expected?: string)
       throw fail("INTERNAL", `the tar executable ${TAR} was not found; ${archivePath} is retained and nothing was restored`, { archive: archivePath });
     }
     if (out.code !== 0) {
-      throw fail("INTERNAL", `tar failed to extract ${archivePath} (exit ${out.code}): ${out.failure ?? out.stderr.trim()}. The archive is retained and nothing was restored.`,
+      throw fail("INTERNAL", `tar failed to extract ${archivePath} (${tarEnded(out)}). The archive is retained and nothing was restored.`,
         { archive: archivePath, job: dest });
     }
 
