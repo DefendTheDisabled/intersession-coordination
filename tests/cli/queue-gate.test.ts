@@ -191,10 +191,34 @@ test("G7: follows valid numbered links; dangling links never establish clear", a
   refusal(await invoke(["queue", "--gate", "--json"], { ISC_ROOT: brokenRoot }), 1, "INTERNAL", /^reading ISC root .* failed: .*ENOENT/);
 });
 
+test("G7: a listing error is not an absent root or family", async () => {
+  const family = join(root, "global"), archive = join(family, "_archive");
+  await mkdir(archive, { recursive: true });
+  const preload = [`--preload=${join(import.meta.dir, "../helpers/queue-list-denied.ts")}`];
+  const read = (denied: string, closed?: string) => gate([], {
+    ISC_TEST_LIST_DENIED: denied, ISC_TEST_DIR_CLOSED: closed,
+  }, root, preload);
+  clear(await read(join(lab, "other")), null);
+  const closed = join(lab, "closed-root");
+  refusal(await read(root, closed), 1, "INTERNAL", /^reading ISC root .* failed: .*EACCES/);
+  expect(await readFile(closed, "utf8").catch(() => null)).toBe("closed");
+  for (const dir of [family, archive]) {
+    refusal(await read(dir), 1, "INTERNAL", /^the machine queue's folder .* could not be listed \(EACCES/, { dir });
+  }
+  clear(await read(join(lab, "other")), null);
+});
+
 test.skipIf(windows || process.getuid?.() === 0)("G7: a searchable but unreadable root cannot return clear", async () => {
-  await mkdir(root);
+  const family = join(root, "global");
+  await mkdir(family, { recursive: true });
+  await chmod(root, 0o500);
+  try { clear(await gate(), null); }
+  finally { await chmod(root, 0o700); }
+  await chmod(family, 0o100);
+  try { refusal(await gate(), 1, "INTERNAL", /^the machine queue's folder .* could not be listed \(EACCES/, { dir: family }); }
+  finally { await chmod(family, 0o700); }
   clear(await gate(), null);
-  // Search permission still allows looking for the absent global child. Listing itself must be refused.
+  // Search permission still allows finding and reading the known empty family. The root itself must be readable.
   await chmod(root, 0o100);
   try { refusal(await gate(), 1, "INTERNAL", /^reading ISC root .* failed: .*EACCES/); }
   finally { await chmod(root, 0o700); }
