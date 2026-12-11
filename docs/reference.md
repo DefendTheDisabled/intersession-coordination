@@ -1211,8 +1211,10 @@ and `{session}` each appear once, each as a whole argument. They are replaced by
 acf-opencode records for the session, the one it works in, and by its session ID. On Windows, Open
 in new window asks Windows Terminal to open a new window with one tab running that list.
 
-With acf-opencode v2.4.3-acf.1, use the launcher list above without `{window}`. Without that
-placeholder the new window is unnamed (`-w new`).
+With acf-opencode v2.4.3-acf.1, use the launcher list above without `{window}`. The launcher passes
+arguments through, and acf-opencode's CLI refuses an unknown window-name argument such as
+`-WindowName <name>`. The CLI also refuses a literal `{window}`, as forwarded by the ISC 1.2.2
+console. Without the placeholder, the new window is unnamed (`-w new`).
 
 Use `{window}` only if the launcher explicitly accepts a window name and the host accepts names of
 this form and raises a named window only for a request it has just accepted. The placeholder may
