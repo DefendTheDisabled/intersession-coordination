@@ -452,7 +452,8 @@ sessions are coordinating, inside the window the user already works in:
     bring the session forward and says "Sent to the ‹folder› window", which means the request was
     passed on, not that the window switched. It never opens the session here by itself: when no
     answer comes, or the window cannot take it, a line at the top of the page says so and offers to
-    open the session here or in a new window.
+    open the session here or in a new window. Rows from other windows need
+    [acf-opencode's client presence](docs/reference.md#other-windows), which v2.4.3-acf.1 lacks.
   - Open in new window, on Windows with a valid `console.launcher` setting that can open that
     session; Details says why the item is missing when the setting is there but cannot. Opening
     the window also needs Windows Terminal's WindowsApps alias, which the console looks for when

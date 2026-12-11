@@ -1211,17 +1211,18 @@ and `{session}` each appear once, each as a whole argument. They are replaced by
 acf-opencode records for the session, the one it works in, and by its session ID. On Windows, Open
 in new window asks Windows Terminal to open a new window with one tab running that list.
 
-The list may also hold `{window}` once, as a whole argument and never first. The console then
-names each window it opens: a fresh name, `oc-YYYYMMDD-HHMMSS-` and 16 lowercase hexadecimal digits
-of random bits, given to Windows Terminal (`-w <name>`) and in place of `{window}`, never stored or
-reused. acf-opencode's daily launcher takes it as `-WindowName`, and its window can then raise itself
-when Bring sessions forward asks it to. Without `{window}` the new window is unnamed (`-w new`), as
-before. Add `{window}` last: once the home's acf-opencode raises a named window only for a request
-it has just accepted and takes only names of this form, and once the home's launcher takes the
-argument, which a launcher that does not know it refuses. A console older than this one passes
-`{window}` on as literal text, which acf-opencode's launcher drops. On Linux a list holding `{window}` gives no command in Details. Windows
-Terminal turns the list into one command line for that tab, and some characters change meaning
-there or in `cmd.exe`, after the console's checks, so the console checks each argument:
+With acf-opencode v2.4.3-acf.1, use the launcher list above without `{window}`. Without that
+placeholder the new window is unnamed (`-w new`).
+
+Use `{window}` only if the launcher explicitly accepts a window name and the host accepts names of
+this form and raises a named window only for a request it has just accepted. The placeholder may
+appear once, as a whole argument and never first. The console gives a fresh name to Windows Terminal
+(`-w <name>`) and substitutes it for `{window}`: `oc-YYYYMMDD-HHMMSS-` followed by 16 lowercase
+hexadecimal digits of random bits. It never stores or reuses the name. On Linux a list holding
+`{window}` gives no command in Details.
+
+Windows Terminal turns the list into one command line for that tab, and some characters change
+meaning there or in `cmd.exe`, after the console's checks, so the console checks each argument:
 
 - No argument may hold `"`, a carriage return, a line feed, NUL, `;` (Windows Terminal's command
   separator), `%` (which Windows Terminal expands as `%NAME%` across the whole command line, with
