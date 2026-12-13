@@ -478,7 +478,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).toContain("Twenty, plus");
   for (const command of ["init", "join", "write", "list", "read", "dismiss", "leave", "status", "view", "watch", "close", "reopen", "archive", "restore", "edit", "edit-done", "hold", "wait", "release", "queue"]) expect(text).toContain(`\`${command}`);
   for (const phrase of ["whole-machine queue", "false failures", "Run work only after wait succeeds", "LOCKED", "NOT_FOUND", "Never poll", "ISC_HOST_PID = ''", "async subagent", "leftover-load warning"]) expect(text).toContain(phrase);
-  // Queue criteria: queue only GPU and contention-sensitive work; assess memory per run, never by a size threshold.
+  // Queue criteria: quiet or a place in line; assess memory per run, never by a size threshold.
   for (const phrase of ["Queue only work that needs the machine to itself", "installs and copies of any size",
     "in proportion to its size and what else is running", "not working set",
     "retire helper servers you no longer need as `/sub-instance-interlink` permits", "they take turns by holding `memory` claims", "a grant reserves no memory, so recheck the fit before you start",
@@ -491,7 +491,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
     "need no quiet machine", "These give claimed work turns, one grant at a time", "or must take turns", "builds, deletions, installs and copies of any size",
     "gets its quiet only if whoever starts other work checks the queue first", "a test run of any size",
     "run `isc queue --gate --root <root>`, naming the root your machine's shared queue lives in",
-    "that the confirmed claim still has the turn on that root and has started", "a script that starts such steps runs the check before each one",
+    "that the confirmed claim still has the turn on that root and has started",
     "before long or hard-to-drain work that could still be running when the turn next changes, read `isc queue --root <root>`",
     "A quiet window you agreed to holds whatever the queue shows.", "A queue you cannot read, a release it shows only as pending, or a leftover-load warning it shows clears nothing.",
     "a running agent agrees only by its own reply", "repeat the smallest equivalent run once under a `timing` claim before treating the failure as real, and weigh its result as evidence about that load, not a verdict",
@@ -499,7 +499,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
     // Each class mapping and state the section relies on, so a confusable rewrite cannot pass on the anchors above alone.
     "`timing`, a measurement, including a test whose result is a time or a throughput; `disk`, disk work whose result or effect other disk load would spoil",
     "`gpu`, GPU work; `memory`, memory-heavy runs that could each fit alone but not together; `load`, runs that would overload some other resource they share",
-    "the note can come late or not at all, and an old one says nothing about now", "that is not itself a measurement",
+    "that is not itself a measurement",
     "After `wait` grants and you have inspected its warning, check again in a separate call",
     "If a known run that could disturb it will end within minutes, you may keep the turn while it finishes and check again just before you measure or start sensitive disk work",
     "If your `wait` grant carries a **leftover-load warning**"]) expect(text).toContain(phrase);
@@ -511,10 +511,20 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   // attached-command rule; the leftover-load check judges ownership by a start-time-checked PID or a tag, never by ancestry.
   // Short anchors pin each decision without freezing the explanatory prose around it.
   const section = text.slice(text.indexOf("## Waiting for the whole machine"), text.indexOf("## Writing messages"));
+  // A scarce opening can warrant a short turn; neither a long estimate nor a helper's start ends one.
+  for (const phrase of ["A short `load` turn can also give ready work a place when successive quiet turns leave no usable gap",
+    "without a claim, even alongside `load`", "ready to start within minutes if granted now, even behind a busy holder",
+    "Estimate the part needing a turn, including necessary setup and finish", "what needs quiet or ordering, why and until what point",
+    "Even for `load`, weigh the delay to others", "Before accepting a costly wait, ask about your specific run",
+    "Require exit 0", "notice of a quiet turn may be late, stale or absent", "For both paths, scripts check before each launch",
+    "Only for a helper's part in the holder's own operation", "confirmed for that exact claim", "verify instead before each start",
+    "A waiver for unrelated work doesn't count", "Release when the claimed part ends", "Agree helpers' last steps up front",
+    "Before releasing, end that permission, let known covered work finish", "warn affected claimants about continuing or uncertain load",
+    "don't hold just for a reply", "Release never proves quiet", "Later parts needing turns queue again"]) expect(section).toContain(phrase);
   for (const phrase of ["Whether or not a run takes a claim", "what else is running, claimed or not", "all its processes and any service or VM growth it causes",
     "when the fit is unclear, first try a smaller part that clearly fits", "a start check cannot stop a run that keeps growing",
     "private bytes, not working set", "free physical memory first, then commit headroom", "with slack for runs already growing",
-    "Everything else that fits runs without a claim", "before each launch", "Exit 0 is not a grant, a memory fit or a waiver of an agreement or warning.",
+    "Everything else that fits runs without a claim", "before each launch that could disturb one", "Exit 0 is not a grant, a memory fit or a waiver of an agreement or warning.",
     "Never poll `queue`, or `queue --gate`, in a loop: inspect once, or check once before each launch; to wait for your own turn, use `wait`.",
     "to an **async subagent** before `hold`", "or in the background with `attach: true`",
     "an attached command keeps the claim wherever the service reports session activity", "elsewhere only inside a subagent's live Task",

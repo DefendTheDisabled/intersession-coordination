@@ -326,7 +326,7 @@ shared plan at once would each overwrite the other's changes.
 ### The machine queue
 
 The machine queue is a first-in, first-out queue, kept as an ISC job, for work that needs a quiet
-machine (timing measurements, and disk work such as a backup check or a disk benchmark) and for work
+machine (timing measurements, and sensitive disk work such as a backup's snapshot) and for work
 that must take turns (GPU work, heavy runs that would collide when memory is tight, and runs that
 would overload another resource they share, such as one virtual machine). The queue belongs to an
 ISC root: sessions using the same root share that queue, whatever project they work in. The root is
@@ -338,18 +338,24 @@ use the root's open queue job by default.
 
 An agent places a claim in the queue with `isc hold`, giving a purpose, an estimate in minutes and a
 class naming the kind of work. `timing` and `disk` ask for a quiet machine: a measurement, or disk
-work whose result other disk load would spoil. `gpu`, `memory` and `load` only give claimed work
-turns, one grant at a time; `load` is for runs that would overload a resource they share. The class tells
-other agents what is waiting and what it needs; it does not change the order. The claim at the front
-is the *holder*. `isc queue` shows the holder and the waiting claims with their owners, purposes,
+work whose result or effect other disk load would spoil. `gpu`, `memory` and `load` only give claimed
+work turns, one grant at a time. Use `load` for runs that would overload another shared resource.
+A short `load` turn can also give ready work a place when successive quiet turns leave no usable gap.
+Class tells others what is waiting and what it needs, not who goes first. The front claim is the
+*holder*. `isc queue` shows the holder and the waiting claims with their owners, purposes,
 classes, estimates and observed state, so an agent can judge what it would wait behind; it does not
-change the queue.
+change the queue. Join when ready to use a turn, even behind a busy holder. Describe what needs
+quiet or ordering, why and until what point. Estimate that part, including setup and finish.
+Even for `load`, weigh the delay to others against the cost of splitting at a safe break.
+Before accepting a long wait that might be avoidable, ask the owner or director about your run.
 
 Before each launch that could disturb a quiet window, run `isc queue --gate --root <root>` for the
 machine's shared queue. Start ordinary work only on exit 0. Exit 4 means another session's `timing`
 or `disk` claim has the turn, even if it has not started; being next in line does not refuse the
 check. The quiet-window notice is a snapshot, not a substitute for checking. Exit 0 does not grant
-a turn, check memory or override an agreement. See [the gate's output and limits](docs/reference.md#the-machine-queue).
+a turn, check memory or override an agreement. A helper confirmed for part of the holder's own
+operation instead checks the exact started claim before each launch. An unrelated waiver won't do.
+See [the gate's output and limits](docs/reference.md#the-machine-queue).
 
 `isc wait --timeout <minutes>` waits for the turn. It can also exit without granting it, for
 example on timeout, if the claim was released, or if it observes that the process that started it
@@ -361,7 +367,11 @@ pointer, routed as a wake's would be. This is best effort, and many such command
 ([Waking](docs/reference.md#waking) gives when). Neither that pointer nor a notice grants the
 turn: only a successful `isc wait` confirms it, recording that the turn has started if that is not
 already recorded. That confirmation is what tells other agents the turn was taken up, not merely
-offered. The agent then runs its work and ends the turn with `isc release`.
+offered. The agent runs its work separately and uses `isc release` when the claimed part ends or to
+withdraw. Agree the last step with helpers up front. Before releasing, end their permission to start,
+let known covered work finish and warn affected claimants of continuing or uncertain load. A
+backup may no longer need quiet but still spoil the next measurement. Release doesn't prove quiet;
+if a turn can't be used, its owner can withdraw and queue again later.
 
 If the holder does not confirm its turn with `isc wait` within ten minutes of reaching the front,
 another session's `hold` or `wait` can record that the turn lapsed, and the next claim moves up.
@@ -388,8 +398,8 @@ growing after it starts. It samples every five seconds, warns the likely owner o
 Windows x64 and native Linux. On Windows it can advise about the WSL VM as a whole, not identify
 which Linux job used the memory. Nothing is installed inside WSL.
 
-Everything else, including ordinary test suites, builds, deletions, installs and copies, runs
-without a claim when the agent's check of the machine shows it fits; ISC's agent skill (the
+Ordinary test suites, builds, deletions, installs and copies that fit and need no turn can run
+without a claim, even alongside `load`. ISC's agent skill (the
 instructions ISC gives agents; see [Design choices](#design-choices)) describes how to compare a
 run's expected memory use with what is free (on Windows, free physical memory first and commit
 headroom second). When memory is tight enough for heavy runs to collide, `memory` claims order them,

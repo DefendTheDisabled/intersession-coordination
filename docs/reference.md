@@ -626,17 +626,21 @@ runs would collide again.
 
 All claim classes share **one FIFO queue**. Use it for work that needs a quiet machine: `timing`, a
 measurement, including a test whose result is a time or a throughput, and `disk`, disk work whose
-result or effect other disk load would spoil, such as a backup or its check, a timed read or a disk
+result or effect other disk load would spoil, such as a backup's snapshot, a timed read or a disk
 benchmark. Use it also for work that must take turns: `gpu`; `memory`, heavy runs that would collide
 when memory is tight; and `load`, runs that would overload another resource they share, such as one
-virtual machine. A label tells other agents what is waiting and what it needs, and does not change
+virtual machine. A short `load` turn can also put ready work between successive quiet turns when
+there is no usable gap. Compatible work that needs no turn can run unclaimed alongside `load`.
+A label tells other agents what is waiting and what it needs, and does not change
 the order. Agree a short quiet window for a `timing` or `disk` claim with the owners of any work that
 would disturb it; that quiet holds only while agents look at the queue before starting other work.
-Neither a label nor a copy's size justifies a claim. Routine suites, typechecks, builds, deletions,
-installs and copies run unclaimed when a per-run check shows they fit, and so does a test known to
-fail falsely under load that is not itself a measurement: when it fails that way while work that
-could explain the failure ran, one rerun of the smallest equivalent run under a `timing` claim is
-evidence about that load, not a verdict. On Windows, compare the private bytes the run is expected
+Neither a label nor a copy's size justifies a claim. Without a need for quiet or ordering, suites,
+typechecks, builds, deletions, installs and copies run unclaimed when a per-run check shows they fit.
+That includes a test known to fail falsely under load unless it is itself a measurement.
+When it fails that way while work that could explain the failure ran, one rerun of the smallest
+equivalent run under a `timing` claim is evidence about that load, not a verdict.
+
+On Windows, compare the private bytes the run is expected
 to add over all its processes, not just working set, with free physical memory first and then
 with commit headroom, which a growing pagefile can keep large while physical memory runs short. On
 Linux, compare
@@ -646,10 +650,15 @@ other work is running on either system. If tight memory would make heavy runs
 collide, order them with `memory` claims and recheck the fit before starting. A
 grant reserves nothing.
 
-1. `hold` records the claim, purpose, class and estimated minutes.
+1. `hold` records the claim, purpose, class and estimated minutes. Join when ready to start within
+   minutes if granted now, even behind a busy holder. Say what needs quiet or ordering, why and until
+   what point. Estimate just that part, including setup and finish. Even for `load`, weigh the delay to
+   others against the cost of a safe break. Plan before launching a run that cannot pause.
+   Before accepting a costly wait, use `queue` to see the purpose and director. If the need is unclear
+   or a handoff looks possible, ask about your specific run outside the queue job.
 2. In a separate shell call, `wait --timeout <minutes>` confirms the grant and records the queue's
    `start` if it is not already recorded. Check the grant and any leftover-load warning. A notice
-   about your turn is information, not a grant; a nonzero exit never permits starting the work.
+   about your turn is information, not a grant; a nonzero `wait` never permits starting the work.
    `wait` is its own call so that the agent reads its result before anything starts: chained as
    `wait && work`, the work would start on a grant that carries a leftover-load warning, and one
    shell timeout would cover both the wait and the work.
@@ -675,8 +684,16 @@ grant reserves nothing.
    this `wait` was confirmed running is not sent when it exits. Its last locked step can still
    record a release or lapse that moves a different claim to the front; the ordinary pointer check
    for that claim then runs, as after any such step.
-3. Run the work separately, then `release` when finished or withdrawing. The
-   estimate is not a lease that permits stopping an overrun.
+3. Handle any leftover-load warning first (below). After a `timing` or `disk` grant, even one without
+   a warning, check separately for interference. Let a known short run finish and check again just
+   before starting. For a long or unknown delay, ask the owner or release and queue again later.
+   Run the work separately, then `release` when the claimed part ends or to withdraw. Agree helpers'
+   last steps in advance. Before releasing, end their permission to launch and let known covered work
+   finish, including a step already cleared to start. If a helper falls silent, check what you can;
+   don't wait just for a reply. Before release, warn affected claimants about continuing or uncertain
+   load: ordinary release sends no leftover-load warning. Release never proves quiet. If you can't use
+   your turn, consider withdrawing rather than making others wait. Later parts needing turns queue
+   again. The estimate is not a lease that permits stopping an overrun.
 
 An unused turn becomes eligible to lapse after ten minutes at the front. Another
 session's `hold` or blocked `wait` records the lapse; if the holder's own `wait`
@@ -688,8 +705,8 @@ claim released on host exit, or by idle release, sets the queue's leftover-load 
 it covered may still be running. The next claim to start receives the warning, which its `wait`
 reports with the grant, and that records the warning as passed on; until then it is pending, and
 a pending warning prevents closing the queue job or replacing it with the next numbered one. The
-warning does not stop the new holder from working: it tells that holder to check for surviving
-work before starting heavy work.
+warning stops nothing itself. Check for surviving work. If the load remains or can't be accounted
+for, keep the turn, don't start heavy work and ask the prior claimant's director or the user.
 
 When the current queue job has more than 20,000 records, `isc hold` can close it and open the next
 numbered one, once no claims are open and no leftover-load warning is pending; nobody creates the
@@ -714,8 +731,15 @@ does not end the window. An operational exit 0 reports `clear` and the holder, i
 `no machine queue` / `no open machine queue`. An explicit missing root, unreadable or inconsistent
 family, or newer incomplete candidate without a current queue fails. The check does not accept
 `--job`; it accepts optional `--uuid` for own-session exclusion, with no roster lookup. `--help`
-exits without checking. Gate each launch on current success; inspect plain `queue` for pending
-warnings and for work in line that could overlap a long run. A snapshot cannot reserve the machine.
+exits without checking. Require exit 0 before each ordinary disturbing launch, even in a script.
+Inspect plain `queue` for warnings and for quiet work in line that could overlap a long or hard-to-drain
+run; if it could, ask its owner or wait. A snapshot cannot reserve the machine.
+
+Only a helper confirmed by the holder or through its director for part of that same operation
+checks the exact started holder instead. Use your own identity. Before each such launch, on the
+agreed root, match the absolute `job` and `claimRef` in `queue --gate --json`'s `LOCKED` error
+details (exit 4, `started: true`), or the `job` and first claim's `claimRef` and non-null `start`
+in `queue --json`. Neither an exit code alone nor permission for unrelated work covers a start.
 
 ## Memory monitor
 
