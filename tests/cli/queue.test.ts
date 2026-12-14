@@ -513,7 +513,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   // Short anchors pin each decision without freezing the explanatory prose around it.
   const section = text.slice(text.indexOf("## Waiting for the whole machine"), text.indexOf("## Writing messages"));
   // A scarce opening can warrant a short turn; neither a long estimate nor a helper's start ends one.
-  for (const phrase of ["A short `load` turn can also give ready work a place when successive quiet turns leave no usable gap",
+  for (const phrase of ["successive quiet turns leave no usable gap", "a short `load` claim gives ready work a place in line, not permission to run between turns",
     "without a claim, even alongside `load`", "ready to start within minutes if granted now, even behind a busy holder",
     "Functional WSL runs sharing one VM take `load`", "Claim and estimate only the phase needing a turn",
     "Run preparation and cleanup outside a quiet turn unless they too need quiet", "what needs quiet or ordering, why and until what point",
@@ -521,11 +521,15 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
     "Require exit 0", "notice of a quiet turn may be late, stale or absent", "For both paths, scripts check before each launch",
     "Only for a helper's part in the holder's own operation", "confirmed for that exact claim", "verify instead before each start",
     "A waiver for unrelated work doesn't count", "Release when the claimed part ends", "Agree helpers' last steps up front",
-    "tell the holder before starting: agree a later release or wait", "Before release, close new starts, let known helper steps finish",
+    "get the holder's agreement to a later release directly or through its director before starting", "defer the step as ordinary work for a later turn",
+    "Before release, close new starts, let known helper steps finish",
     "warn affected claimants about continuing or uncertain load", "don't hold just for a reply", "Ordinary release gives no warning or proof of quiet",
     "Release when the quiet phase ends", "Load-tolerant cleanup can continue if eligible to run unclaimed",
-    "queue later parts needing turns", "release and hold again at the back when ready",
-    "after 10 minutes at the front without a `start`", "The grant already recorded `start`: no 10-minute lapse"]) expect(section).toContain(phrase);
+    "queue later parts needing turns", "`release` now or at a safe break and `hold` again at the back",
+    "A spoken yes doesn't open the gate", "Check again after release: another quiet claim may be first",
+    "within 10 minutes of reaching the front", "after 10 minutes at the front without a `start`", "The grant already recorded `start`: no 10-minute lapse",
+    "no prompt answer or no clear end within a few minutes, warn affected claimants, release and hold again later",
+    "keep the turn briefly and verify the load ended before starting", "If unsure after a pause or lost result, `wait` again"]) expect(section).toContain(phrase);
   for (const phrase of ["Whether or not a run takes a claim", "what else is running, claimed or not", "all its processes and any service or VM growth it causes",
     "when the fit is unclear, first try a smaller part that clearly fits", "a start check cannot stop a run that keeps growing",
     "private bytes, not working set", "free physical memory first, then commit headroom", "with slack for runs already growing",
@@ -554,7 +558,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   expect(text).not.toContain("## Contending for the host");
   expect(text).toContain("as its own shell call"); expect(text).toContain("separate call with its own timeout");
   for (const phrase of ["longer than the CLI wait, in milliseconds", "2100000", "Directors give their session ID",
-    "release ends the record, not the work", "keep the turn, do not start heavy work", "append lock is held", "repeated lock error",
+    "release ends the record, not the work", "If load remains or is unaccounted for, **do not start heavy work**", "append lock is held", "repeated lock error",
     "Do not post messages in the queue job", "Release before leaving"]) expect(text).toContain(phrase);
   // Host portability: queue commands run in the host's own OS and PID namespace; the memory check has a Linux form;
   // the manual ISC_HOST_PID clear has a PowerShell and a POSIX form.

@@ -658,6 +658,8 @@ grant reserves nothing.
    tolerate load belong outside the quiet turn. Even for `load`, weigh delay against the cost of
    a safe break. Plan before launching work that cannot pause. To avoid a costly wait, use `queue`
    while preparing to see the purpose and director. Ask about your specific run outside the queue job.
+   The holder can release now or at a safe break and hold again at the back when the next sensitive
+   phase is ready. An okay alone cannot open the gate. Check again: another quiet claim may be first.
 2. In a separate shell call, `wait --timeout <minutes>` confirms the grant and records the queue's
    `start` if it is not already recorded. Check the grant and any leftover-load warning. A notice
    about your turn is information, not a grant; a nonzero `wait` never permits starting the work.
@@ -710,7 +712,9 @@ it covered may still be running. The next claim to start receives the warning, w
 reports with the grant, and that records the warning as passed on; until then it is pending, and
 a pending warning prevents closing the queue job or replacing it with the next numbered one. The
 warning stops nothing itself. Check for surviving work. If the load remains or can't be accounted
-for, keep the turn, don't start heavy work and ask the prior claimant's director or the user.
+for, don't start heavy work. Ask the prior claimant's director or the user. Without a prompt answer
+and a clear end within a few minutes, warn affected claimants before releasing and hold again later.
+Otherwise keep the turn briefly and verify the load ended. Release does not clear the load.
 The grant already recorded `start`. Host exit or idle release can still end the turn; if unsure
 after a pause, `wait` again reports the grant and warning unless the claim was released.
 
@@ -746,8 +750,8 @@ checks the exact started holder instead. Use your own identity. Before each such
 agreed root, match the absolute `job` and `claimRef` in `queue --gate --json`'s `LOCKED` error
 details (exit 4, `started: true`), or the `job` and first claim's `claimRef` and non-null `start`
 in `queue --json`. Neither an exit code alone nor permission for unrelated work covers a start.
-If a step may outlast the planned release, tell the holder before starting. Agree a later release
-or wait.
+If a step may outlast the planned release, get the holder's agreement to a later release directly
+or through its director before starting. Otherwise defer it as ordinary work for a later turn.
 
 ## Memory monitor
 

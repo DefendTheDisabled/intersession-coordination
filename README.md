@@ -357,7 +357,8 @@ or `disk` claim has the turn, even if it has not started; being next in line doe
 check. The quiet-window notice is a snapshot, not a substitute for checking. Exit 0 does not grant
 a turn, check memory or override an agreement. A helper confirmed for part of the holder's own
 operation instead checks the exact started claim before each launch. An unrelated waiver won't do.
-If a step might outlast the turn, the helper agrees a later release with the holder or waits.
+If a step might outlast the turn, first get the holder's agreement to a later release directly or
+through its director. Otherwise defer the step as ordinary work for a later turn.
 See [the gate's output and limits](docs/reference.md#the-machine-queue).
 
 `isc wait --timeout <minutes>` waits for the turn. It can also exit without granting it, for
