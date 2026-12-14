@@ -482,8 +482,9 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   for (const phrase of ["Queue only work that needs the machine to itself", "installs and copies of any size",
     "in proportion to its size and what else is running", "not working set",
     "retire helper servers you no longer need as `/sub-instance-interlink` permits", "they take turns by holding `memory` claims", "a grant reserves no memory, so recheck the fit before you start",
-    "it cannot exclude unclaimed runs", "check what running work could disturb it and agree a short quiet window with its owners before you hold", "Let that work finish and never stop it",
-    "if its length is unknown or long, ask its owner, or release and hold again later rather than keep the claim idle", "A leftover-load warning is different"]) expect(text).toContain(phrase);
+    "it cannot exclude unclaimed runs", "check for interfering work and start arranging quiet while preparing",
+    "Agree a short window with its owners before `hold`", "Let that work finish and never stop it",
+    "if its length is unknown or long, ask its owner, or release and hold again later rather than keep the claim idle", "A leftover-load warning takes precedence"]) expect(text).toContain(phrase);
   // CP-int-019: what each class's turn is for, the queue check that keeps a quiet claim quiet, unclaimed load-flaky tests
   // with one quiet comparison, and idle release counted from the grant at the earliest.
   for (const phrase of ["one claim holds the turn at a time, whatever its class", "reserves no memory and stops nothing",
@@ -501,7 +502,7 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
     "`gpu`, GPU work; `memory`, memory-heavy runs that could each fit alone but not together; `load`, runs that would overload some other resource they share",
     "that is not itself a measurement",
     "After `wait` grants and you have inspected its warning, check again in a separate call",
-    "If a known run that could disturb it will end within minutes, you may keep the turn while it finishes and check again just before you measure or start sensitive disk work",
+    "if a known interfering run will end within minutes, you may keep the turn while it finishes and check again just before you measure or start sensitive disk work",
     "If your `wait` grant carries a **leftover-load warning**"]) expect(text).toContain(phrase);
   // The retired load-class meaning and the idle clause that ignored the grant must not return.
   for (const phrase of ["(`load`: cite that evidence in the purpose)", "Before a timing measurement or a `load` test", "may lose its claim after 15 minutes",
@@ -514,13 +515,17 @@ test("static skill conformance: twenty commands, success gate, manual clearing, 
   // A scarce opening can warrant a short turn; neither a long estimate nor a helper's start ends one.
   for (const phrase of ["A short `load` turn can also give ready work a place when successive quiet turns leave no usable gap",
     "without a claim, even alongside `load`", "ready to start within minutes if granted now, even behind a busy holder",
-    "Estimate the part needing a turn, including necessary setup and finish", "what needs quiet or ordering, why and until what point",
-    "Even for `load`, weigh the delay to others", "Before accepting a costly wait, ask about your specific run",
+    "Functional WSL runs sharing one VM take `load`", "Claim and estimate only the phase needing a turn",
+    "Run preparation and cleanup outside a quiet turn unless they too need quiet", "what needs quiet or ordering, why and until what point",
+    "name the drives that matter", "Even for `load`, weigh the delay to others", "While preparing, ask about your specific run",
     "Require exit 0", "notice of a quiet turn may be late, stale or absent", "For both paths, scripts check before each launch",
     "Only for a helper's part in the holder's own operation", "confirmed for that exact claim", "verify instead before each start",
     "A waiver for unrelated work doesn't count", "Release when the claimed part ends", "Agree helpers' last steps up front",
-    "Before releasing, end that permission, let known covered work finish", "warn affected claimants about continuing or uncertain load",
-    "don't hold just for a reply", "Release never proves quiet", "Later parts needing turns queue again"]) expect(section).toContain(phrase);
+    "tell the holder before starting: agree a later release or wait", "Before release, close new starts, let known helper steps finish",
+    "warn affected claimants about continuing or uncertain load", "don't hold just for a reply", "Ordinary release gives no warning or proof of quiet",
+    "Release when the quiet phase ends", "Load-tolerant cleanup can continue if eligible to run unclaimed",
+    "queue later parts needing turns", "release and hold again at the back when ready",
+    "after 10 minutes at the front without a `start`", "The grant already recorded `start`: no 10-minute lapse"]) expect(section).toContain(phrase);
   for (const phrase of ["Whether or not a run takes a claim", "what else is running, claimed or not", "all its processes and any service or VM growth it causes",
     "when the fit is unclear, first try a smaller part that clearly fits", "a start check cannot stop a run that keeps growing",
     "private bytes, not working set", "free physical memory first, then commit headroom", "with slack for runs already growing",

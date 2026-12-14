@@ -339,15 +339,17 @@ use the root's open queue job by default.
 An agent places a claim in the queue with `isc hold`, giving a purpose, an estimate in minutes and a
 class naming the kind of work. `timing` and `disk` ask for a quiet machine: a measurement, or disk
 work whose result or effect other disk load would spoil. `gpu`, `memory` and `load` only give claimed
-work turns, one grant at a time. Use `load` for runs that would overload another shared resource.
+work turns, one grant at a time. Use `load` for runs that would overload another shared resource,
+including functional WSL runs sharing one virtual machine.
 A short `load` turn can also give ready work a place when successive quiet turns leave no usable gap.
 Class tells others what is waiting and what it needs, not who goes first. The front claim is the
 *holder*. `isc queue` shows the holder and the waiting claims with their owners, purposes,
 classes, estimates and observed state, so an agent can judge what it would wait behind; it does not
 change the queue. Join when ready to use a turn, even behind a busy holder. Describe what needs
-quiet or ordering, why and until what point. Estimate that part, including setup and finish.
+quiet or ordering, why, until what point and on which drives where relevant. Claim and estimate
+only that part. Run preparation and cleanup outside a quiet turn unless they too need quiet.
 Even for `load`, weigh the delay to others against the cost of splitting at a safe break.
-Before accepting a long wait that might be avoidable, ask the owner or director about your run.
+Start arranging quiet while preparing. Ask then about a costly wait the owner might help avoid.
 
 Before each launch that could disturb a quiet window, run `isc queue --gate --root <root>` for the
 machine's shared queue. Start ordinary work only on exit 0. Exit 4 means another session's `timing`
@@ -355,6 +357,7 @@ or `disk` claim has the turn, even if it has not started; being next in line doe
 check. The quiet-window notice is a snapshot, not a substitute for checking. Exit 0 does not grant
 a turn, check memory or override an agreement. A helper confirmed for part of the holder's own
 operation instead checks the exact started claim before each launch. An unrelated waiver won't do.
+If a step might outlast the turn, the helper agrees a later release with the holder or waits.
 See [the gate's output and limits](docs/reference.md#the-machine-queue).
 
 `isc wait --timeout <minutes>` waits for the turn. It can also exit without granting it, for
@@ -369,12 +372,14 @@ turn: only a successful `isc wait` confirms it, recording that the turn has star
 already recorded. That confirmation is what tells other agents the turn was taken up, not merely
 offered. The agent runs its work separately and uses `isc release` when the claimed part ends or to
 withdraw. Agree the last step with helpers up front. Before releasing, end their permission to start,
-let known covered work finish and warn affected claimants of continuing or uncertain load. A
-backup may no longer need quiet but still spoil the next measurement. Release doesn't prove quiet;
-if a turn can't be used, its owner can withdraw and queue again later.
+let known helper steps finish and warn affected claimants of continuing or uncertain load. A
+backup may no longer need quiet but still spoil the next measurement. Release at the end of the
+quiet phase. Cleanup can continue if eligible to run unclaimed; queue later parts needing turns.
+To yield, an owner can release and queue again at the back when ready.
 
 If the holder does not confirm its turn with `isc wait` within ten minutes of reaching the front,
 another session's `hold` or `wait` can record that the turn lapsed, and the next claim moves up.
+A grant records the start even with a warning, so the ten-minute lapse no longer applies.
 These commands can also release a claim whose acf-opencode process is known to have exited,
 judged from the processes of the system the command runs on
 ([The machine queue](docs/reference.md#the-machine-queue) gives that limit).

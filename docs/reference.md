@@ -629,11 +629,13 @@ measurement, including a test whose result is a time or a throughput, and `disk`
 result or effect other disk load would spoil, such as a backup's snapshot, a timed read or a disk
 benchmark. Use it also for work that must take turns: `gpu`; `memory`, heavy runs that would collide
 when memory is tight; and `load`, runs that would overload another resource they share, such as one
-virtual machine. A short `load` turn can also put ready work between successive quiet turns when
+virtual machine. Functional WSL runs sharing one VM take `load`. A short `load` turn can also
+put ready work between successive quiet turns when
 there is no usable gap. Compatible work that needs no turn can run unclaimed alongside `load`.
 A label tells other agents what is waiting and what it needs, and does not change
-the order. Agree a short quiet window for a `timing` or `disk` claim with the owners of any work that
-would disturb it; that quiet holds only while agents look at the queue before starting other work.
+the order. While preparing, arrange a short quiet window for `timing` or `disk` with the owners of
+interfering work. A director can relay an assignment but cannot promise another agent's quiet.
+Which loads interfere depends on the phase; other agents still check the queue before each launch.
 Neither a label nor a copy's size justifies a claim. Without a need for quiet or ordering, suites,
 typechecks, builds, deletions, installs and copies run unclaimed when a per-run check shows they fit.
 That includes a test known to fail falsely under load unless it is itself a measurement.
@@ -651,11 +653,11 @@ collide, order them with `memory` claims and recheck the fit before starting. A
 grant reserves nothing.
 
 1. `hold` records the claim, purpose, class and estimated minutes. Join when ready to start within
-   minutes if granted now, even behind a busy holder. Say what needs quiet or ordering, why and until
-   what point. Estimate just that part, including setup and finish. Even for `load`, weigh the delay to
-   others against the cost of a safe break. Plan before launching a run that cannot pause.
-   Before accepting a costly wait, use `queue` to see the purpose and director. If the need is unclear
-   or a handoff looks possible, ask about your specific run outside the queue job.
+   minutes if granted now, even behind a busy holder. Say what needs quiet or ordering, why, until
+   what point and which drives matter. Estimate just that phase. Preparation and cleanup that
+   tolerate load belong outside the quiet turn. Even for `load`, weigh delay against the cost of
+   a safe break. Plan before launching work that cannot pause. To avoid a costly wait, use `queue`
+   while preparing to see the purpose and director. Ask about your specific run outside the queue job.
 2. In a separate shell call, `wait --timeout <minutes>` confirms the grant and records the queue's
    `start` if it is not already recorded. Check the grant and any leftover-load warning. A notice
    about your turn is information, not a grant; a nonzero `wait` never permits starting the work.
@@ -687,15 +689,17 @@ grant reserves nothing.
 3. Handle any leftover-load warning first (below). After a `timing` or `disk` grant, even one without
    a warning, check separately for interference. Let a known short run finish and check again just
    before starting. For a long or unknown delay, ask the owner or release and queue again later.
-   Run the work separately, then `release` when the claimed part ends or to withdraw. Agree helpers'
-   last steps in advance. Before releasing, end their permission to launch and let known covered work
+   Run the work separately, then `release` when the claimed part ends or to withdraw. End a quiet
+   turn when quiet is no longer needed. Cleanup may continue if eligible to run unclaimed; queue
+   later parts that need turns. Agree helpers' last steps in advance.
+   Before releasing, end their permission to launch and let known helper steps
    finish, including a step already cleared to start. If a helper falls silent, check what you can;
    don't wait just for a reply. Before release, warn affected claimants about continuing or uncertain
    load: ordinary release sends no leftover-load warning. Release never proves quiet. If you can't use
-   your turn, consider withdrawing rather than making others wait. Later parts needing turns queue
-   again. The estimate is not a lease that permits stopping an overrun.
+   your turn, consider yielding. Release and hold again at the back when ready. The estimate is not
+   a lease that permits stopping an overrun.
 
-An unused turn becomes eligible to lapse after ten minutes at the front. Another
+Only a turn with no recorded `start` can lapse after ten minutes at the front. Another
 session's `hold` or blocked `wait` records the lapse; if the holder's own `wait`
 wins the lock first, it can still obtain the grant. The same commands release
 claims whose recorded host PID is positively absent. A `release`, `hold` or `wait` that moves a
@@ -707,6 +711,8 @@ reports with the grant, and that records the warning as passed on; until then it
 a pending warning prevents closing the queue job or replacing it with the next numbered one. The
 warning stops nothing itself. Check for surviving work. If the load remains or can't be accounted
 for, keep the turn, don't start heavy work and ask the prior claimant's director or the user.
+The grant already recorded `start`. Host exit or idle release can still end the turn; if unsure
+after a pause, `wait` again reports the grant and warning unless the claim was released.
 
 When the current queue job has more than 20,000 records, `isc hold` can close it and open the next
 numbered one, once no claims are open and no leftover-load warning is pending; nobody creates the
@@ -740,6 +746,8 @@ checks the exact started holder instead. Use your own identity. Before each such
 agreed root, match the absolute `job` and `claimRef` in `queue --gate --json`'s `LOCKED` error
 details (exit 4, `started: true`), or the `job` and first claim's `claimRef` and non-null `start`
 in `queue --json`. Neither an exit code alone nor permission for unrelated work covers a start.
+If a step may outlast the planned release, tell the holder before starting. Agree a later release
+or wait.
 
 ## Memory monitor
 
