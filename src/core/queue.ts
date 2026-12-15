@@ -1,4 +1,5 @@
 /** Whole-machine queue. No authoritative queue state survives outside the log. */
+import type { BigIntStats } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { entryAt } from "./entry.js";
@@ -6,7 +7,7 @@ import { fail, IscError } from "./errors.js";
 import { resolveParticipant } from "./identity.js";
 import { hostExitReason, idleReleaseReason, type IscEvent, isSafeSeq, nowTs, sessionOf, tsToInstant } from "./model.js";
 import { checkLiveJob } from "./paths.js";
-import { type JobState, ownClaim, precondition, replay } from "./replay.js";
+import { type JobState, ownClaim, precondition, snapshotReplay } from "./replay.js";
 import { isPositivelyDead, type LockedJob, type Warn, withJobLock } from "./store.js";
 import type { Reach, Pointer, ReachAddressee } from "./reach.js";
 import type { StarterGone } from "./starter.js";
@@ -43,7 +44,7 @@ export function quietWindow(state: JobState, sessionId: string | undefined) {
 
 const relQueue = (folder: string, name: string) => (basename(folder) === "_archive" ? `global/_archive/${name}` : `global/${name}`);
 /** Names reserve ordinals even before validity; only valid open jobs can be current. */
-export async function queueFamily(root: string) {
+export async function queueFamily(root: string, locked?: LockedJob) {
   // A folder that is not there holds no queue; one that is there but cannot be listed, such as a link to a disconnected
   // archive volume, would hide ordinals already used, so it stops the command.
   const entries = (dir: string) => readdir(dir, { withFileTypes: true }).catch(async (e) => {
@@ -70,7 +71,10 @@ export async function queueFamily(root: string) {
       if (!Number.isSafeInteger(n)) throw fail("VALIDATION", `queue ordinal is not a safe integer: ${entry.name}`);
       max = Math.max(max, n);
       if (archived) { existed = true; completed = Math.max(completed, n); continue; }
-      const dir = join(folder, entry.name), live = await checkLiveJob(dir);
+      const dir = join(folder, entry.name);
+      // Only this exact job has a fresh replay under the caller's lock. Still check its
+      // files, plan and founding records, and inspect every other family member normally.
+      const live = await checkLiveJob(dir, locked?.jobDir === dir ? async () => locked.state : undefined);
       if (!live.ok && live.unknown) {
         throw fail("INTERNAL", `machine queue global/${entry.name} could not be read (${live.reason}), so which queue is current is unknown; nothing was changed`, { job: dir });
       }
@@ -256,8 +260,11 @@ const ordinaryContention = (e: unknown) => e instanceof IscError && e.code === "
 const transientRead = (e: unknown) => ["EACCES", "EPERM", "EBUSY", "EAGAIN", "EINTR", "ENOENT", "ESTALE", "ETIMEDOUT"]
   .includes((e as NodeJS.ErrnoException)?.code ?? "");
 
-export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeoutMs: number, warn: Warn, runtime: QueueRuntime = SYSTEM, check?: () => Promise<unknown>, effects?: QueueReach, starterGone?: StarterGone) {
+export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeoutMs: number, warn: Warn, runtime: QueueRuntime = SYSTEM, check?: (job: LockedJob) => Promise<unknown>, effects?: QueueReach, starterGone?: StarterGone) {
   const eventsPath = join(jobDir, "events.jsonl");
+  const fold = snapshotReplay();
+  // A missing identity disables reuse, not the locked decision on the bytes just read.
+  const lockedReplay = async (raw: Buffer) => fold(raw, await stat(eventsPath, { bigint: true }).catch(() => undefined));
   const ref = (seq: number) => `${basename(jobDir)}#${seq}`;
   // A wait whose starter has exited takes no turn, since nobody is left to use it (starter.ts). It still
   // runs its locked step first, so due observations are recorded and a release or an earlier start is
@@ -269,14 +276,14 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
   let state: JobState | undefined;
   let registered = false;
   let refreshed = -Infinity;
-  let metadata = { size: -1, mtimeMs: -1 };
+  let metadata: BigIntStats | undefined;
   let idle: Awaited<ReturnType<QueueReach["sample"]>>, actor = "";
   // `known`: a starter exit already observed by this invocation. It bars a new start even if the PID
   // later answers again (reused), while due observations and an earlier start are still reported.
   const step = async (known?: string) => {
     let before: number | undefined, after: number | undefined, released: typeof idle, granted = false;
     try { return await withJobLock(jobDir, warn, async (job) => {
-    await check?.();
+    await check?.(job);
     const me = queueActor(job.state, identity);
     actor = me.by; before = job.state.claims[0]?.record.seq;
     try {
@@ -319,11 +326,11 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
     }
     // Sample while still locked: sampling after unlock could hide a release that
     // lands between this replay and the sample, delaying a grant until refresh.
-    metadata = await stat(eventsPath);
+    metadata = await stat(eventsPath, { bigint: true });
     refreshed = runtime.monotonic();
     return null;
     } finally { after = job.state.claims[0]?.record.seq; }
-    }); } finally {
+    }, lockedReplay); } finally {
       idle = undefined;
       const remaining = granted ? Infinity : Math.max(0, deadline - runtime.monotonic());
       if (released) await effects?.released(jobDir, released, actor, remaining);
@@ -349,8 +356,9 @@ export async function waitForTurn(jobDir: string, identity: QueueIdentity, timeo
         : "its claim was not checked, because the append lock was busy: run isc queue, then wait again from a live shell or release it");
     }
     try {
-      const next = await stat(eventsPath);
-      if (next.size !== metadata.size || next.mtimeMs !== metadata.mtimeMs) state = replay(await readFile(eventsPath));
+      const next = await stat(eventsPath, { bigint: true });
+      if (!metadata || next.size !== metadata.size || next.mtimeNs !== metadata.mtimeNs
+        || next.dev !== metadata.dev || next.ino !== metadata.ino) state = fold(await readFile(eventsPath), next).state;
       metadata = next; // A failed read must not absorb the change that needs replay.
     } catch (e) {
       if (!transientRead(e)) throw e;

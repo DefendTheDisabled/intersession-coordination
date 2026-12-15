@@ -1208,12 +1208,12 @@ async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   }
   let addr = opt(p, "--job") ? await resolver.job(opt(p, "--job")!) : undefined;
   const root = addr ? dirname(dirname(addr.dir)) : await resolver.root();
-  const check = () => queueFamily(root);
+  const check = (locked?: LockedJob) => queueFamily(root, locked);
   const create = (id: string) => cmdInit({ command: "init", positionals: [], flags: new Map([["--job", join(root, "global", id)], ["--uuid", identity.supplied!]]) }, resolver, cfg, true);
-  const family = await check();
+  let { current, existed } = await check();
   if (!addr) {
-    const current = family.current ?? (p.command === "hold" ? await nextQueue(root, create) : null);
-    if (!current) throw fail("NOT_FOUND", family.existed ? "machine queue has no open job" : "machine queue not open yet");
+    if (!current && p.command === "hold") current = await nextQueue(root, create);
+    if (!current) throw fail("NOT_FOUND", existed ? "machine queue has no open job" : "machine queue not open yet");
     addr = await resolver.job(current.dir);
   }
   const followsFamily = addr.project === "global" && QUEUE_ID.test(addr.id);
@@ -1221,14 +1221,20 @@ async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   let result: Record<string, unknown> | null;
   for (;;) {
     p.flags.set("--job", addr.dir);
-    const { state } = await liveJob(resolver, p);
+    // The family scan already validated its open job. Other explicit addresses (including
+    // closed predecessors) still need ordinary live-job resolution and diagnostics.
+    let state: JobState;
+    if (current?.dir === addr.dir) {
+      state = current.state;
+      emitReplayWarnings(state);
+    } else ({ state } = await liveJob(resolver, p));
     if (state.closed && p.command !== "hold" && p.command !== "queue") throw fail("NOT_FOUND", `machine queue job is closed: ${addr.canonical}`);
     if (p.command === "queue") result = queueView(state);
     else if (p.command === "wait") result = await waitForTurn(addr.dir, identity, timeout * 60_000, warn, undefined, check, effects, starterGone);
     else {
       let before: number | undefined, after: number | undefined, actor = "";
       try { result = await withJobLock(addr.dir, warn, async (job) => {
-      await check();
+      await check(job);
       if (job.state.closed) return null;
       before = job.state.claims[0]?.record.seq;
       if (p.command === "hold") await joinQueue(job, identity.supplied!);
@@ -1256,7 +1262,8 @@ async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
     }
     if (result) break;
     if (!followsFamily || p.command !== "hold") throw fail(p.command === "hold" ? "VALIDATION" : "NOT_FOUND", `machine queue job is closed: ${addr.canonical}`);
-    addr = await resolver.job((await nextQueue(root, create)).dir);
+    current = await nextQueue(root, create);
+    addr = await resolver.job(current.dir);
   }
   const ref = (seq: number) => `${addr.id}#${seq}`;
   if (typeof result.claim === "number") result.claimRef = ref(result.claim);

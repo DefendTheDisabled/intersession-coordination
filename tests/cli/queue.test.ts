@@ -10,6 +10,7 @@ import { replay } from "../../src/core/replay.js";
 const PKG = join(import.meta.dir, "../..");
 const CLI = join(PKG, "src/cli/isc.ts"), FAST = join(PKG, "tests/helpers/queue-fast-cli.ts");
 const ROLL = join(PKG, "tests/helpers/queue-rollover-cli.ts");
+const COUNT = join(PKG, "tests/helpers/queue-reader-cli.ts");
 const A = "A@demo:ses_a", B = "B@demo:ses_b", D = "Director@demo:ses_d";
 const JOB = "global/host-queue-1";
 let root: string, job: string, xdg: string;
@@ -72,6 +73,33 @@ test("hold defaults to the global family; queue is identity-free, read-only and 
   expect(await readFile(join(job, "events.jsonl"))).toEqual(before);
   const human = await run(["queue"]); expect(human.code).toBe(0);
   for (const s of [A, B, D, "6 records", "gpu 10m", "not waiting", "process unknown"]) expect(human.stdout).toContain(s);
+});
+
+test("queue-reader: plain inspection uses the family snapshot, as gate does, without losing replay warnings", async () => {
+  const path = join(job, "events.jsonl");
+  await writeFile(path, (await readFile(path, "utf8")) + "bad line\n");
+  const counts = JSON.stringify({ pathReads: 1, handleReads: 0, full: 1 });
+  const gate = await run(["queue", "--gate", "--json"], {}, COUNT);
+  expect(json(gate).gate).toBe("clear");
+  expect(gate.stderr.trim()).toBe(counts);
+  for (const selection of [[], ["--job", JOB]]) {
+    const r = await run(["queue", ...selection, "--json"], {}, COUNT);
+    expect(json(r).recordCount).toBe(4);
+    expect(r.stderr.trim().split(/\r?\n/)).toEqual(["isc: 5: skipped: not a parseable JSON object", counts]);
+  }
+});
+
+test("queue-reader: registration, unchanged refresh, changed poll and grant read only the necessary snapshots", async () => {
+  json(await hold()); json(await hold("ses_b"));
+  const r = await run(["wait", "--job", JOB, "--uuid", "ses_b", "--timeout", "1", "--json"], {}, COUNT);
+  expect(json(r)).toMatchObject({ claim: 6, start: 10, result: "granted" });
+  expect(r.stderr.trim().split(/\r?\n/).map((line) => JSON.parse(line))).toEqual([
+    { pathReads: 2, handleReads: 1, full: 2 }, // preflight, lock entry, wait readback
+    { pathReads: 0, handleReads: 1, full: 0 }, // recheck under lock, even without a metadata change
+    { pathReads: 1, handleReads: 0, full: 0 }, // another wait: read the bytes but fold only the suffix
+    { pathReads: 2, handleReads: 1, full: 0 }, // release, lock entry, accepted start readback
+  ]);
+  expect((await log()).warnings).toEqual([]);
 });
 
 test("explicit --job addresses a non-family field queue without creating an absent one", async () => {

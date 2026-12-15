@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type IscEvent, nowTs, serializeEvent, sessionOf, validateShape } from "../../src/core/model.js";
-import { isTerminal, ownClaim, replay, unreadFor } from "../../src/core/replay.js";
+import { isTerminal, ownClaim, replay, replayChunk, snapshotReplay, unreadFor } from "../../src/core/replay.js";
 import { appendQueue, LAPSE_MS, LAPSE_REASON, observeQueue, processStatus, queueView, type QueueRuntime, waitForTurn } from "../../src/core/queue.js";
 import { type LockedJob, withJobLock } from "../../src/core/store.js";
 
@@ -291,6 +291,66 @@ test("two real-lock observers of an exited claim record exactly one accepted rel
   const s = await fromDisk(dir);
   expect(s.events.filter((e) => e.kind === "release" && e.claim === 6)).toHaveLength(1);
   expect(s.warnings).toHaveLength(0);
+});
+
+const file = (bytes: Buffer, ino = 1n) => ({ dev: 2n, ino, size: BigInt(bytes.length) });
+
+test("queue-reader: a verified append matches cold replay without mutating an earlier wait or warning", () => {
+  const fold = snapshotReplay();
+  const initial = Buffer.from(encode([...base, claim(A, { host_pid: 101 }), { kind: "start", claim: 6 }, claim(B)]));
+  const before = fold(initial, file(initial));
+  expect(fold(Buffer.from(initial), file(initial))).toBe(before);
+  const reason = "host process 101 exited while running; check for leftover load";
+  const more = Buffer.from(initial.toString() + encode([
+    { seq: 9, kind: "wait", by: B, claim: 8, pid: 123 }, { seq: 10, kind: "release", by: B, claim: 6, reason },
+    { seq: 11, kind: "start", by: B, claim: 8 },
+  ]));
+  const grown = fold(more, file(more));
+  expect(grown.state.openRecord).toBe(before.state.openRecord);
+  expect(grown).toEqual(replayChunk(more));
+  expect(grown.state.claims[0]!.grantWarning?.claim.seq).toBe(6);
+  expect(before).toEqual(replayChunk(initial));
+  // A smaller log and a larger one edited well before a matching boundary both need cold replay.
+  const short = fold(initial, file(initial));
+  expect(short.state.openRecord).not.toBe(grown.state.openRecord);
+  expect(short).toEqual(before);
+  const rewritten = Buffer.from(more.toString().replace("work A@", "task A@"));
+  expect(rewritten.subarray(initial.length - 64, initial.length)).toEqual(initial.subarray(-64));
+  const changed = fold(rewritten, file(rewritten));
+  expect(changed).toEqual(replayChunk(rewritten));
+  expect(changed.state.claims[0]!.grantWarning?.claim.note).toBe(`task ${A}`);
+});
+
+test("queue-reader: replacement, missing identity and mismatched byte count invalidate even a matching prefix", () => {
+  const bytes = Buffer.from(encode([...base, claim()]));
+  for (const stamp of [file(bytes, 2n), { ...file(bytes), dev: 3n }, file(bytes, 0n), undefined, { ...file(bytes), size: 1n }]) {
+    const fold = snapshotReplay(), before = fold(bytes, file(bytes));
+    const after = fold(Buffer.from(bytes), stamp);
+    expect(after).toEqual(before);
+    expect(after.state.openRecord).not.toBe(before.state.openRecord);
+    expect(fold(bytes, file(bytes)).state.openRecord).not.toBe(after.state.openRecord);
+  }
+});
+
+test("queue-reader: torn bytes reserve nothing; an LF-complete rejected record reserves its sequence", () => {
+  const fold = snapshotReplay();
+  const prefix = Buffer.from(encode([...base, claim()]));
+  const before = fold(prefix, file(prefix));
+  const invalid = Buffer.from('{"seq":50,"kind":"invalid","note":"café"}\n');
+  for (const cut of [invalid.indexOf("é") + 1, invalid.length - 1]) {
+    const partial = Buffer.concat([prefix, invalid.subarray(0, cut)]);
+    const p = fold(partial, file(partial));
+    expect(p).toEqual(replayChunk(partial));
+    expect(p.state.highWater).toBe(6); expect(p.state.unterminatedTail).toBe(true);
+    expect(p.state.openRecord).not.toBe(before.state.openRecord);
+  }
+  const bad = Buffer.concat([prefix, invalid]), rejected = fold(bad, file(bad));
+  expect(rejected.state.highWater).toBe(50);
+  const suffix = Buffer.from(encode([{ seq: 50, kind: "release", claim: 6 }, { seq: 51, kind: "release", claim: 6 }]));
+  const complete = Buffer.concat([bad, suffix]), after = fold(complete, file(complete));
+  expect(after).toEqual(replayChunk(complete));
+  expect(after.state.warnings.map((w) => w.line)).toEqual([7, 8]);
+  expect(after.lines).toBe(9); expect(after.state.claims).toHaveLength(0);
 });
 
 test("wait grants within one short poll of release, appending one wait then one accepted start", async () => {

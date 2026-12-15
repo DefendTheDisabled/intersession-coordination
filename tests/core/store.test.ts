@@ -145,6 +145,19 @@ describe("tail repair (§7.2)", () => {
     expect(st.warnings).toHaveLength(0);
   });
 
+  test("queue-reader: locked scan counts retained lines but allocates above reserved sequences, not torn ones", async () => {
+    const valid = SETUP + 'bad middle\n{"seq":20}\n';
+    const dir = await newJob(valid + 'bad last\n{"seq":90}');
+    const warnings: string[] = [];
+    await withJobLock(dir, collect(warnings), async (job) => {
+      expect(job.state).toEqual(replay(valid));
+      expect(await job.append((seq) => ({ seq, kind: "leave", ts: nowTs(), by: B }))).toEqual([{ seq: 21, line: 6 }]);
+      expect(job.state).toEqual(replay(await readFile(job.eventsPath)));
+      expect(job.state.warnings.map((w) => w.line)).toEqual([4, 5]);
+    });
+    expect(warnings).toHaveLength(2);
+  });
+
   test("the bytes cut are cut from the log that was read, even when the job's path leads elsewhere by then", async () => {
     // Two jobs of one name under two folders, and a link that leads to the first. The warning about the
     // torn tail comes after the log is read and before the cut; the link is re-pointed to the second

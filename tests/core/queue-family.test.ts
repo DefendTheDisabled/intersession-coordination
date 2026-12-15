@@ -230,6 +230,21 @@ test("Q-R9 pending warning prevents closing until a warned start and release", (
   expect(isTerminal(closed)).toBe(true); expect(closed.warnings).toHaveLength(1); // only the rejected sequence 7
 });
 
+test("queue-reader: locked reuse still checks the plan, founding join and every other job", async () => {
+  await job(1, [claim()]);
+  await withJobLock(dir(1), quiet, async (locked) => {
+    expect((await queueFamily(root, locked)).current?.state).toBe(locked.state);
+    await job(2, [{ kind: "job_close" }]);
+    expect((await queueFamily(root, locked)).current?.id).toBe("host-queue-1");
+    await unlink(join(dir(1), "plan.md"));
+    expect((await queueFamily(root, locked)).current).toBeUndefined();
+  });
+  await populate(dir(1), [BASE[0]!, BASE[2]!]); // readable but no join by its creator
+  await withJobLock(dir(1), quiet, async (locked) => {
+    expect((await queueFamily(root, locked)).current).toBeUndefined();
+  });
+});
+
 test("a running wait never follows a successor's colliding claim sequence", async () => {
   await job(1, [claim(), { kind: "start", claim: 4 }, claim(B)]); const f = clock(); let changed = false;
   f.runtime.sleep = async (ms) => {
@@ -240,7 +255,7 @@ test("a running wait never follows a successor's colliding claim sequence", asyn
     });
     await job(2, [claim(), { kind: "start", claim: 4 }, claim(B)]);
   };
-  await expect(waitForTurn(dir(1), { supplied: B }, 20, quiet, f.runtime, () => queueFamily(root))).rejects.toMatchObject({
+  await expect(waitForTurn(dir(1), { supplied: B }, 20, quiet, f.runtime, (locked) => queueFamily(root, locked))).rejects.toMatchObject({
     code: "NOT_FOUND", message: expect.stringContaining("claim host-queue-1#6 released"), details: { job: dir(1), claim: 6 },
   });
   expect((await state(2)).claims.find((c) => c.record.seq === 6)?.start).toBeNull();
@@ -249,7 +264,7 @@ test("a running wait never follows a successor's colliding claim sequence", asyn
 test("a bound wait's later locked step refuses newly duplicated open jobs before any grant", async () => {
   await job(1, [claim(), { kind: "start", claim: 4 }, claim(B)]); const f = clock();
   f.runtime.sleep = async (ms) => { f.advance(ms); if (f.polls() === 1) await job(2); };
-  await expect(waitForTurn(dir(1), { supplied: B }, 20, quiet, f.runtime, () => queueFamily(root))).rejects.toMatchObject({ code: "VALIDATION", message: expect.stringContaining("multiple open machine queues") });
+  await expect(waitForTurn(dir(1), { supplied: B }, 20, quiet, f.runtime, (locked) => queueFamily(root, locked))).rejects.toMatchObject({ code: "VALIDATION", message: expect.stringContaining("multiple open machine queues") });
   const old = await state(1); expect(old.events.filter((e) => e.kind === "wait")).toHaveLength(1);
   expect(old.claims.find((c) => c.record.seq === 6)?.start).toBeNull(); expect(old.warnings).toEqual([]);
 });

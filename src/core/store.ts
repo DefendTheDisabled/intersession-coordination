@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fail, internal } from "./errors.js";
 import { type IscEvent, serializeEvent } from "./model.js";
 import { FILE_MODE } from "./modes.js";
-import { type JobState, replay } from "./replay.js";
+import { type JobState, type ReplayPrefix, replayChunk } from "./replay.js";
 
 export type Warn = (message: string) => void;
 
@@ -200,9 +200,9 @@ export async function stillMine(lockPath: string): Promise<boolean> {
  *
  * The log is read and truncated through one open file, so the bytes cut are the ones
  * judged torn, in the file that was read, even if the job's path leads to another
- * folder by the time the cut is made.
+ * folder by the time the cut is made. Return the retained bytes for the locked scan.
  */
-export async function repairTail(eventsPath: string, warn: Warn): Promise<void> {
+export async function repairTail(eventsPath: string, warn: Warn): Promise<Buffer> {
   let fh: FileHandle;
   try {
     fh = await open(eventsPath, "r+");
@@ -210,13 +210,13 @@ export async function repairTail(eventsPath: string, warn: Warn): Promise<void> 
     throw internal("reading events.jsonl for tail repair", err);
   }
   try {
-    await repairOpenTail(fh, eventsPath, warn);
+    return await repairOpenTail(fh, eventsPath, warn);
   } finally {
     await fh.close();
   }
 }
 
-async function repairOpenTail(fh: FileHandle, eventsPath: string, warn: Warn): Promise<void> {
+async function repairOpenTail(fh: FileHandle, eventsPath: string, warn: Warn): Promise<Buffer> {
   let buf: Buffer;
   try {
     buf = await fh.readFile();
@@ -247,6 +247,7 @@ async function repairOpenTail(fh: FileHandle, eventsPath: string, warn: Warn): P
       throw internal("truncating an invalid events.jsonl tail", err);
     }
   }
+  return buf;
 }
 
 function isParseableJson(text: string): boolean {
@@ -258,20 +259,14 @@ function isParseableJson(text: string): boolean {
   }
 }
 
-/** Count complete lines by LF BYTE, so multi-byte records cannot skew the count. */
-function countLines(raw: Buffer): number {
-  let n = 0;
-  for (let i = 0; i < raw.length; i++) if (raw[i] === LF) n++;
-  return n;
-}
-
 /**
  * Run `fn` while holding the job's append lock, with the tail repaired and the log
  * replayed. The lock is held across repair, scan, recheck, allocation, append and
  * fsync — and, for callers that need it, across front-matter replacement and the
  * synchronous Git boundary commit (§7.1).
  */
-export async function withJobLock<T>(jobDir: string, warn: Warn, fn: (job: LockedJob) => Promise<T>): Promise<T> {
+export async function withJobLock<T>(jobDir: string, warn: Warn, fn: (job: LockedJob) => Promise<T>,
+  fold: (raw: Buffer) => ReplayPrefix | Promise<ReplayPrefix> = replayChunk): Promise<T> {
   const lockPath = join(jobDir, ".lock");
   const eventsPath = join(jobDir, "events.jsonl");
   await acquire(lockPath, warn);
@@ -282,15 +277,13 @@ export async function withJobLock<T>(jobDir: string, warn: Warn, fn: (job: Locke
     if (!(await stillMine(lockPath))) {
       throw fail("LOCKED", `append lock ${lockPath} no longer names this process`, { lock: lockPath });
     }
-    await repairTail(eventsPath, warn);
-    let raw = await readFile(eventsPath);
-    let lineCount = countLines(raw);
+    let log = await fold(await repairTail(eventsPath, warn));
 
     const job: LockedJob = {
       jobDir,
       eventsPath,
       lockPath,
-      state: replay(raw),
+      state: log.state,
       async append(...makers) {
         if (!(await stillMine(lockPath))) {
           throw fail("LOCKED", `append aborted: ${lockPath} no longer names this process`, { lock: lockPath });
@@ -303,7 +296,7 @@ export async function withJobLock<T>(jobDir: string, warn: Warn, fn: (job: Locke
             throw fail("INTERNAL", `sequence space exhausted for job ${jobDir}`, { job: jobDir });
           }
           payload += `${serializeEvent((makers[i] as (s: number) => IscEvent)(seq))}\n`;
-          results.push({ seq, line: lineCount + i + 1 });
+          results.push({ seq, line: log.lines + i + 1 });
         }
 
         let fh;
@@ -328,9 +321,9 @@ export async function withJobLock<T>(jobDir: string, warn: Warn, fn: (job: Locke
           await fh.close();
         }
 
-        raw = await readFile(eventsPath);
-        lineCount = countLines(raw);
-        job.state = replay(raw);
+        // Re-derive from what reached the file, not the payload we intended to append.
+        log = await fold(await readFile(eventsPath));
+        job.state = log.state;
         return results;
       },
     };

@@ -6,6 +6,7 @@
  * `events.jsonl` in physical file order. Nothing else is authoritative and nothing
  * here consults configuration (AC30).
  */
+import type { BigIntStats } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { lstatOrAbsent } from "./entry.js";
 import { fail } from "./errors.js";
@@ -148,6 +149,28 @@ export interface ReplayPrefix {
   state: JobState;
   /** Physical complete lines, including skipped ones. */
   lines: number;
+}
+
+/** One wait's private snapshot. The caller always supplies fresh bytes, including under the
+ * append lock. Identity and length alone cannot rule out a rewrite followed by growth. */
+export function snapshotReplay() {
+  type File = Pick<BigIntStats, "dev" | "ino" | "size">;
+  let previous: { file: File; raw: Buffer; log: ReplayPrefix } | undefined;
+  return (raw: Buffer, file?: File): ReplayPrefix => {
+    const prior = previous;
+    previous = undefined;
+    if (typeof file?.dev !== "bigint" || typeof file.ino !== "bigint" || file.ino <= 0n
+      || BigInt(raw.length) !== file.size || (raw.length > 0 && raw.at(-1) !== LF_BYTE)) {
+      return replayChunk(raw);
+    }
+    let log: ReplayPrefix;
+    if (prior && prior.file.dev === file.dev && prior.file.ino === file.ino && raw.length >= prior.raw.length
+      && raw.subarray(0, prior.raw.length).equals(prior.raw)) {
+      log = raw.length === prior.raw.length ? prior.log : replayChunk(raw.subarray(prior.raw.length), prior.log);
+    } else log = replayChunk(raw);
+    previous = { file, raw, log };
+    return log;
+  };
 }
 
 /**
