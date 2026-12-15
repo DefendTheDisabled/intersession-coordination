@@ -30,7 +30,7 @@ mock.module("node:fs/promises", () => ({ ...fs,
   },
 }));
 
-// Only replace the clock and the other writer. Keep the CLI's own family check and locked read path.
+// Keep the CLI's own family check and locked read path; no starter or notification effects here.
 const queue = await import("../../src/core/queue.js"), wait = queue.waitForTurn;
 mock.module("../../src/core/queue.js", () => ({ ...queue,
   waitForTurn: (...args: Parameters<typeof wait>) => {
@@ -44,6 +44,10 @@ mock.module("../../src/core/queue.js", () => ({ ...queue,
         if (t === 0) { t = 30_000; return; }
         if (t > 32_000 || parse(await fs.readFile(join(dir, "../../owner.json"), "utf8")).kind !== "queue-cli-test")
           throw Error("unexpected poll or fixture");
+        if (t === 32_000 && process.env.REWRITE_PREDECESSOR) {
+          const old = join(dir, "../host-queue-1/events.jsonl");
+          await fs.writeFile(old, (await fs.readFile(old, "utf8")).replace('"past"', '"edit"'));
+        }
         const rows = (await fs.readFile(path, "utf8")).trimEnd().split("\n").map((line) => parse(line) as IscEvent);
         const claim = rows.filter((r) => r.kind === "claim")[t === 30_000 ? 1 : 0]!;
         await fs.appendFile(path, serializeEvent({ seq: rows.at(-1)!.seq + 1, ts: nowTs(), by: claim.by, claim: claim.seq,

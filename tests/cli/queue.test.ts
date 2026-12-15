@@ -102,6 +102,27 @@ test("queue-reader: registration, unchanged refresh, changed poll and grant read
   expect((await log()).warnings).toEqual([]);
 });
 
+test("queue-reader: recheck each closed predecessor's bytes but only replay the one rewritten", async () => {
+  json(await hold()); json(await hold("ses_b"));
+  const active = await readFile(join(job, "events.jsonl"), "utf8");
+  const closed = active.split("\n").slice(0, 4).join("\n") + "\n" +
+    serializeEvent({ seq: 5, kind: "job_close", ts: nowTs(), by: A, note: "past" }) + "\n";
+  for (const n of [1, 2, 3]) {
+    const dir = join(root, "global", `host-queue-${n}`);
+    await mkdir(dir, { recursive: true }); await writeFile(join(dir, "plan.md"), "");
+    await writeFile(join(dir, "events.jsonl"), n === 3 ? active : closed);
+  }
+  const r = await run(["wait", "--uuid", "ses_b", "--timeout", "1", "--json"], { REWRITE_PREDECESSOR: "1" }, COUNT);
+  expect(json(r)).toMatchObject({ claimRef: "host-queue-3#6", start: 10, result: "granted" });
+  expect(r.stderr.trim().split(/\r?\n/).map((line) => JSON.parse(line))).toEqual([
+    { pathReads: 6, handleReads: 1, full: 6 }, // preflight and initial locked check each see three jobs
+    { pathReads: 2, handleReads: 1, full: 0 }, // unchanged predecessors, no cold replay
+    { pathReads: 1, handleReads: 0, full: 0 }, // advisory poll: only the current job
+    { pathReads: 4, handleReads: 1, full: 1 }, // one same-size predecessor rewrite
+  ]);
+  expect((await log()).events.at(-1)?.note).toBe("edit");
+});
+
 test("explicit --job addresses a non-family field queue without creating an absent one", async () => {
   const other = join(root, "demo", "field"); await mkdir(other, { recursive: true });
   await writeFile(join(other, "plan.md"), ""); await writeFile(join(other, "events.jsonl"), await readFile(join(job, "events.jsonl")));

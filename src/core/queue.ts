@@ -7,7 +7,7 @@ import { fail, IscError } from "./errors.js";
 import { resolveParticipant } from "./identity.js";
 import { hostExitReason, idleReleaseReason, type IscEvent, isSafeSeq, nowTs, sessionOf, tsToInstant } from "./model.js";
 import { checkLiveJob } from "./paths.js";
-import { type JobState, ownClaim, precondition, snapshotReplay } from "./replay.js";
+import { type JobState, ownClaim, precondition, replayFile, snapshotReplay } from "./replay.js";
 import { isPositivelyDead, type LockedJob, type Warn, withJobLock } from "./store.js";
 import type { Reach, Pointer, ReachAddressee } from "./reach.js";
 import type { StarterGone } from "./starter.js";
@@ -44,7 +44,7 @@ export function quietWindow(state: JobState, sessionId: string | undefined) {
 
 const relQueue = (folder: string, name: string) => (basename(folder) === "_archive" ? `global/_archive/${name}` : `global/${name}`);
 /** Names reserve ordinals even before validity; only valid open jobs can be current. */
-export async function queueFamily(root: string, locked?: LockedJob) {
+export async function queueFamily(root: string, locked?: LockedJob, others?: Map<string, ReturnType<typeof snapshotReplay>>) {
   // A folder that is not there holds no queue; one that is there but cannot be listed, such as a link to a disconnected
   // archive volume, would hide ordinals already used, so it stops the command.
   const entries = (dir: string) => readdir(dir, { withFileTypes: true }).catch(async (e) => {
@@ -74,7 +74,13 @@ export async function queueFamily(root: string, locked?: LockedJob) {
       const dir = join(folder, entry.name);
       // Only this exact job has a fresh replay under the caller's lock. Still check its
       // files, plan and founding records, and inspect every other family member normally.
-      const live = await checkLiveJob(dir, locked?.jobDir === dir ? async () => locked.state : undefined);
+      const live = await checkLiveJob(dir, async (path) => {
+        if (locked?.jobDir === dir) return locked.state;
+        if (!others) return replayFile(path);
+        let fold = others.get(dir);
+        if (!fold) { fold = snapshotReplay(); others.set(dir, fold); }
+        return replayFile(path, fold);
+      });
       if (!live.ok && live.unknown) {
         throw fail("INTERNAL", `machine queue global/${entry.name} could not be read (${live.reason}), so which queue is current is unknown; nothing was changed`, { job: dir });
       }

@@ -295,6 +295,33 @@ test("two real-lock observers of an exited claim record exactly one accepted rel
 
 const file = (bytes: Buffer, ino = 1n) => ({ dev: 2n, ino, size: BigInt(bytes.length) });
 
+test("queue-reader: same-size rewrite under the same file stamp is not an unchanged log", () => {
+  const fold = snapshotReplay(), initial = Buffer.from(encode([...base, claim()]));
+  const stamp = file(initial), original = fold(initial, stamp);
+  expect(original.state.claims[0]!.record.note).toBe(`work ${A}`);
+  const rewritten = Buffer.from(initial.toString().replace("work", "task"));
+  expect(rewritten.length).toBe(initial.length);
+  const changed = fold(rewritten, stamp);
+  expect(changed).toEqual(replayChunk(rewritten));
+  expect(changed.state.claims[0]!.record.note).toBe(`task ${A}`);
+});
+
+test("queue-reader: a torn advisory read does not discard the verified CRLF prefix", () => {
+  const fold = snapshotReplay();
+  const prefix = Buffer.from(encode([...base, claim()]).replaceAll("\n", "\r\n"));
+  const first = fold(prefix, file(prefix));
+  expect(first).toEqual(replayChunk(prefix));
+  const suffix = encode([{ seq: 7, kind: "release", claim: 6 }]).replace("\n", "\r\n");
+  const full = Buffer.concat([prefix, Buffer.from(suffix)]), torn = full.subarray(0, -1);
+  const partial = fold(torn, file(torn));
+  expect(partial).toEqual(replayChunk(torn));
+  expect(partial.state.claims).toHaveLength(1);
+  const complete = fold(full, file(full));
+  expect(complete.state.openRecord).toBe(first.state.openRecord);
+  expect(complete).toEqual(replayChunk(full));
+  expect(complete.state.claims).toHaveLength(0);
+});
+
 test("queue-reader: a verified append matches cold replay without mutating an earlier wait or warning", () => {
   const fold = snapshotReplay();
   const initial = Buffer.from(encode([...base, claim(A, { host_pid: 101 }), { kind: "start", claim: 6 }, claim(B)]));

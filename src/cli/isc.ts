@@ -26,7 +26,7 @@ import {
 } from "../core/paths.js";
 import { DIR_MODE, FILE_MODE } from "../core/modes.js";
 import { isEligibleName, parseBlock, renderAvailable, renderEditing, replaceSpan, resolveProtocolFile, unsupportedEncoding } from "../core/plan.js";
-import { type JobState, ownClaim, replay, unreadFor } from "../core/replay.js";
+import { type JobState, ownClaim, replay, type snapshotReplay, unreadFor } from "../core/replay.js";
 import { appendQueue, joinQueue, nextQueue, observeQueue, queueActor, queueCanRoll, queueFamily, type QueueIdentity, QueueReach, QUEUE_ID, queueView, quietWindow, waitForTurn } from "../core/queue.js";
 import { Reach, routePointers } from "../core/reach.js";
 import { starterWatch } from "../core/starter.js";
@@ -1208,7 +1208,10 @@ async function cmdQueue(p: Parsed, resolver: Resolver, cfg: ConfigValues): Promi
   }
   let addr = opt(p, "--job") ? await resolver.job(opt(p, "--job")!) : undefined;
   const root = addr ? dirname(dirname(addr.dir)) : await resolver.root();
-  const check = (locked?: LockedJob) => queueFamily(root, locked);
+  // Between rollover and archival each locked wait check still visits the predecessors.
+  // Keep their folds private to this invocation, separate from the job being waited on.
+  const others = p.command === "wait" ? new Map<string, ReturnType<typeof snapshotReplay>>() : undefined;
+  const check = (locked?: LockedJob) => queueFamily(root, locked, locked && others);
   const create = (id: string) => cmdInit({ command: "init", positionals: [], flags: new Map([["--job", join(root, "global", id)], ["--uuid", identity.supplied!]]) }, resolver, cfg, true);
   let { current, existed } = await check();
   if (!addr) {

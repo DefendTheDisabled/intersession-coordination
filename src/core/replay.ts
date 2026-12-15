@@ -7,7 +7,7 @@
  * here consults configuration (AC30).
  */
 import type { BigIntStats } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { lstatOrAbsent } from "./entry.js";
 import { fail } from "./errors.js";
 import {
@@ -158,9 +158,10 @@ export function snapshotReplay() {
   let previous: { file: File; raw: Buffer; log: ReplayPrefix } | undefined;
   return (raw: Buffer, file?: File): ReplayPrefix => {
     const prior = previous;
-    previous = undefined;
     if (typeof file?.dev !== "bigint" || typeof file.ino !== "bigint" || file.ino <= 0n
       || BigInt(raw.length) !== file.size || (raw.length > 0 && raw.at(-1) !== LF_BYTE)) {
+      // An uncertain read cannot replace the last complete snapshot. The next read
+      // must still match every byte of that prefix before it can reuse the fold.
       return replayChunk(raw);
     }
     let log: ReplayPrefix;
@@ -404,7 +405,7 @@ function apply(st: JobState, e: IscEvent): void {
  * "not found" does not show to be absent: a link that leads nowhere, or a log on a
  * volume that is not connected (entry.ts).
  */
-export async function replayFile(path: string): Promise<JobState> {
+export async function replayFile(path: string, fold?: ReturnType<typeof snapshotReplay>): Promise<JobState> {
   let raw: Buffer;
   try {
     // Read BYTES so the fatal UTF-8 decode in splitComplete applies; a replacement
@@ -416,5 +417,5 @@ export async function replayFile(path: string): Promise<JobState> {
     if (absent) return replay("");
     throw fail("INTERNAL", `could not read ${path}: ${(err as Error).message}`, { path });
   }
-  return replay(raw);
+  return fold ? fold(raw, await stat(path, { bigint: true }).catch(() => undefined)).state : replay(raw);
 }
